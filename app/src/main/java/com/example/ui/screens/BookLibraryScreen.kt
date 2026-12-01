@@ -48,7 +48,9 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
@@ -167,6 +169,8 @@ fun BookLibraryScreen(
     cleaningProgressPercent: Int = 0,
     cleaningStatusMessage: String = "",
     onImportBookClick: () -> Unit,
+    isCloudSyncConnected: Boolean = false,
+    onOpenCloudSyncClick: () -> Unit = {},
     onOpenReaderGeneralSettingsClick: () -> Unit = {},
     onConfirmCleanBeforeImport: () -> Unit = {},
     onConfirmDirectImportNoClean: () -> Unit = {},
@@ -418,12 +422,12 @@ fun BookLibraryScreen(
                                     }
                                 )
                                 LibraryHeaderPillActionIcon(
-                                    icon = Icons.Rounded.CloudDownload,
-                                    contentDescription = "Cài đặt trình đọc & tải sách",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    highlighted = false,
-                                    testTagName = "library_reader_general_settings_button",
-                                    onClick = onOpenReaderGeneralSettingsClick
+                                    icon = if (isCloudSyncConnected) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                                    contentDescription = "Đồng bộ đám mây (Google Drive, Dropbox, WebDAV)",
+                                    tint = if (isCloudSyncConnected) LibraryCloudAccent else MaterialTheme.colorScheme.onSurface,
+                                    highlighted = isCloudSyncConnected,
+                                    testTagName = "library_cloud_sync_button",
+                                    onClick = onOpenCloudSyncClick
                                 )
                                 Box(
                                     modifier = Modifier

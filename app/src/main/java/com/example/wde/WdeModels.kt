@@ -56,7 +56,8 @@ data class WdeSessionState(
     val completedBookTitle: String? = null,
     val completedChapterCount: Int = 0,
     val errorMessage: String? = null,
-    val recentBooks: List<WdeRecentBookRecord> = emptyList()
+    val recentBooks: List<WdeRecentBookRecord> = emptyList(),
+    val webReaderEnabled: Boolean = false
 ) {
     val isActiveJob: Boolean
         get() = phase == WdeScrapePhase.RUNNING ||

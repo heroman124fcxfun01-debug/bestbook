@@ -44,6 +44,9 @@ jsoup = "1.18.3"
 pdfboxAndroid = "2.0.27.0"
 onnxruntimeAndroid = "1.20.0"
 llamaKotlinAndroid = "0.1.7"
+playServicesAuth = "21.3.0"
+dropboxSdk = "7.0.0"
+securityCrypto = "1.1.0-alpha06"
 
 
 [libraries]
@@ -102,6 +105,10 @@ jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntimeAndroid" }
 llama-kotlin-android = { group = "org.codeshipping", name = "llama-kotlin-android", version.ref = "llamaKotlinAndroid" }
+play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
+dropbox-core-sdk = { group = "com.dropbox.core", name = "dropbox-core-sdk", version.ref = "dropboxSdk" }
+dropbox-android-sdk = { group = "com.dropbox.core", name = "dropbox-android-sdk", version.ref = "dropboxSdk" }
+androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 
 
 [plugins]

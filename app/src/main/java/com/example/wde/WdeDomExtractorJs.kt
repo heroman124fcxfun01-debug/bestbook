@@ -109,12 +109,13 @@ object WdeDomExtractorJs {
 
             function isVisible(el) {
               if (!el) return false;
+              if (el.id === 'wde-paper-backdrop' || el.id === 'wde-web-reader-style') return false;
               var style = window.getComputedStyle(el);
               if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.08) {
                 return false;
               }
               var r = el.getBoundingClientRect();
-              return r.width > 6 && r.height > 6;
+              return r.width >= 2 && r.height >= 2;
             }
 
             // 2. Detect blocking Ad Overlay / "Bỏ qua quảng cáo" / Skip Ad button
@@ -144,9 +145,11 @@ object WdeDomExtractorJs {
             // Detect large fixed fullscreen modal/ad popup covering > 55% of viewport
             var vw = window.innerWidth || 360;
             var vh = window.innerHeight || 640;
+            var adTokenRegex = /(?:^|[\s_\-])(ad|ads|advert|adsense|adbox|adbanner|popup|modal|overlay|interstitial|promo|banner|quangcao|sponsor|captcha|verify|login|signin|subscribe|paywall)(?:$|[\s_\-])/i;
             var fixedNodes = doc.querySelectorAll('div, section, aside, iframe');
             for (var f = 0; f < fixedNodes.length; f++) {
               var fn = fixedNodes[f];
+              if (fn.id === 'wde-paper-backdrop') continue;
               var st = window.getComputedStyle(fn);
               if (!st || (st.position !== 'fixed' && st.position !== 'sticky')) continue;
               var z = parseInt(st.zIndex || '0', 10);
@@ -155,12 +158,12 @@ object WdeDomExtractorJs {
               var rect = fn.getBoundingClientRect();
               var areaRatio = (rect.width * rect.height) / Math.max(1, vw * vh);
               if (areaRatio >= 0.55) {
-                var idCls = ((fn.id || '') + ' ' + (fn.className || '')).toLowerCase();
+                var idCls = ((fn.id || '') + ' ' + (typeof fn.className === 'string' ? fn.className : '')).toLowerCase();
                 var fnText = (fn.innerText || '').trim().toLowerCase();
                 var looksLikeAdOrGate =
-                  /ad|ads|popup|modal|overlay|interstitial|promo|banner|quangcao|sponsor|captcha|verify|login|signin|subscribe|paywall/.test(idCls) ||
+                  adTokenRegex.test(idCls) ||
                   fnText.indexOf('quảng cáo') !== -1 ||
-                  fnText.indexOf('bỏ qua') !== -1 ||
+                  fnText.indexOf('bỏ qua quảng cáo') !== -1 ||
                   fnText.indexOf('đăng nhập để tiếp tục') !== -1 ||
                   fn.tagName.toLowerCase() === 'iframe';
                 if (looksLikeAdOrGate) {
@@ -310,17 +313,13 @@ object WdeDomExtractorJs {
             function isElementDisabled(el) {
               if (!el) return true;
               if (el.disabled) return true;
-              var cls = (el.className || '').toString().toLowerCase();
-              if (/\bdisabled\b|btn-disabled|is-disabled|inactive|no-next/.test(cls)) return true;
+              var cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+              if (/\b(disabled|btn-disabled|is-disabled|inactive|no-next|cursor-not-allowed)\b/.test(cls)) return true;
+              var parentCls = (el.parentElement && typeof el.parentElement.className === 'string') ? el.parentElement.className.toLowerCase() : '';
+              if (/\bdisabled\b/.test(parentCls)) return true;
               if ((el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return true;
               var st = window.getComputedStyle(el);
-              if (st && st.pointerEvents === 'none') return true;
-              var tag = (el.tagName || '').toLowerCase();
-              var href = (el.getAttribute('href') || '').trim().toLowerCase();
-              if (tag === 'a' && (href === '' || href === '#' || href === 'javascript:void(0)' || href === 'javascript:void(0);' || href === 'javascript:;')) {
-                var hasJsHook = !!(el.onclick || el.getAttribute('onclick') || el.getAttribute('data-url') || el.getAttribute('data-href') || el.getAttribute('data-next') || el.getAttribute('data-action'));
-                if (!hasJsHook) return true;
-              }
+              if (st && (st.pointerEvents === 'none' || parseFloat(st.opacity || '1') <= 0.32)) return true;
               return false;
             }
 
@@ -389,13 +388,18 @@ object WdeDomExtractorJs {
             // --- Strategy 1: Explicit known Next-Chapter selectors (preferring bottom-most visible one) ---
             var nextSelectors = [
               'a#next_chap', 'a#next-chap', 'a#nextChap', 'a#btn-next', 'a#next_chapter', 'a#next-chapter',
-              'a.next-chap', 'a.btn-next', 'a.chap-next', 'a.next_chap', 'a.next-chapter', 'a[rel="next"]',
-              'button#next_chap', 'button#next-chap', 'button.next-chap', 'button.btn-next', 'button.next-chapter',
-              '[data-action*="next" i]', '[data-dir="next"]', '[data-nav="next"]',
+              'a.next-chap', 'a.btn-next', 'a.chap-next', 'a.next_chap', 'a.next-chapter', 'a.next_page', 'a[rel="next"]',
+              'button#next_chap', 'button#next-chap', 'button#next_chapter', 'button.next-chap', 'button.btn-next', 'button.next-chapter',
+              '[data-action*="next" i]', '[data-dir="next"]', '[data-nav="next"]', '[data-testid*="next" i]',
               'a[id*="next"][id*="chap"]', 'a[class*="next"][class*="chap"]',
               'a[id*="next"][id*="chapter"]', 'a[class*="next"][class*="chapter"]',
-              'a[title*="Chương tiếp" i]', 'a[title*="Chương sau" i]', 'a[title*="Trang tiếp" i]', 'a[title*="Next" i]',
-              'button[aria-label*="next" i]', 'a[aria-label*="next" i]'
+              'button[id*="next"][id*="chap"]', 'button[class*="next"][class*="chap"]',
+              '[class*="next-chap"]', '[class*="chap-next"]', '[class*="chapter-next"]', '[class*="next-chapter"]',
+              'a[title*="Chương tiếp" i]', 'a[title*="Chương sau" i]', 'a[title*="Trang tiếp" i]', 'a[title*="Trang sau" i]', 'a[title*="Next" i]',
+              'button[title*="Chương tiếp" i]', 'button[title*="Chương sau" i]', 'button[title*="Next" i]',
+              'button[aria-label*="next" i]', 'a[aria-label*="next" i]',
+              'button[aria-label*="chương sau" i]', 'a[aria-label*="chương sau" i]',
+              'button[aria-label*="chương tiếp" i]', 'a[aria-label*="chương tiếp" i]'
             ];
             var selectorCandidates = [];
             for (var ns = 0; ns < nextSelectors.length; ns++) {
@@ -413,7 +417,7 @@ object WdeDomExtractorJs {
                 selectorCandidates.push({
                   el: nEl,
                   href: nHref,
-                  score: 200 + visBonus + Math.round(yRatio * 30) + (hasPrevOrTocSibling(nEl) ? 30 : 0),
+                  score: 200 + visBonus + Math.round(yRatio * 30) + (hasPrevOrTocSibling(nEl) ? 30 : 0) + (nHref ? 20 : 0),
                   label: (nEl.innerText || nEl.getAttribute('title') || nEl.getAttribute('aria-label') || 'Chương tiếp').trim()
                 });
               }
@@ -428,15 +432,19 @@ object WdeDomExtractorJs {
 
             // --- Strategy 2: Deep Full-Page Clickable Scan (Text + Icon/SVG + Footer + Sibling Context) ---
             if (!nextElement) {
-              var prevReject = /chương\s*trước|trang\s*trước|tập\s*trước|phần\s*trước|prev|previous|quay\s*lại|trở\s*lại|back|mục\s*lục|danh\s*sách|báo\s*lỗi|bình\s*luận|comment|đăng\s*nhập|đăng\s*ký|chia\s*sẻ|share|quảng\s*cáo|sponsor|tải\s*app|theo\s*dõi|đánh\s*giá/i;
+              var prevReject = /chương\s*trước|trang\s*trước|tập\s*trước|phần\s*trước|chap\s*trước|prev|previous|quay\s*lại|trở\s*lại|back|mục\s*lục|danh\s*sách|báo\s*lỗi|bình\s*luận|comment|đăng\s*nhập|đăng\s*ký|chia\s*sẻ|share|quảng\s*cáo|sponsor|tải\s*app|theo\s*dõi|đánh\s*giá/i;
               var exactNextPhrases = [
                 'chương tiếp theo', 'chương tiếp', 'chương sau', 'chương kế tiếp', 'chương kế',
+                'chuong tiep theo', 'chuong tiep', 'chuong sau', 'chuong ke',
+                'đọc chương tiếp', 'đọc chương sau', 'chap tiếp', 'chap sau', 'ch. sau', 'ch. tiếp',
                 'chuyển chương', 'tập tiếp theo', 'tập tiếp', 'tập sau', 'phần tiếp theo', 'phần sau',
-                'trang tiếp theo', 'trang tiếp', 'trang sau', 'tiếp theo', 'đọc tiếp', 'xem tiếp',
-                'next chapter', 'next page', 'next', 'sau', 'tiếp'
+                'trang tiếp theo', 'trang tiếp', 'trang sau', 'trang kế',
+                'tiếp theo', 'kế tiếp', 'đọc tiếp', 'xem tiếp',
+                'next chapter', 'next page', 'next ep', 'next', 'sau', 'tiếp', 'tiep'
               ];
-              var arrowPhrases = ['→', '»', '›', '>>', '>', '▶', '❯', 'next →', 'tiếp →', 'sau →', 'chương sau →'];
+              var arrowPhrases = ['→', '»', '›', '>>', '>', '▶', '❯', 'next →', 'tiếp →', 'sau →', 'chương sau →', 'tiếp »', 'sau »'];
               var iconRightRegex = /arrow[-_]?right|chevron[-_]?right|angle[-_]?right|caret[-_]?right|navigate[-_]?next|icon[-_]?next|fa-next|fa-forward|btn-next|chap-next|page-next/;
+              var iconRejectRegex = /(?:^|[\s_\-])(prev|left|back|comment|share|report|ad|ads|advert|banner|promo)(?:$|[\s_\-])/;
 
               var allClickable = doc.querySelectorAll('a, button, [role="button"], span[onclick], div[onclick], li[onclick], div[class*="next"], span[class*="next"]');
               var bestNextScore = 0;
@@ -450,17 +458,17 @@ object WdeDomExtractorJs {
 
                 if (rawLabel.length > 48) continue;
                 if (low && prevReject.test(low)) continue;
-                if (/prev|left|back|comment|share|report|ad|ads|banner|promo/.test(iconSig) && !/next|sau|tiep/.test(low)) continue;
+                if (iconRejectRegex.test(iconSig) && !/next|sau|tiếp|tiep|kế/.test(low)) continue;
 
                 var sc = 0;
                 if (low) {
                   for (var ep = 0; ep < exactNextPhrases.length; ep++) {
                     var phrase = exactNextPhrases[ep];
                     if (low === phrase) {
-                      sc = 140 - ep;
+                      sc = 150 - ep;
                       break;
-                    } else if (low.indexOf(phrase) !== -1 && low.length <= phrase.length + 16) {
-                      sc = Math.max(sc, 100 - ep);
+                    } else if (low.indexOf(phrase) !== -1 && low.length <= phrase.length + 18) {
+                      sc = Math.max(sc, 108 - ep);
                     }
                   }
                   if (sc === 0) {
@@ -480,24 +488,24 @@ object WdeDomExtractorJs {
 
                 if (sc === 0) continue;
 
-                if (isElementDisabled(c)) {
+                var clickTarget = (c.closest && c.closest('a, button, [role="button"]')) || c;
+                if (isElementDisabled(clickTarget)) {
                   if (sc >= 95) nextDisabled = true;
                   continue;
                 }
 
-                var candHref = resolveHref(c);
+                var candHref = resolveHref(clickTarget);
                 if (candHref && !isSameHost(candHref)) continue;
 
                 if (/next|sau|tiep|chap|page/.test(iconSig)) sc += 25;
-                if (candHref) sc += 20;
-                if (hasPrevOrTocSibling(c)) sc += 55;
-                // Prefer navigation buttons near the bottom of the chapter
-                var vertRatio = getPageVerticalRatio(c);
-                if (vertRatio >= 0.55) sc += Math.round(vertRatio * 25);
+                if (candHref) sc += 22;
+                if (hasPrevOrTocSibling(clickTarget)) sc += 55;
+                var vertRatio = getPageVerticalRatio(clickTarget);
+                if (vertRatio >= 0.50) sc += Math.round(vertRatio * 25);
 
                 if (sc > bestNextScore) {
                   bestNextScore = sc;
-                  nextElement = c;
+                  nextElement = clickTarget;
                   nextHref = candHref;
                   nextLabel = rawLabel || 'Trang tiếp';
                   nextStrategy = 'full_page_score';
@@ -598,7 +606,7 @@ object WdeDomExtractorJs {
 
             if (!nextElement && !nextHref && !nextSelectEl) {
               // 5b. Scan EVERY <a> on the entire page matching current URL's chapter/page number + 1
-              var urlNumRegex = /(chuong|chapter|chap|hoi|tap|trang|page|p|c)([\-_\/=])(\d+)/i;
+              var urlNumRegex = /(chuong|chapter|chap|hoi|tap|trang|page|p|c)([\-_\/=]?)(\d+)/i;
               var curMatch = curUrl.match(urlNumRegex);
               if (curMatch) {
                 var prefixKey = curMatch[1].toLowerCase();
@@ -622,15 +630,16 @@ object WdeDomExtractorJs {
             }
 
             if (!nextElement && !nextHref && !nextSelectEl) {
-              // 5c. Scan inline scripts for JSON next-chapter URL fields (nextChapterUrl / next_url / urlNext)
+              // 5c. Scan inline scripts for JSON or JS variable next-chapter URL fields
               var scripts = doc.querySelectorAll('script:not([src])');
-              var scriptNextRegex = /"(?:nextChapterUrl|next_chapter_url|next_url|nextUrl|nextPageUrl|urlNext|next_chap)"\s*:\s*"([^"]+)"/i;
+              var scriptNextRegex = /(?:"(?:nextChapterUrl|next_chapter_url|next_url|nextUrl|nextPageUrl|urlNext|next_chap|nextChapter|chapterNext)"\s*:\s*"([^"]+)"|\b(?:next_chap|nextUrl|urlNext|nextChapterUrl|next_chapter_url)\s*=\s*['"]([^'"]+)['"])/i;
               for (var sci = 0; sci < scripts.length; sci++) {
                 var scTxt = scripts[sci].textContent || '';
-                if (scTxt.length > 60000) continue;
+                if (scTxt.length > 90000) continue;
                 var sm = scTxt.match(scriptNextRegex);
-                if (sm && sm[1]) {
-                  var unescaped = sm[1].replace(/\\\//g, '/').trim();
+                var rawScUrl = sm ? (sm[1] || sm[2] || '') : '';
+                if (rawScUrl) {
+                  var unescaped = rawScUrl.replace(/\\\//g, '/').trim();
                   try {
                     var resScUrl = new URL(unescaped, curUrl).href;
                     if (resScUrl !== curUrl && isSameHost(resScUrl)) {
@@ -659,10 +668,10 @@ object WdeDomExtractorJs {
               var edgeEl = doc.elementFromPoint(rx, ry);
               if (edgeEl) {
                 var edgeTag = (edgeEl.tagName || '').toLowerCase();
-                var edgeMeta = ((edgeEl.id || '') + ' ' + (edgeEl.className || '')).toLowerCase();
+                var edgeMeta = ((edgeEl.id || '') + ' ' + (typeof edgeEl.className === 'string' ? edgeEl.className : '')).toLowerCase();
                 var edgeAnchor = edgeEl.closest ? edgeEl.closest('a') : null;
                 var edgeHref = edgeAnchor ? resolveHref(edgeAnchor) : '';
-                var isAdEdge = edgeTag === 'iframe' || /ad|ads|banner|promo|sponsor|quangcao/.test(edgeMeta);
+                var isAdEdge = edgeTag === 'iframe' || adTokenRegex.test(edgeMeta);
                 var isExternalLink = !!(edgeHref && !isSameHost(edgeHref));
                 rightEdgeSafe = !isAdEdge && !isExternalLink;
               } else {
@@ -705,7 +714,16 @@ object WdeDomExtractorJs {
           try {
             var el = document.querySelector('[data-wde-next="1"]');
             if (el) {
-              el.scrollIntoView({ behavior: 'instant', block: 'center' });
+              try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (e) {}
+              var rect = el.getBoundingClientRect();
+              var cx = Math.round(rect.left + rect.width / 2);
+              var cy = Math.round(rect.top + rect.height / 2);
+              var opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+              try { el.focus({ preventScroll: true }); } catch (e) {}
+              try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
+              try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
+              try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
+              try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
               el.click();
               return 'CLICKED_EL';
             }
@@ -714,6 +732,7 @@ object WdeDomExtractorJs {
               var targetIdx = parseInt(sel.getAttribute('data-wde-next-select') || '-1', 10);
               if (targetIdx >= 0 && targetIdx < sel.options.length) {
                 sel.selectedIndex = targetIdx;
+                sel.dispatchEvent(new Event('input', { bubbles: true }));
                 sel.dispatchEvent(new Event('change', { bubbles: true }));
                 return 'CHANGED_SELECT';
               }
@@ -771,16 +790,18 @@ object WdeDomExtractorJs {
     val CONTENT_HASH_PROBE_JS: String = """
         (function() {
           try {
-            var selectors = ['#chapter-c', '#chapter-content', '.chapter-c', '.chapter-content', '.reading-content', 'article', 'main'];
+            var loc = window.location.href || '';
+            var title = (document.title || '').trim();
+            var selectors = ['#chapter-c', '#chapter-content', '.chapter-c', '.chapter-content', '#vung_doc', '.reading-content', '.nh-read__content', 'article', 'main'];
             for (var i = 0; i < selectors.length; i++) {
               var el = document.querySelector(selectors[i]);
               if (el && (el.innerText || '').trim().length > 120) {
                 var t = (el.innerText || '').trim();
-                return t.slice(0, 180) + '|' + t.slice(-120) + '|' + t.length;
+                return loc + '###' + title + '###' + t.slice(0, 180) + '|' + t.slice(-120) + '|' + t.length;
               }
             }
             var bt = (document.body ? document.body.innerText : '').trim();
-            return bt.slice(0, 180) + '|' + bt.slice(-120) + '|' + bt.length;
+            return loc + '###' + title + '###' + bt.slice(0, 180) + '|' + bt.slice(-120) + '|' + bt.length;
           } catch (e) {
             return '';
           }

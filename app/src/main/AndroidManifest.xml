@@ -45,6 +45,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Dropbox OAuth2 PKCE AuthActivity (thay YOUR_DROPBOX_APP_KEY khớp với DropboxProvider.DROPBOX_APP_KEY) -->
+        <activity
+            android:name="com.dropbox.core.android.AuthActivity"
+            android:configChanges="orientation|keyboard"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <data android:scheme="db-YOUR_DROPBOX_APP_KEY" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".service.EpubCleanForegroundService"
             android:exported="false"

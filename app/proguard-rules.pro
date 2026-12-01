@@ -52,3 +52,15 @@
 -dontwarn kotlinx.coroutines.**
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+
+# ------------------------------------------------------------------------------
+# 7. Cloud Sync: Google Play Services Auth, Dropbox SDK & Security Crypto
+# ------------------------------------------------------------------------------
+-keep class com.example.sync.** { *; }
+-keep class com.dropbox.core.** { *; }
+-dontwarn com.dropbox.core.**
+-dontwarn com.fasterxml.jackson.**
+-dontwarn com.google.crypto.tink.**
+-dontwarn javax.servlet.**
+-dontwarn org.apache.http.**
+

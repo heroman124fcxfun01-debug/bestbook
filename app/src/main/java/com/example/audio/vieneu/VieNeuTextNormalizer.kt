@@ -659,7 +659,15 @@ object VieNeuTextNormalizer {
     }
 
     private fun cleanupWhitespaceAndPunctuation(text: String): String {
-        var t = text
+        // Preserve explicit bilingual `<en>...</en>`, `__start_en__...__end_en__`, and `<|emotion_k|>` tags
+        val preservedTags = mutableListOf<String>()
+        val tagRegex = Regex("(?i)</?en>|__start_en__|__end_en__|<\\|emotion_[1-9]\\|>")
+        var t = tagRegex.replace(text) { m ->
+            val idx = preservedTags.size
+            preservedTags.add(m.value)
+            " \uE000TAG${idx}\uE001 "
+        }
+        t = t
             .replace(Regex("[()\\[\\]{}<>*/\\\\|_~^]"), " ")
             .replace(Regex("\\s+([,.!?;:])"), "$1")
             .replace(Regex("([,.!?;:])([^\\s,.!?;:])"), "$1 $2")
@@ -668,6 +676,10 @@ object VieNeuTextNormalizer {
             .replace(Regex("[.]{2,}"), ".")
             .replace(Regex("\\s+"), " ")
             .trim()
+        preservedTags.forEachIndexed { idx, original ->
+            t = t.replace("\uE000TAG${idx}\uE001", original)
+        }
+        t = t.replace(Regex("\\s+"), " ").trim()
         // Giữ lại dấu kết câu tối thiểu để bộ dự đoán độ dài ngắt hơi tự nhiên
         if (t.isNotEmpty() && t.last() !in setOf('.', '!', '?', ',')) {
             t = "$t."
@@ -737,18 +749,6 @@ object VieNeuTextNormalizer {
         "KS" to "kỹ sư",
         "GDP" to "gi đi pi",
         "VAT" to "vê a tê",
-        "AI" to "ây ai",
-        "IT" to "ai ti",
-        "CEO" to "xi i ô",
-        "VIP" to "víp",
-        "PDF" to "pê đê ép",
-        "EPUB" to "i pắp",
-        "TTS" to "ti ti ét",
-        "CPU" to "xê pê u",
-        "GPU" to "gờ pê u",
-        "RAM" to "ram",
-        "USB" to "u ét bê",
-        "URL" to "u rờ lờ",
         "WHO" to "vê kép hát ô",
         "UNESCO" to "u nét cô",
         "ASEAN" to "a xê an",

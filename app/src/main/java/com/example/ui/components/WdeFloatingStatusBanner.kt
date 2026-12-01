@@ -36,18 +36,21 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
+import com.example.ui.theme.IosRed
 import com.example.ui.theme.NeoInkLight
 import com.example.wde.WdeScrapePhase
 import com.example.wde.WdeSessionState
 
 /**
  * Thanh thông báo nổi dạng viên thuốc hiển thị khi WDE đang quét ẩn dưới nền,
- * gặp sự cố cần xử lý thủ công (nút "Tiếp tục"), hoặc đã tạo xong EPUB (nút "Đọc ngay").
+ * gặp sự cố cần xử lý thủ công (nút "Tiếp tục" + "Dừng & Hoàn thành" / "Thoát"), hoặc đã tạo xong EPUB (nút "Đọc ngay").
  */
 @Composable
 fun FloatingWdeStatusBanner(
     wdeState: WdeSessionState,
     onOpenBrowser: () -> Unit,
+    onStopAndFinish: () -> Unit,
+    onCancelAndExit: () -> Unit,
     onOpenCompletedBook: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -61,6 +64,7 @@ fun FloatingWdeStatusBanner(
     val accent = when (wdeState.phase) {
         WdeScrapePhase.PAUSED_OBSTACLE -> IosOrange
         WdeScrapePhase.COMPLETED -> IosGreen
+        WdeScrapePhase.ERROR -> IosRed
         else -> IosBlue
     }
 
@@ -87,7 +91,7 @@ fun FloatingWdeStatusBanner(
             .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
             .testTag("floating_wde_status_banner"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         when (wdeState.phase) {
             WdeScrapePhase.RUNNING, WdeScrapePhase.BUILDING_EPUB -> {
@@ -121,10 +125,10 @@ fun FloatingWdeStatusBanner(
 
         Column(modifier = Modifier.weight(1f)) {
             val title = when (wdeState.phase) {
-                WdeScrapePhase.RUNNING -> "WDE • Đang quét ${wdeState.scrapedChapterCount} chương"
+                WdeScrapePhase.RUNNING -> "WDE • Đang quét ${wdeState.scrapedChapterCount} ch."
                 WdeScrapePhase.BUILDING_EPUB -> "WDE • Đang đóng gói EPUB…"
-                WdeScrapePhase.PAUSED_OBSTACLE -> "WDE tạm dừng — Gặp quảng cáo/sự cố"
-                WdeScrapePhase.COMPLETED -> "Quét xong: ${wdeState.completedBookTitle.orEmpty()}"
+                WdeScrapePhase.PAUSED_OBSTACLE -> "Tạm dừng (${wdeState.scrapedChapterCount} ch.)"
+                WdeScrapePhase.COMPLETED -> "Hoàn thành: ${wdeState.completedBookTitle.orEmpty()}"
                 else -> ""
             }
             val sub = when (wdeState.phase) {
@@ -160,27 +164,68 @@ fun FloatingWdeStatusBanner(
                         .background(IosOrange)
                         .border(1.2.dp, borderCol, RoundedCornerShape(50))
                         .clickable(onClick = onOpenBrowser)
-                        .padding(horizontal = 11.dp)
+                        .padding(horizontal = 9.dp)
                         .testTag("floating_wde_continue_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = "Tiếp tục",
                             tint = NeoInkLight,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "Tiếp tục",
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = NeoInkLight
+                            color = NeoInkLight,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
+                }
+
+                if (wdeState.scrapedChapterCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(IosRed)
+                            .border(1.2.dp, borderCol, RoundedCornerShape(50))
+                            .clickable(onClick = onStopAndFinish)
+                            .padding(horizontal = 9.dp)
+                            .testTag("floating_wde_stop_finish_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Hoàn thành",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onCancelAndExit)
+                        .testTag("floating_wde_cancel_exit_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Thoát chế độ quét",
+                        tint = secondaryInk,
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
             }
 
@@ -221,7 +266,8 @@ fun FloatingWdeStatusBanner(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
+                        .clickable(onClick = onDismiss)
+                        .testTag("floating_wde_dismiss_completed_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -229,6 +275,50 @@ fun FloatingWdeStatusBanner(
                         contentDescription = "Đóng",
                         tint = secondaryInk,
                         modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            WdeScrapePhase.RUNNING -> {
+                Box(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(IosBlue)
+                        .border(1.1.dp, borderCol, RoundedCornerShape(50))
+                        .clickable(onClick = onOpenBrowser)
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Mở Web",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(IosRed)
+                        .border(1.1.dp, borderCol, RoundedCornerShape(50))
+                        .clickable {
+                            if (wdeState.scrapedChapterCount > 0) onStopAndFinish() else onCancelAndExit()
+                        }
+                        .padding(horizontal = 9.dp)
+                        .testTag("floating_wde_running_stop_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (wdeState.scrapedChapterCount > 0) "Hoàn thành" else "Thoát",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

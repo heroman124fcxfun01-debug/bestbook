@@ -79,6 +79,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
 
             val loadedConfig = loadConfigFromAssets(appContext)
             val (loadedNullSpk, loadedNullStyle) = loadConstantsFromAssets(appContext)
+            VieNeuPhonemizer.ensureLoaded(appContext)
 
             val env = OrtEnvironment.getEnvironment()
             val cores = Runtime.getRuntime().availableProcessors()
@@ -153,7 +154,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         )
         if (normalized.isBlank()) return ShortArray(0)
 
-        val phonemes = VieNeuPhonemizer.phonemize(normalized, cfgObj.emotionTags)
+        val phonemes = VieNeuPhonemizer.phonemize(normalized, cfgObj.emotionTags, appContext)
         if (phonemes.isBlank()) return ShortArray(0)
 
         return synthesizePhonemesPcm16(

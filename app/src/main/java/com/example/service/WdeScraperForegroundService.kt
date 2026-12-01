@@ -72,7 +72,13 @@ class WdeScraperForegroundService : Service() {
             }
 
             ACTION_STOP_AND_SAVE -> {
+                notificationManager().cancel(WDE_OBSTACLE_NOTIF_ID)
                 WdeScraperEngine.stopAndBuildEpub(applicationContext)
+            }
+
+            ACTION_CANCEL_AND_EXIT -> {
+                notificationManager().cancel(WDE_OBSTACLE_NOTIF_ID)
+                WdeScraperEngine.cancelAndExitScraping(applicationContext)
             }
 
             ACTION_STOP_SERVICE -> {
@@ -131,6 +137,13 @@ class WdeScraperForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val stopActionLabel = if (chapterCount > 0) "Dừng & Hoàn thành" else "Thoát quét"
+        val stopPending = if (chapterCount > 0) {
+            stopSavePending
+        } else {
+            createServicePendingIntent(5318, ACTION_CANCEL_AND_EXIT)
+        }
+
         val header = if (chapterCount > 0) {
             "WDE • Đã quét $chapterCount chương"
         } else {
@@ -148,7 +161,7 @@ class WdeScraperForegroundService : Service() {
             .setProgress(0, 0, true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, "Mở Web", openBrowserPending)
-            .addAction(0, "Dừng & Lưu", stopSavePending)
+            .addAction(0, stopActionLabel, stopPending)
             .build()
     }
 
@@ -158,6 +171,16 @@ class WdeScraperForegroundService : Service() {
             wdeAction = WDE_NAV_OPEN_BROWSER,
             bookId = null
         )
+        val finishOrExitPending = if (chapterCount > 0) {
+            createServicePendingIntent(5316, ACTION_STOP_AND_SAVE)
+        } else {
+            createServicePendingIntent(5319, ACTION_CANCEL_AND_EXIT)
+        }
+        val finishOrExitLabel = if (chapterCount > 0) {
+            "Dừng & Hoàn thành"
+        } else {
+            "Thoát quét"
+        }
         return NotificationCompat.Builder(this, WDE_PROGRESS_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("WDE • Tạm dừng (đã quét $chapterCount chương)")
@@ -167,6 +190,7 @@ class WdeScraperForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, "Tiếp tục", openBrowserPending)
+            .addAction(0, finishOrExitLabel, finishOrExitPending)
             .build()
     }
 
@@ -176,7 +200,21 @@ class WdeScraperForegroundService : Service() {
             wdeAction = WDE_NAV_OPEN_BROWSER,
             bookId = null
         )
-        val bodyText = "$reason Bấm \"Tiếp tục\" để mở trang WebView xử lý thủ công rồi quét tiếp (đã giữ $chapterCount chương)."
+        val finishOrExitPending = if (chapterCount > 0) {
+            createServicePendingIntent(5317, ACTION_STOP_AND_SAVE)
+        } else {
+            createServicePendingIntent(5320, ACTION_CANCEL_AND_EXIT)
+        }
+        val finishOrExitLabel = if (chapterCount > 0) {
+            "Dừng & Hoàn thành"
+        } else {
+            "Thoát quét"
+        }
+        val bodyText = if (chapterCount > 0) {
+            "$reason Bấm \"Tiếp tục\" để xử lý rồi quét tiếp, hoặc \"Dừng & Hoàn thành\" để tổng hợp $chapterCount chương đã quét và thoát."
+        } else {
+            "$reason Bấm \"Tiếp tục\" để xử lý, hoặc \"Thoát quét\" để thoát khỏi chế độ quét."
+        }
         return NotificationCompat.Builder(this, WDE_ALERT_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Quét truyện tạm dừng — Cần xử lý")
@@ -187,6 +225,7 @@ class WdeScraperForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .addAction(0, "Tiếp tục", openBrowserPending)
+            .addAction(0, finishOrExitLabel, finishOrExitPending)
             .build()
     }
 
@@ -234,6 +273,18 @@ class WdeScraperForegroundService : Service() {
         )
     }
 
+    private fun createServicePendingIntent(requestCode: Int, serviceAction: String): PendingIntent {
+        val intent = Intent(this, WdeScraperForegroundService::class.java).apply {
+            action = serviceAction
+        }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun ensureNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = notificationManager()
@@ -262,6 +313,7 @@ class WdeScraperForegroundService : Service() {
         const val ACTION_NOTIFY_OBSTACLE = "com.example.wde.ACTION_NOTIFY_OBSTACLE"
         const val ACTION_NOTIFY_COMPLETED = "com.example.wde.ACTION_NOTIFY_COMPLETED"
         const val ACTION_STOP_AND_SAVE = "com.example.wde.ACTION_STOP_AND_SAVE"
+        const val ACTION_CANCEL_AND_EXIT = "com.example.wde.ACTION_CANCEL_AND_EXIT"
         const val ACTION_STOP_SERVICE = "com.example.wde.ACTION_STOP_SERVICE"
 
         const val EXTRA_TITLE = "extra_wde_title"

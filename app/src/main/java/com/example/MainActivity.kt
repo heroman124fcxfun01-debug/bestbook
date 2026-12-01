@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
@@ -67,7 +68,9 @@ import com.example.pipeline.FilePathResolver
 import com.example.pipeline.ProcessingPhase
 import com.example.service.BookAudioPlaybackService
 import com.example.service.WdeScraperForegroundService
+import com.example.sync.CloudProviderType
 import com.example.ui.BookLibraryViewModel
+import com.example.ui.CloudSyncViewModel
 import com.example.ui.LibraryImportFlowState
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppMainTab
@@ -85,6 +88,7 @@ import com.example.ui.screens.ManualEditorScreen
 import com.example.ui.screens.ProcessingScreen
 import com.example.ui.screens.ReviewScreen
 import com.example.ui.screens.StudioScreen
+import com.example.ui.screens.SyncSettingsScreen
 import com.example.ui.screens.WdeBrowserScreen
 import com.example.ui.screens.WdeScreen
 import com.example.ui.theme.EpubCleanAITheme
@@ -105,6 +109,7 @@ const val ROUTE_PROCESSING = "processing"
 const val ROUTE_REVIEW = "review"
 const val ROUTE_MANUAL_EDITOR = "manual_editor"
 const val ROUTE_WDE_BROWSER = "wde_browser"
+const val ROUTE_CLOUD_SYNC = "cloud_sync"
 
 class MainActivity : ComponentActivity() {
 
@@ -137,6 +142,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             val libraryViewModel: BookLibraryViewModel = viewModel()
+            val cloudSyncViewModel: CloudSyncViewModel = viewModel()
             val isDarkMode by viewModel.isDarkMode.collectAsStateWithLifecycle()
             var forceLightSystemBars by remember { mutableStateOf(false) }
 
@@ -166,6 +172,7 @@ class MainActivity : ComponentActivity() {
                 EpubCleanNavHost(
                     viewModel = viewModel,
                     libraryViewModel = libraryViewModel,
+                    cloudSyncViewModel = cloudSyncViewModel,
                     onForceLightBarsChanged = { forceLightSystemBars = it }
                 )
             }
@@ -223,6 +230,7 @@ class MainActivity : ComponentActivity() {
 private fun EpubCleanNavHost(
     viewModel: MainViewModel,
     libraryViewModel: BookLibraryViewModel,
+    cloudSyncViewModel: CloudSyncViewModel,
     onForceLightBarsChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -264,6 +272,7 @@ private fun EpubCleanNavHost(
     val vieNeuVoices by libraryViewModel.vieNeuVoices.collectAsStateWithLifecycle()
     val vieNeuCloneState by libraryViewModel.vieNeuCloneState.collectAsStateWithLifecycle()
     val wdeState by WdeScraperEngine.state.collectAsStateWithLifecycle()
+    val cloudSyncState by cloudSyncViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         WdeScraperEngine.ensureInitialized(context)
@@ -346,11 +355,12 @@ private fun EpubCleanNavHost(
         }
     }
 
-    // Re-check MANAGE_EXTERNAL_STORAGE & newly installed offline TTS voices on ON_RESUME
+    // Re-check MANAGE_EXTERNAL_STORAGE, offline TTS voices & Dropbox OAuth2 PKCE return on ON_RESUME
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshStoragePermission()
+                cloudSyncViewModel.onActivityResumed()
                 if (libraryViewModel.audioPlaybackState.value.isTtsReady) {
                     BookAudioPlaybackService.refreshDeviceVoices(context)
                 }
@@ -359,6 +369,14 @@ private fun EpubCleanNavHost(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    // Google Sign-In ActivityResult launcher for Google Drive (`drive.file` non-sensitive scope)
+    val googleDriveSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { result ->
+            cloudSyncViewModel.onGoogleSignInActivityResult(result.data)
+        }
+    )
 
     // Request POST_NOTIFICATIONS on Android 13+ for Foreground Service progress & background audio controls
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -682,6 +700,13 @@ private fun EpubCleanNavHost(
                             importFlowState = libraryImportFlowState,
                             cleaningProgressPercent = (snapshot.progressFraction * 100f).toInt().coerceIn(0, 100),
                             cleaningStatusMessage = snapshot.statusDetail,
+                            isCloudSyncConnected = cloudSyncState.activeProvider != CloudProviderType.NONE,
+                            onOpenCloudSyncClick = {
+                                cloudSyncViewModel.refreshConnectionStates()
+                                navController.navigate(ROUTE_CLOUD_SYNC) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onOpenReaderGeneralSettingsClick = { showLibraryReaderSettingsSheet = true },
                             onImportBookClick = {
                                 libraryImportLauncher.launch(
@@ -810,6 +835,9 @@ private fun EpubCleanNavHost(
                             onStopAndSaveClick = {
                                 WdeScraperEngine.stopAndBuildEpub(context)
                             },
+                            onCancelAndExitClick = {
+                                WdeScraperEngine.cancelAndExitScraping(context)
+                            },
                             onOpenScrapedBook = { bookId ->
                                 libraryViewModel.openBookById(bookId) {
                                     navController.navigate(ROUTE_BOOK_READER) {
@@ -829,6 +857,12 @@ private fun EpubCleanNavHost(
         composable(ROUTE_WDE_BROWSER) {
             WdeBrowserScreen(
                 wdeState = wdeState,
+                readerPrefs = bookReaderPrefs,
+                customFonts = customFonts,
+                onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
+                onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
+                onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
+                onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
                 onCloseBrowser = {
                     navController.popBackStack()
                 },
@@ -1022,9 +1056,43 @@ private fun EpubCleanNavHost(
                 onDismissSpacingRepair = { viewModel.dismissSpacingRepairDialog() }
             )
         }
+
+        composable(ROUTE_CLOUD_SYNC) {
+            SyncSettingsScreen(
+                uiState = cloudSyncState,
+                onBack = { navController.popBackStack() },
+                onSignInGoogleDrive = {
+                    googleDriveSignInLauncher.launch(cloudSyncViewModel.buildGoogleSignInIntent())
+                },
+                onTestGoogleDrive = { cloudSyncViewModel.testGoogleDriveConnection() },
+                onDisconnectGoogleDrive = { cloudSyncViewModel.disconnectGoogleDrive() },
+                onSignInDropbox = { cloudSyncViewModel.startDropboxSignIn(context) },
+                onTestDropbox = { cloudSyncViewModel.testDropboxConnection() },
+                onDisconnectDropbox = { cloudSyncViewModel.disconnectDropbox() },
+                onUpdateWebDavDraft = { url, user, pass ->
+                    cloudSyncViewModel.updateWebDavDraft(url, user, pass)
+                },
+                onTestWebDavConnection = { persist ->
+                    cloudSyncViewModel.testWebDavConnection(persistOnSuccess = persist)
+                },
+                onDisconnectWebDav = { cloudSyncViewModel.disconnectWebDav() },
+                onSelectActiveProvider = { type -> cloudSyncViewModel.selectActiveProvider(type) },
+                onSyncNow = {
+                    cloudSyncViewModel.syncNow(
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
+                },
+                onSyncProgressOnly = {
+                    cloudSyncViewModel.syncProgressOnly(
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
+                },
+                onRefreshRemoteFiles = { cloudSyncViewModel.refreshRemoteFiles() }
+            )
+        }
         }
 
-        // Invisible 1dp WebView host keeping Chromium JS & timers alive while WDE scrapes in background
+        // Invisible full-viewport WebView host keeping Chromium layout, JS & touch targets intact while WDE scrapes in background
         if (wdeState.phase == WdeScrapePhase.RUNNING && currentRoute != ROUTE_WDE_BROWSER) {
             var hiddenHost by remember { mutableStateOf<FrameLayout?>(null) }
             DisposableEffect(Unit) {
@@ -1032,21 +1100,31 @@ private fun EpubCleanNavHost(
                     hiddenHost?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
                 }
             }
-            AndroidView(
-                factory = { ctx ->
-                    FrameLayout(ctx).also { frame ->
-                        hiddenHost = frame
-                        WdeScraperEngine.attachWebView(ctx, frame)
-                    }
-                },
-                update = { frame ->
-                    hiddenHost = frame
-                    WdeScraperEngine.attachWebView(frame.context, frame)
-                },
+            Box(
                 modifier = Modifier
-                    .size(1.dp)
+                    .size(0.dp)
                     .alpha(0f)
-            )
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).also { frame ->
+                            frame.visibility = android.view.View.INVISIBLE
+                            frame.isClickable = false
+                            frame.isFocusable = false
+                            hiddenHost = frame
+                            WdeScraperEngine.attachWebView(ctx, frame)
+                        }
+                    },
+                    update = { frame ->
+                        frame.visibility = android.view.View.INVISIBLE
+                        frame.isClickable = false
+                        frame.isFocusable = false
+                        hiddenHost = frame
+                        WdeScraperEngine.attachWebView(frame.context, frame)
+                    },
+                    modifier = Modifier.requiredSize(390.dp, 844.dp)
+                )
+            }
         }
 
         // Persistent floating WDE banner when running in background, paused on obstacle, or newly completed
@@ -1082,6 +1160,12 @@ private fun EpubCleanNavHost(
                     navController.navigate(ROUTE_WDE_BROWSER) {
                         launchSingleTop = true
                     }
+                },
+                onStopAndFinish = {
+                    WdeScraperEngine.stopAndBuildEpub(context)
+                },
+                onCancelAndExit = {
+                    WdeScraperEngine.cancelAndExitScraping(context)
                 },
                 onOpenCompletedBook = { bookId ->
                     WdeScraperEngine.dismissBannerOrCompleted()

@@ -1,0 +1,380 @@
+package com.example.wde
+
+import android.content.Context
+import android.net.Uri
+import android.webkit.WebResourceResponse
+import com.example.R
+import com.example.data.CustomImportedFont
+import com.example.data.ReaderPaperTheme
+import com.example.data.ReaderPreferences
+import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Cấu hình giao diện Chế độ Đọc Sách trực tiếp trên trang Web (WebView Online Reader Mode).
+ */
+data class WdeWebReaderConfig(
+    val enabled: Boolean = false,
+    val paperTheme: ReaderPaperTheme = ReaderPaperTheme.BOOK_BROWN,
+    val fontId: String = "literata",
+    val fontSizeSp: Float = 18f,
+    val customFontPath: String? = null
+)
+
+/**
+ * Hỗ trợ tiêm giao diện Đọc Sách trực tiếp vào trang web đang mở trong WebView:
+ * - Cung cấp font `.ttf`/`.otf` offline (tích hợp sẵn & font người dùng nhập) và ảnh nền giấy
+ *   thông qua route cùng nguồn `/__wde_local_asset__/...` (vượt mọi rào cản CORS/CSP, không tốn RAM Base64).
+ * - Đổi trực tiếp nền trang web sang màu giấy hoặc kết cấu giấy sách (Giấy cũ, Ngả vàng, Sách tuổi, Dâu tằm, Giấy cổ hoa văn),
+ *   giữ nguyên toàn bộ nút điều hướng & cuộn trang tự nhiên để chữ chạy mượt trên nền giấy.
+ */
+object WdeWebReaderStyleHelper {
+
+    const val ASSET_PATH_PREFIX = "/__wde_local_asset__/"
+    private const val FONT_PATH_PREFIX = "/__wde_local_asset__/font/"
+    private const val PAPER_PATH_PREFIX = "/__wde_local_asset__/paper/"
+
+    private val styleRevision = AtomicInteger(1)
+
+    @Volatile
+    private var activeCustomFontPaths: Map<String, String> = emptyMap()
+
+    fun updateCustomFonts(customFonts: List<CustomImportedFont>) {
+        activeCustomFontPaths = customFonts.associate { it.id to it.filePath }
+    }
+
+    fun fromReaderPreferences(
+        enabled: Boolean,
+        prefs: ReaderPreferences,
+        customFonts: List<CustomImportedFont>
+    ): WdeWebReaderConfig {
+        updateCustomFonts(customFonts)
+        val customPath = customFonts.firstOrNull { it.id == prefs.fontId }?.filePath
+        return WdeWebReaderConfig(
+            enabled = enabled,
+            paperTheme = prefs.paperTheme,
+            fontId = prefs.fontId,
+            fontSizeSp = prefs.fontSizeSp.coerceIn(13f, 36f),
+            customFontPath = customPath
+        )
+    }
+
+    private data class PaperWebPalette(
+        val bgHex: String,
+        val inkHex: String,
+        val linkHex: String,
+        val borderRgba: String,
+        val veilRgba: String,
+        val drawableRes: Int? = null,
+        val mimeType: String = "image/jpeg",
+        val zoomPercent: Int = 100
+    )
+
+    private fun resolvePalette(theme: ReaderPaperTheme): PaperWebPalette = when (theme) {
+        ReaderPaperTheme.BOOK_BROWN -> PaperWebPalette(
+            bgHex = "#EAE0D0",
+            inkHex = "#2B2118",
+            linkHex = "#1D4ED8",
+            borderRgba = "rgba(43, 33, 24, 0.22)",
+            veilRgba = "rgba(0, 0, 0, 0)"
+        )
+        ReaderPaperTheme.WARM_CREAM -> PaperWebPalette(
+            bgHex = "#F5ECD8",
+            inkHex = "#18181B",
+            linkHex = "#1D4ED8",
+            borderRgba = "rgba(24, 24, 27, 0.20)",
+            veilRgba = "rgba(0, 0, 0, 0)"
+        )
+        ReaderPaperTheme.PURE_WHITE -> PaperWebPalette(
+            bgHex = "#FAF7F0",
+            inkHex = "#18181B",
+            linkHex = "#1D5CD6",
+            borderRgba = "rgba(24, 24, 27, 0.18)",
+            veilRgba = "rgba(0, 0, 0, 0)"
+        )
+        ReaderPaperTheme.DARK_NIGHT -> PaperWebPalette(
+            bgHex = "#141416",
+            inkHex = "#F4F1EA",
+            linkHex = "#60A5FA",
+            borderRgba = "rgba(244, 241, 234, 0.22)",
+            veilRgba = "rgba(0, 0, 0, 0)"
+        )
+        ReaderPaperTheme.VINTAGE_FLORAL -> PaperWebPalette(
+            bgHex = "#DDC088",
+            inkHex = "#23160A",
+            linkHex = "#7C2D12",
+            borderRgba = "rgba(35, 22, 10, 0.25)",
+            veilRgba = "rgba(255, 248, 234, 0.16)",
+            drawableRes = R.drawable.bg_reader_vintage_floral,
+            mimeType = "image/png"
+        )
+        ReaderPaperTheme.OLD_BOOK_PAPER -> PaperWebPalette(
+            bgHex = "#E2D3B8",
+            inkHex = "#23180E",
+            linkHex = "#1E40AF",
+            borderRgba = "rgba(35, 24, 14, 0.22)",
+            veilRgba = "rgba(255, 249, 238, 0.10)",
+            drawableRes = R.drawable.img_paper_old_book,
+            mimeType = "image/jpeg"
+        )
+        ReaderPaperTheme.YELLOWED_BOOK_PAPER -> PaperWebPalette(
+            bgHex = "#E7CA8C",
+            inkHex = "#26190B",
+            linkHex = "#7C2D12",
+            borderRgba = "rgba(38, 25, 11, 0.22)",
+            veilRgba = "rgba(255, 248, 231, 0.12)",
+            drawableRes = R.drawable.img_paper_yellowed_book,
+            mimeType = "image/jpeg"
+        )
+        ReaderPaperTheme.AGED_BOOK_PAPER -> PaperWebPalette(
+            bgHex = "#D5B176",
+            inkHex = "#221408",
+            linkHex = "#7C2D12",
+            borderRgba = "rgba(34, 20, 8, 0.25)",
+            veilRgba = "rgba(255, 246, 227, 0.16)",
+            drawableRes = R.drawable.img_paper_aged_book,
+            mimeType = "image/jpeg",
+            zoomPercent = 105
+        )
+        ReaderPaperTheme.MULBERRY_BOOK_PAPER -> PaperWebPalette(
+            bgHex = "#F2EBDC",
+            inkHex = "#1F1912",
+            linkHex = "#1D4ED8",
+            borderRgba = "rgba(31, 25, 18, 0.20)",
+            veilRgba = "rgba(255, 253, 247, 0.06)",
+            drawableRes = R.drawable.img_paper_mulberry_book,
+            mimeType = "image/jpeg"
+        )
+    }
+
+    private fun resolveBuiltInFontRes(fontId: String): Int? = when (fontId) {
+        "literata" -> R.font.literata
+        "source_serif_4" -> R.font.source_serif_4
+        "newsreader" -> R.font.newsreader
+        "crimson_pro" -> R.font.crimson_pro
+        "bitter" -> R.font.bitter
+        "noto_serif" -> R.font.noto_serif
+        "lora" -> R.font.lora
+        "merriweather" -> R.font.merriweather
+        "eb_garamond" -> R.font.eb_garamond
+        "cormorant_garamond" -> R.font.cormorant_garamond
+        "libre_baskerville" -> R.font.libre_baskerville
+        "philosopher" -> R.font.philosopher
+        "patrick_hand" -> R.font.patrick_hand
+        "spectral" -> R.font.spectral
+        "alegreya" -> R.font.alegreya
+        "vollkorn" -> R.font.vollkorn
+        "ibm_plex_serif" -> R.font.ibm_plex_serif
+        else -> null
+    }
+
+    /**
+     * Phục vụ trực tiếp font `.ttf`/`.otf` & ảnh nền giấy từ tài nguyên cục bộ của app
+     * thông qua đường dẫn cùng nguồn `/__wde_local_asset__/...` trong `WebViewClient.shouldInterceptRequest`.
+     */
+    fun interceptLocalAsset(context: Context, uri: Uri?): WebResourceResponse? {
+        val path = uri?.path ?: return null
+        if (!path.startsWith(ASSET_PATH_PREFIX)) return null
+
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "public, max-age=3600"
+        )
+
+        if (path.startsWith(FONT_PATH_PREFIX)) {
+            val rawId = path.removePrefix(FONT_PATH_PREFIX)
+                .substringBefore('.')
+                .trim()
+            val builtInRes = resolveBuiltInFontRes(rawId)
+            if (builtInRes != null) {
+                return runCatching {
+                    val stream = context.resources.openRawResource(builtInRes)
+                    WebResourceResponse("font/ttf", null, 200, "OK", headers, stream)
+                }.getOrNull()
+            }
+            val customPath = activeCustomFontPaths[rawId]
+            if (!customPath.isNullOrBlank()) {
+                val file = File(customPath)
+                if (file.exists() && file.isFile) {
+                    return runCatching {
+                        val mime = if (file.name.lowercase().endsWith(".otf")) "font/otf" else "font/ttf"
+                        WebResourceResponse(mime, null, 200, "OK", headers, FileInputStream(file))
+                    }.getOrNull()
+                }
+            }
+            return null
+        }
+
+        if (path.startsWith(PAPER_PATH_PREFIX)) {
+            val themeKey = path.removePrefix(PAPER_PATH_PREFIX)
+                .substringBefore('.')
+                .trim()
+            val theme = ReaderPaperTheme.fromKey(themeKey)
+            val palette = resolvePalette(theme)
+            val resId = palette.drawableRes ?: return null
+            return runCatching {
+                val stream = context.resources.openRawResource(resId)
+                WebResourceResponse(palette.mimeType, null, 200, "OK", headers, stream)
+            }.getOrNull()
+        }
+
+        return null
+    }
+
+    /**
+     * Tạo đoạn JavaScript tiêm trực tiếp nền giấy, màu chữ, cỡ chữ & font chữ vào trang web hiện tại.
+     */
+    fun buildApplyReaderModeJs(config: WdeWebReaderConfig): String {
+        val palette = resolvePalette(config.paperTheme)
+        val rev = styleRevision.incrementAndGet()
+        val fontSizePx = config.fontSizeSp.coerceIn(13f, 36f)
+        val headingH1Px = (fontSizePx * 1.32f).coerceAtMost(42f)
+        val headingH2Px = (fontSizePx * 1.18f).coerceAtMost(36f)
+        val fontExt = if (config.customFontPath?.lowercase()?.endsWith(".otf") == true) "otf" else "ttf"
+        val fontFormat = if (fontExt == "otf") "opentype" else "truetype"
+        val fontUrl = "${FONT_PATH_PREFIX}${Uri.encode(config.fontId)}.$fontExt?v=$rev"
+        val fontFaceName = "WdeReaderFont_$rev"
+
+        val paperBgCss = if (palette.drawableRes != null) {
+            val ext = if (palette.mimeType == "image/png") "png" else "jpg"
+            val paperUrl = "${PAPER_PATH_PREFIX}${config.paperTheme.storageKey}.$ext?v=$rev"
+            val scaleRule = if (palette.zoomPercent > 100) {
+                "transform: scale(${palette.zoomPercent / 100f});"
+            } else {
+                ""
+            }
+            """
+                background-color: ${palette.bgHex} !important;
+                background-image: linear-gradient(${palette.veilRgba}, ${palette.veilRgba}), url('$paperUrl') !important;
+                background-size: cover !important;
+                background-position: center center !important;
+                background-repeat: no-repeat !important;
+                $scaleRule
+            """.trimIndent()
+        } else {
+            "background-color: ${palette.bgHex} !important; background-image: none !important;"
+        }
+
+        val css = """
+            @font-face {
+              font-family: '$fontFaceName';
+              src: url('$fontUrl') format('$fontFormat');
+              font-weight: 100 900;
+              font-style: normal;
+              font-display: swap;
+            }
+            html {
+              background-color: ${palette.bgHex} !important;
+              background-image: none !important;
+            }
+            body {
+              background: transparent !important;
+              background-color: transparent !important;
+              background-image: none !important;
+              color: ${palette.inkHex} !important;
+              font-family: '$fontFaceName', Georgia, serif !important;
+              position: relative !important;
+              z-index: 1 !important;
+            }
+            #wde-paper-backdrop {
+              position: fixed !important;
+              inset: 0 !important;
+              width: 100vw !important;
+              height: 100vh !important;
+              z-index: -1 !important;
+              pointer-events: none !important;
+              $paperBgCss
+            }
+            body main, body article, body section, body div:not(#wde-paper-backdrop),
+            body header, body footer, body nav, body aside, body ul, body ol, body li,
+            body p, body span, body blockquote, body table, body tr, body td {
+              background-color: transparent !important;
+              background-image: none !important;
+              color: ${palette.inkHex} !important;
+              border-color: ${palette.borderRgba} !important;
+            }
+            body :not(i):not(svg):not(path):not(code):not(pre):not(.fa):not(.fas):not(.far):not(.fab):not(.glyphicon):not(.material-icons):not([class*="icon-"]):not([class*="fa-"]) {
+              font-family: '$fontFaceName', Georgia, serif !important;
+            }
+            p, p span, #chapter-c, #chapter-c span, #chapter-content, #chapter-content span,
+            .chapter-c, .chapter-c span, .chapter-content, .chapter-content span, .chapter-body,
+            #vung_doc, #vung_doc span, #content_chap, #chapter_content, .reading-content, .chapter-text,
+            .box-chap, .nh-read__content, .nh-read__content span, #article, .entry-content, .post-content,
+            .story-content, article, main p, article p, .content p, [id*="chapter"] p,
+            [class*="chapter"] p, [id*="chapter"] div, [class*="chapter-c"] {
+              font-size: ${fontSizePx}px !important;
+              line-height: 1.72 !important;
+              color: ${palette.inkHex} !important;
+              text-shadow: none !important;
+            }
+            h1, .chapter-title, h1.chapter-title {
+              font-size: ${headingH1Px}px !important;
+              line-height: 1.35 !important;
+              color: ${palette.inkHex} !important;
+            }
+            h2, h3 {
+              font-size: ${headingH2Px}px !important;
+              line-height: 1.4 !important;
+              color: ${palette.inkHex} !important;
+            }
+            a, a span {
+              color: ${palette.linkHex} !important;
+            }
+            button, input, select, textarea, .btn, [role="button"] {
+              color: ${palette.inkHex} !important;
+              border-color: ${palette.borderRgba} !important;
+            }
+            ins.adsbygoogle, .adsbygoogle, [id*="google_ads"], [class*="quangcao"], [id*="quangcao"] {
+              display: none !important;
+            }
+        """.trimIndent()
+
+        val escapedCss = css
+            .replace("\\", "\\\\")
+            .replace("`", "\\`")
+            .replace("$", "\\$")
+
+        return """
+            (function() {
+              try {
+                var head = document.head || document.documentElement;
+                if (!head) return 'NO_HEAD';
+                var styleEl = document.getElementById('wde-web-reader-style');
+                if (!styleEl) {
+                  styleEl = document.createElement('style');
+                  styleEl.id = 'wde-web-reader-style';
+                  head.appendChild(styleEl);
+                }
+                styleEl.textContent = `$escapedCss`;
+                if (document.body) {
+                  var backdrop = document.getElementById('wde-paper-backdrop');
+                  if (!backdrop) {
+                    backdrop = document.createElement('div');
+                    backdrop.id = 'wde-paper-backdrop';
+                    backdrop.setAttribute('aria-hidden', 'true');
+                    document.body.insertBefore(backdrop, document.body.firstChild);
+                  }
+                }
+                return 'APPLIED';
+              } catch (e) {
+                return 'ERR:' + (e && e.message ? e.message : String(e));
+              }
+            })();
+        """.trimIndent()
+    }
+
+    val REMOVE_READER_MODE_JS: String = """
+        (function() {
+          try {
+            var styleEl = document.getElementById('wde-web-reader-style');
+            if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+            var backdrop = document.getElementById('wde-paper-backdrop');
+            if (backdrop && backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+            return 'REMOVED';
+          } catch (e) {
+            return 'ERR';
+          }
+        })();
+    """.trimIndent()
+}

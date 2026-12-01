@@ -576,6 +576,14 @@ class LibraryManager(
         val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
         val chaptersDir = File(bookDir, CHAPTERS_SUBDIR).apply { mkdirs() }
 
+        // Archive original EPUB for Cloud Sync & MD5 identity
+        runCatching {
+            val archivedSource = File(bookDir, SOURCE_EPUB_FILE_NAME)
+            if (epubFile.exists() && epubFile.canonicalPath != archivedSource.canonicalPath) {
+                epubFile.copyTo(archivedSource, overwrite = true)
+            }
+        }
+
         val coverPath = meta.existingCoverBytes?.let { rawBytes ->
             saveCompressedCoverBytes(rawBytes, File(bookDir, COVER_FILE_NAME))
         }
@@ -637,6 +645,14 @@ class LibraryManager(
         val bookId = UUID.randomUUID().toString()
         val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
         val chaptersDir = File(bookDir, CHAPTERS_SUBDIR).apply { mkdirs() }
+
+        // Archive original PDF for Cloud Sync & MD5 identity
+        runCatching {
+            val archivedSource = File(bookDir, SOURCE_PDF_FILE_NAME)
+            if (pdfFile.exists() && pdfFile.canonicalPath != archivedSource.canonicalPath) {
+                pdfFile.copyTo(archivedSource, overwrite = true)
+            }
+        }
 
         val coverPath = renderPdfFirstPageCover(pdfFile, File(bookDir, COVER_FILE_NAME))
 
@@ -783,6 +799,150 @@ class LibraryManager(
         File(booksRootDir, bookId).deleteRecursively()
         saveLibraryIndex(updatedBooks, updatedCollections)
         return sortAllBooks(updatedBooks) to updatedCollections
+    }
+
+    // -------------------------------------------------------------------------
+    // Cloud Sync Helpers: Source EPUB/PDF Export, MD5 Identity, Bookmarks & Import
+    // -------------------------------------------------------------------------
+
+    suspend fun importBookFromLocalFile(
+        context: Context,
+        localFile: File,
+        fallbackTitle: String = localFile.nameWithoutExtension
+    ): Result<LibraryBook> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!localFile.exists() || localFile.length() <= 0L) {
+                throw IllegalArgumentException("Tệp sách tải về không tồn tại hoặc bị trống.")
+            }
+            val isPdf = localFile.extension.equals("pdf", ignoreCase = true)
+            val tempDir = File(context.cacheDir, "lib_cloud_import_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                if (isPdf) {
+                    importBookFromPdfFile(
+                        context = context,
+                        pdfFile = localFile,
+                        fallbackTitle = fallbackTitle,
+                        tempSessionDir = File(tempDir, "work")
+                    )
+                } else {
+                    importBookFromEpubFile(
+                        epubFile = localFile,
+                        fallbackTitle = fallbackTitle,
+                        tempSessionDir = File(tempDir, "work")
+                    )
+                }
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * Returns the archived source `.epub` / `.pdf` file for a library book, or generates a valid
+     * standalone `.epub` archive from the book's stored chapters if the book was imported previously
+     * without archiving its raw binary.
+     */
+    fun getOrBuildSyncableBookFile(book: LibraryBook): File? {
+        val bookDir = File(booksRootDir, book.id)
+        if (!bookDir.exists()) return null
+
+        val expectedPdf = File(bookDir, SOURCE_PDF_FILE_NAME)
+        val expectedEpub = File(bookDir, SOURCE_EPUB_FILE_NAME)
+        if (book.sourceType.equals("PDF", ignoreCase = true) && expectedPdf.isFile && expectedPdf.length() > 0L) {
+            return expectedPdf
+        }
+        if (expectedEpub.isFile && expectedEpub.length() > 0L) {
+            return expectedEpub
+        }
+        if (expectedPdf.isFile && expectedPdf.length() > 0L) {
+            return expectedPdf
+        }
+
+        // Synthesize a clean EPUB file from stored TOC & chapter JSON files so every book can sync
+        val toc = loadBookToc(book.id)
+        if (toc.isEmpty()) return null
+        return runCatching {
+            val scrapedChapters = toc.map { meta ->
+                val content = loadChapterContent(book.id, meta)
+                com.example.wde.WdeScrapedChapter(
+                    index = meta.index + 1,
+                    title = content.title,
+                    sourceUrl = "",
+                    paragraphs = content.paragraphs
+                )
+            }
+            com.example.wde.WdeEpubBuilder.buildEpub(
+                outputFile = expectedEpub,
+                bookTitle = book.title,
+                author = book.author,
+                chapters = scrapedChapters
+            )
+            expectedEpub.takeIf { it.isFile && it.length() > 0L }
+        }.getOrNull()
+    }
+
+    /**
+     * Computes a stable MD5 identifier for a library book (preferring the actual binary file MD5).
+     */
+    fun computeBookMd5(book: LibraryBook): String {
+        val bookDir = File(booksRootDir, book.id)
+        val cacheFile = File(bookDir, BOOK_MD5_FILE_NAME)
+        val sourceFile = getOrBuildSyncableBookFile(book)
+        if (sourceFile != null && sourceFile.isFile && sourceFile.length() > 0L) {
+            val md5 = computeFileMd5(sourceFile)
+            if (md5.isNotBlank()) {
+                runCatching { cacheFile.writeText(md5, Charsets.UTF_8) }
+                return md5
+            }
+        }
+        if (cacheFile.isFile) {
+            val cached = runCatching { cacheFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+            if (cached.length == 32) return cached
+        }
+        val digest = java.security.MessageDigest.getInstance("MD5")
+        val seed = "${book.title.trim().lowercase()}|${book.author.trim().lowercase()}|${book.sourceType}|${book.chapterCount}"
+        val computed = digest.digest(seed.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        runCatching {
+            if (bookDir.exists()) cacheFile.writeText(computed, Charsets.UTF_8)
+        }
+        return computed
+    }
+
+    fun computeFileMd5(file: File): String {
+        if (!file.isFile) return ""
+        return runCatching {
+            val digest = java.security.MessageDigest.getInstance("MD5")
+            val buffer = ByteArray(16 * 1024)
+            file.inputStream().use { input ->
+                var read = input.read(buffer)
+                while (read != -1) {
+                    digest.update(buffer, 0, read)
+                    read = input.read(buffer)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
+    }
+
+    fun loadBookBookmarksJson(bookId: String): String {
+        val file = File(File(booksRootDir, bookId), BOOKMARKS_FILE_NAME)
+        if (!file.isFile) return "[]"
+        return runCatching {
+            val text = file.readText(Charsets.UTF_8).trim()
+            if (text.startsWith("[")) text else "[]"
+        }.getOrDefault("[]")
+    }
+
+    fun saveBookBookmarksJson(bookId: String, bookmarksJson: String) {
+        val bookDir = File(booksRootDir, bookId)
+        if (!bookDir.exists()) return
+        val normalized = bookmarksJson.trim().takeIf { it.startsWith("[") } ?: "[]"
+        runCatching {
+            File(bookDir, BOOKMARKS_FILE_NAME).writeText(normalized, Charsets.UTF_8)
+        }
     }
 
     @Synchronized
@@ -1388,6 +1548,10 @@ class LibraryManager(
         private const val CHAPTERS_SUBDIR = "chapters"
         private const val TOC_FILE_NAME = "toc.json"
         private const val COVER_FILE_NAME = "cover.jpg"
+        private const val SOURCE_EPUB_FILE_NAME = "source.epub"
+        private const val SOURCE_PDF_FILE_NAME = "source.pdf"
+        private const val BOOK_MD5_FILE_NAME = "book_md5.txt"
+        private const val BOOKMARKS_FILE_NAME = "bookmarks.json"
         private const val CHARACTER_VOICES_FILE_NAME = "character_voices.json"
         private const val SCANNED_CHARACTERS_FILE_NAME = "scanned_characters.json"
         private const val CUSTOM_FONTS_SUBDIR = "custom_fonts"

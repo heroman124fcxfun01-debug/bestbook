@@ -1,12 +1,16 @@
 package com.example.audio.vieneu
 
+import android.content.Context
+import com.example.audio.BilingualContextDetector
+import com.example.audio.DetectedLanguage
+import com.example.audio.EnglishIpaLexicon
 import java.text.Normalizer
 import java.util.Locale
 
 /**
- * Pure-Kotlin Vietnamese + English IPA Grapheme-to-Phoneme (G2P) converter
+ * Pure-Kotlin Vietnamese + Standard US English IPA Grapheme-to-Phoneme (G2P) converter
  * matching the exact 81-symbol `config.json` vocabulary of VieNeu-TTS v3 Nano
- * (`sea-g2p` / eSpeak-ng Northern Vietnamese IPA scheme).
+ * (`sea-g2p` / eSpeak-ng Northern Vietnamese IPA + `eng_us.txt` General American IPA).
  *
  * Verified tone markers in `config.json` vocab:
  * - Ngang (level): unmarked `""`
@@ -32,19 +36,32 @@ object VieNeuPhonemizer {
         "<|emotion_9|>" to "⑨"
     )
 
-    private val TOKEN_REGEX = Regex("[\\p{L}']+|[①②③④⑤⑥⑦⑧⑨]|[!,.?\\-]")
+    private val ALLOWED_PUNCT = setOf('!', ',', '.', '?', '-')
 
     // -------------------------------------------------------------------------
     // Public API
     // -------------------------------------------------------------------------
 
     /**
-     * Converts normalized Vietnamese/mixed text into an IPA phoneme string
+     * Preloads `eng_us.txt` and Vietnamese/English bilingual lexicons from assets
+     * (or `filesDir/vieneu_nano_models/eng_us.txt` if present).
+     */
+    fun ensureLoaded(context: Context? = null) {
+        BilingualContextDetector.ensureLoaded(context)
+    }
+
+    /**
+     * Converts normalized Vietnamese/bilingual text into an IPA phoneme string
      * ready for VieNeu-TTS v3 Nano encoding.
+     *
+     * Automatically disambiguates Vietnamese vs. English tokens in context using
+     * [BilingualContextDetector], and synthesizes standard General American English IPA
+     * from `eng_us.txt` via [EnglishIpaLexicon].
      */
     fun phonemize(
         normalizedText: String,
-        emotionTags: Map<String, String> = DEFAULT_EMOTION_TAGS
+        emotionTags: Map<String, String> = DEFAULT_EMOTION_TAGS,
+        context: Context? = null
     ): String {
         if (normalizedText.isBlank()) return ""
 
@@ -55,21 +72,37 @@ object VieNeuPhonemizer {
             if (mapped.isNotEmpty()) " $mapped " else " "
         }
 
-        val tokens = TOKEN_REGEX.findAll(withEmotions).map { it.value }.toList()
-        if (tokens.isEmpty()) return ""
+        val bilingualTokens = BilingualContextDetector.analyzeTokens(withEmotions, context)
+        if (bilingualTokens.isEmpty()) return ""
 
-        val out = StringBuilder(tokens.size * 6)
-        for (tok in tokens) {
+        val out = StringBuilder(bilingualTokens.size * 6)
+        for (tok in bilingualTokens) {
             when {
-                tok.length == 1 && tok[0] in setOf('!', ',', '.', '?', '-') -> {
-                    out.append(tok)
-                }
-                tok.length == 1 && tok[0] in '①'..'⑨' -> {
+                tok.isEmotionTag -> {
                     if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
-                    out.append(tok)
+                    out.append(tok.text)
+                }
+                !tok.isWord -> {
+                    for (ch in tok.text) {
+                        val mapped = when (ch) {
+                            ';', ':' -> ','
+                            '–', '—' -> '-'
+                            else -> ch
+                        }
+                        if (mapped in ALLOWED_PUNCT) {
+                            out.append(mapped)
+                        }
+                    }
+                }
+                tok.language == DetectedLanguage.EN -> {
+                    val ipa = EnglishIpaLexicon.phonemizeEnglishWord(tok.text, context)
+                    if (ipa.isNotEmpty()) {
+                        if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
+                        out.append(ipa)
+                    }
                 }
                 else -> {
-                    val ipa = phonemizeWord(tok)
+                    val ipa = phonemizeVietnameseWordOrFallback(tok.text, context)
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
                         out.append(ipa)
@@ -104,26 +137,56 @@ object VieNeuPhonemizer {
     }
 
     // -------------------------------------------------------------------------
-    // Word Dispatch: Vietnamese vs English Loanword
+    // Word Dispatch: Vietnamese vs Standard US English (`eng_us.txt`)
     // -------------------------------------------------------------------------
 
-    internal fun phonemizeWord(rawWord: String): String {
+    internal fun phonemizeWord(rawWord: String, context: Context? = null): String {
+        val trimmed = rawWord.trim().trim('\'')
+        if (trimmed.isEmpty()) return ""
+
+        // 1. All-caps English initialisms (AI, API, CEO, PDF, SDK...)
+        val isAllCaps = trimmed.length >= 2 && trimmed.all { !it.isLetter() || it.isUpperCase() }
+        if (isAllCaps && trimmed.uppercase(Locale.ROOT) in EnglishIpaLexicon.SPELL_EN_ACRONYMS) {
+            return EnglishIpaLexicon.phonemizeEnglishWord(trimmed, context)
+        }
+
+        val nfc = Normalizer.normalize(trimmed, Normalizer.Form.NFC)
+            .lowercase(Locale.ROOT)
+        if (nfc.isEmpty()) return ""
+
+        // 2. Words containing Vietnamese diacritics always route to Vietnamese G2P
+        if (hasVietnameseDiacritic(nfc)) {
+            return phonemizeVietnameseWordOrFallback(trimmed, context)
+        }
+
+        // 3. Valid Vietnamese syllable when called standalone (preserves e.g. "ma" -> "mˈaː")
+        phonemizeVietnameseSyllable(nfc)?.let { return it }
+
+        // 4. Fallback to standard US English IPA (`eng_us.txt` + morphological + G2P)
+        return EnglishIpaLexicon.phonemizeEnglishWord(trimmed, context)
+    }
+
+    private fun phonemizeVietnameseWordOrFallback(rawWord: String, context: Context? = null): String {
         val nfc = Normalizer.normalize(rawWord, Normalizer.Form.NFC)
             .lowercase(Locale.ROOT)
             .trim('\'')
         if (nfc.isEmpty()) return ""
 
-        // 1. Direct English / tech lexicon hit (when word has no Vietnamese diacritics)
-        if (!hasVietnameseDiacritic(nfc)) {
-            ENGLISH_LEXICON[nfc]?.let { return it }
+        phonemizeVietnameseSyllable(nfc)?.let { return it }
+
+        // Hyphenated compound that may consist of Vietnamese syllables (e.g. "tây-nguyên")
+        if ('-' in nfc) {
+            val parts = nfc.split('-').filter { it.isNotBlank() }
+            if (parts.size >= 2) {
+                val viParts = parts.map { phonemizeVietnameseSyllable(it) }
+                if (viParts.all { it != null }) {
+                    return viParts.filterNotNull().joinToString(" ")
+                }
+            }
         }
 
-        // 2. Try Vietnamese syllable G2P
-        val viIpa = phonemizeVietnameseSyllable(nfc)
-        if (viIpa != null) return viIpa
-
-        // 3. Fallback: rule-based English G2P (for multisyllabic or foreign loanwords)
-        return phonemizeEnglishFallback(nfc)
+        // Fallback to standard US English IPA if the token is not a valid Vietnamese syllable
+        return EnglishIpaLexicon.phonemizeEnglishWord(rawWord, context)
     }
 
     private fun hasVietnameseDiacritic(word: String): Boolean {
@@ -362,72 +425,6 @@ object VieNeuPhonemizer {
     }
 
     // -------------------------------------------------------------------------
-    // English Fallback G2P (for embedded English words in Vietnamese books)
-    // -------------------------------------------------------------------------
-
-    private fun phonemizeEnglishFallback(word: String): String {
-        val sb = StringBuilder(word.length + 4)
-        sb.append('ˈ')
-        var i = 0
-        while (i < word.length) {
-            val rem = word.substring(i)
-            when {
-                rem.startsWith("tion") -> { sb.append("ʃən"); i += 4 }
-                rem.startsWith("sion") -> { sb.append("ʒən"); i += 4 }
-                rem.startsWith("ch") -> { sb.append("tʃ"); i += 2 }
-                rem.startsWith("sh") -> { sb.append("ʃ"); i += 2 }
-                rem.startsWith("th") -> { sb.append("θ"); i += 2 }
-                rem.startsWith("ph") -> { sb.append("f"); i += 2 }
-                rem.startsWith("ng") -> { sb.append("ŋ"); i += 2 }
-                rem.startsWith("qu") -> { sb.append("kw"); i += 2 }
-                rem.startsWith("ck") -> { sb.append("k"); i += 2 }
-                rem.startsWith("ee") || rem.startsWith("ea") -> { sb.append("iː"); i += 2 }
-                rem.startsWith("oo") -> { sb.append("uː"); i += 2 }
-                rem.startsWith("ou") || rem.startsWith("ow") -> { sb.append("aʊ"); i += 2 }
-                rem.startsWith("ai") || rem.startsWith("ay") -> { sb.append("eɪ"); i += 2 }
-                rem.startsWith("oi") || rem.startsWith("oy") -> { sb.append("ɔɪ"); i += 2 }
-                rem.startsWith("ar") -> { sb.append("ɑːɹ"); i += 2 }
-                rem.startsWith("er") || rem.startsWith("ir") || rem.startsWith("ur") -> { sb.append("ɜːɹ"); i += 2 }
-                rem.startsWith("or") -> { sb.append("ɔːɹ"); i += 2 }
-                else -> {
-                    val ch = word[i]
-                    val next = word.getOrNull(i + 1)
-                    when (ch) {
-                        'a' -> sb.append("æ")
-                        'b' -> sb.append("b")
-                        'c' -> sb.append(if (next in setOf('e', 'i', 'y')) "s" else "k")
-                        'd' -> sb.append("d")
-                        'e' -> if (i == word.lastIndex && word.length > 2) Unit else sb.append("ɛ")
-                        'f' -> sb.append("f")
-                        'g' -> sb.append(if (next in setOf('e', 'i', 'y')) "dʒ" else "ɡ")
-                        'h' -> sb.append("h")
-                        'i' -> sb.append("ɪ")
-                        'j' -> sb.append("dʒ")
-                        'k' -> sb.append("k")
-                        'l' -> sb.append("l")
-                        'm' -> sb.append("m")
-                        'n' -> sb.append("n")
-                        'o' -> sb.append("ɒ".replace('ɒ', 'ɔ'))
-                        'p' -> sb.append("p")
-                        'q' -> sb.append("k")
-                        'r' -> sb.append("ɹ")
-                        's' -> sb.append("s")
-                        't' -> sb.append("t")
-                        'u' -> sb.append("ʌ")
-                        'v' -> sb.append("v")
-                        'w' -> sb.append("w")
-                        'x' -> sb.append("ks")
-                        'y' -> sb.append(if (i == 0) "j" else "i")
-                        'z' -> sb.append("z")
-                    }
-                    i++
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    // -------------------------------------------------------------------------
     // Tables
     // -------------------------------------------------------------------------
 
@@ -475,86 +472,6 @@ object VieNeuPhonemizer {
         'p' to "p",
         't' to "t̪",
         'c' to "k"
-    )
-
-    private val ENGLISH_LEXICON = mapOf(
-        "ai" to "ˌeɪˈaɪ",
-        "android" to "ˈændɹɔɪd",
-        "app" to "ˈæp",
-        "apple" to "ˈæpəl",
-        "audio" to "ˈɔːdioʊ",
-        "bank" to "bˈæŋk",
-        "bluetooth" to "blˈuːtuːθ",
-        "book" to "bˈʊk",
-        "chapter" to "tʃˈæptəɹ",
-        "cloud" to "klˈaʊd",
-        "code" to "kˈoʊd",
-        "com" to "kˈɔm",
-        "data" to "dˈeɪtə",
-        "download" to "dˈaʊnloʊd",
-        "ebook" to "ˈiːbʊk",
-        "email" to "ˈiːmeɪl",
-        "english" to "ˈɪŋɡlɪʃ",
-        "epub" to "ˈiːpʌb",
-        "example" to "ɛɡzˈæmpəl",
-        "facebook" to "fˈeɪsbʊk",
-        "file" to "fˈaɪl",
-        "google" to "ɡˈuːɡəl",
-        "hello" to "həlˈoʊ",
-        "highlands" to "hˈaɪləndz",
-        "internet" to "ˈɪntəɹnɛt",
-        "ios" to "ˌaɪoʊˈɛs",
-        "iphone" to "ˈaɪfoʊn",
-        "java" to "dʒˈɑːvə",
-        "json" to "dʒˈeɪsən",
-        "kotlin" to "kˈɔtlɪn",
-        "laptop" to "lˈæptɔp",
-        "like" to "lˈaɪk",
-        "link" to "lˈɪŋk",
-        "live" to "lˈaɪv",
-        "login" to "lˈɔɡɪn",
-        "mail" to "mˈeɪl",
-        "mart" to "mˈɑːɹt",
-        "mobile" to "mˈoʊbaɪl",
-        "model" to "mˈɔdəl",
-        "music" to "mjˈuːzɪk",
-        "nano" to "nˈænoʊ",
-        "ocean" to "ˈoʊʃən",
-        "offline" to "ɔflˈaɪn",
-        "ok" to "ˌoʊkˈeɪ",
-        "okay" to "ˌoʊkˈeɪ",
-        "online" to "ɔnlˈaɪn",
-        "onnx" to "ˈɔnɪks",
-        "pay" to "pˈeɪ",
-        "pdf" to "pˌiːdiːˈɛf",
-        "phone" to "fˈoʊn",
-        "podcast" to "pˈɔdkæst",
-        "pro" to "pɹˈoʊ",
-        "python" to "pˈaɪθɔn",
-        "reader" to "ɹˈiːdəɹ",
-        "review" to "ɹɪvjˈuː",
-        "server" to "sˈɜːɹvəɹ",
-        "shop" to "ʃˈɔp",
-        "smart" to "smˈɑːɹt",
-        "smartphone" to "smˈɑːɹtfoʊn",
-        "sorry" to "sˈɔɹi",
-        "spotify" to "spˈɔtɪfaɪ",
-        "studio" to "stjˈuːdioʊ",
-        "support" to "səpˈɔːɹt",
-        "system" to "sˈɪstəm",
-        "thank" to "θˈæŋk",
-        "thanks" to "θˈæŋks",
-        "tiktok" to "tˈɪktɔk",
-        "time" to "tˈaɪm",
-        "update" to "ʌpdˈeɪt",
-        "video" to "vˈɪdioʊ",
-        "voice" to "vˈɔɪs",
-        "vyn" to "vˈɪn",
-        "web" to "wˈɛb",
-        "website" to "wˈɛbsaɪt",
-        "wifi" to "wˈaɪfaɪ",
-        "windows" to "wˈɪndoʊz",
-        "youtube" to "jˈuːtuːb"
     )
 
     private val BASE_TONE_MAP: Map<Char, StrippedTone> = buildMap {

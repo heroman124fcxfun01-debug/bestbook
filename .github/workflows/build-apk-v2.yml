@@ -48,6 +48,41 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Đồng bộ từ điển phiên âm tiếng Anh chuẩn (eng_us.txt)
+        run: |
+          TARGET="app/src/main/assets/vieneu_nano/eng_us.txt"
+          mkdir -p "$(dirname "$TARGET")"
+          FOUND=""
+          for candidate in \
+            "./eng_us.txt" \
+            "./en_US.txt" \
+            "./assets/eng_us.txt" \
+            "./data/eng_us.txt" \
+            "./dict/eng_us.txt" \
+            "./app/src/main/assets/eng_us.txt" \
+            "./app/src/main/assets/vieneu_nano/en_US.txt"; do
+            if [ -f "$candidate" ] && [ -s "$candidate" ]; then
+              FOUND="$candidate"
+              break
+            fi
+          done
+          if [ -z "$FOUND" ]; then
+            FOUND=$(find . -maxdepth 4 -type f \( -iname "eng_us.txt" -o -iname "en_us.txt" \) ! -path "./$TARGET" ! -path "./.git/*" | head -n 1 || true)
+          fi
+          if [ -n "$FOUND" ] && [ -f "$FOUND" ]; then
+            SRC_SIZE=$(wc -c < "$FOUND")
+            DST_SIZE=0
+            if [ -f "$TARGET" ]; then DST_SIZE=$(wc -c < "$TARGET"); fi
+            if [ "$SRC_SIZE" -gt "$DST_SIZE" ]; then
+              cp "$FOUND" "$TARGET"
+              echo "Đã đồng bộ bộ phiên âm đầy đủ từ $FOUND ($SRC_SIZE bytes) vào $TARGET"
+            else
+              echo "Giữ nguyên $TARGET ($DST_SIZE bytes >= $SRC_SIZE bytes từ $FOUND)"
+            fi
+          else
+            echo "Sử dụng bộ phiên âm eng_us.txt tích hợp sẵn tại $TARGET ($(wc -l < "$TARGET") dòng)"
+          fi
+
       - name: Biên dịch file APK gọn nhẹ (arm64-v8a + R8 Shrink)
         run: |
           gradle :app:assembleDebug \

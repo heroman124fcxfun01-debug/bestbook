@@ -98,6 +98,7 @@ fun WdeScreen(
     onOpenBrowserClick: () -> Unit,
     onOpenUrlInBrowser: (String) -> Unit,
     onStopAndSaveClick: () -> Unit,
+    onCancelAndExitClick: () -> Unit,
     onOpenScrapedBook: (String) -> Unit,
     onDismissCompleted: () -> Unit
 ) {
@@ -156,6 +157,7 @@ fun WdeScreen(
                     state = wdeState,
                     onOpenBrowser = onOpenBrowserClick,
                     onStopAndSave = onStopAndSaveClick,
+                    onCancelAndExit = onCancelAndExitClick,
                     onOpenBook = onOpenScrapedBook,
                     onDismiss = onDismissCompleted
                 )
@@ -426,6 +428,7 @@ private fun WdeActiveSessionCard(
     state: WdeSessionState,
     onOpenBrowser: () -> Unit,
     onStopAndSave: () -> Unit,
+    onCancelAndExit: () -> Unit,
     onOpenBook: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -535,17 +538,27 @@ private fun WdeActiveSessionCard(
                     )
                 }
 
-                if (state.phase == WdeScrapePhase.COMPLETED || state.phase == WdeScrapePhase.ERROR) {
+                if (state.phase == WdeScrapePhase.COMPLETED ||
+                    state.phase == WdeScrapePhase.ERROR ||
+                    state.phase == WdeScrapePhase.PAUSED_OBSTACLE
+                ) {
                     Box(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onDismiss),
+                            .clickable {
+                                if (state.phase == WdeScrapePhase.PAUSED_OBSTACLE) {
+                                    onCancelAndExit()
+                                } else {
+                                    onDismiss()
+                                }
+                            }
+                            .testTag("wde_card_close_button"),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Đóng thông báo",
+                            contentDescription = if (state.phase == WdeScrapePhase.PAUSED_OBSTACLE) "Thoát chế độ quét" else "Đóng thông báo",
                             tint = secondaryInk,
                             modifier = Modifier.size(16.dp)
                         )
@@ -576,11 +589,14 @@ private fun WdeActiveSessionCard(
                                 text = "Xem trình duyệt",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1
                             )
                         }
                         NeoBrutalistPressBox(
-                            onClick = onStopAndSave,
+                            onClick = {
+                                if (state.scrapedChapterCount > 0) onStopAndSave() else onCancelAndExit()
+                            },
                             isPill = true,
                             shadowOffset = 2.dp,
                             pressDepth = 1.5.dp,
@@ -591,6 +607,7 @@ private fun WdeActiveSessionCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(38.dp)
+                                .testTag("wde_card_running_stop_finish")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -603,10 +620,12 @@ private fun WdeActiveSessionCard(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "Dừng & Lưu",
-                                    fontSize = 11.5.sp,
+                                    text = if (state.scrapedChapterCount > 0) "Dừng & Hoàn thành" else "Thoát quét",
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -641,29 +660,48 @@ private fun WdeActiveSessionCard(
                                     text = "Tiếp tục",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = NeoInkLight
+                                    color = NeoInkLight,
+                                    maxLines = 1
                                 )
                             }
                         }
-                        if (state.scrapedChapterCount > 0) {
-                            NeoBrutalistPressBox(
-                                onClick = onStopAndSave,
-                                isPill = true,
-                                shadowOffset = 2.dp,
-                                pressDepth = 1.5.dp,
-                                borderWidth = 1.2.dp,
-                                containerColor = neoSecondaryPaperColor(),
-                                borderColor = borderCol,
-                                shadowColor = shadowCol,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
+                        NeoBrutalistPressBox(
+                            onClick = {
+                                if (state.scrapedChapterCount > 0) onStopAndSave() else onCancelAndExit()
+                            },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.2.dp,
+                            containerColor = IosRed,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .testTag("wde_card_obstacle_stop_finish")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                Icon(
+                                    imageVector = if (state.scrapedChapterCount > 0) Icons.Rounded.Stop else Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
                                 Text(
-                                    text = "Lưu ${state.scrapedChapterCount} chương",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryInk
+                                    text = if (state.scrapedChapterCount > 0) {
+                                        "Hoàn thành (${state.scrapedChapterCount})"
+                                    } else {
+                                        "Thoát quét"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

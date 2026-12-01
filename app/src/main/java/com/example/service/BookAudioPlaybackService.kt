@@ -23,6 +23,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.audio.AmbientSoundEngine
 import com.example.audio.AmbientSoundTrack
+import com.example.audio.BilingualContextDetector
+import com.example.audio.DetectedLanguage
 import com.example.audio.StoryCharacterScanner
 import com.example.audio.VietnameseTtsTextNormalizer
 import com.example.audio.vieneu.VieNeuNanoModelManager
@@ -71,8 +73,9 @@ class BookAudioPlaybackService : Service() {
     private lateinit var vieNeuPlayer: VieNeuNanoStreamPlayer
     private var isSynthesizingAi = false
 
-    // Danh sách giọng tiếng Việt offline đã sắp xếp ưu tiên QUALITY_HIGH lên đầu
+    // Danh sách giọng tiếng Việt & tiếng Anh offline đã sắp xếp ưu tiên QUALITY_HIGH lên đầu
     private var cachedOfflineViVoices: List<Voice> = emptyList()
+    private var cachedOfflineEnVoices: List<Voice> = emptyList()
     private var cachedDeviceVoiceModels: List<DeviceOfflineVoice> = emptyList()
 
     // Bộ nhớ đệm 1 chương tại một thời điểm (tối ưu RAM 4GB)
@@ -158,6 +161,10 @@ class BookAudioPlaybackService : Service() {
             activePrefs = libraryManager.getReaderPreferences()
             createNotificationChannel()
             initTtsEngine()
+            // Nạp trước bộ từ điển phiên âm eng_us.txt & nhận diện ngữ cảnh song ngữ Anh–Việt ở nền
+            serviceScope.launch {
+                runCatching { BilingualContextDetector.ensureLoaded(applicationContext) }
+            }
         }.onFailure { t ->
             android.util.Log.e("BookAudioService", "onCreate failed safely", t)
         }
@@ -465,6 +472,26 @@ class BookAudioPlaybackService : Service() {
         }.getOrDefault(emptyList())
 
         cachedOfflineViVoices = sortedVoices
+
+        // Quét đồng thời giọng tiếng Anh offline (ưu tiên en-US chất lượng cao) để đọc cụm tiếng Anh chuẩn
+        cachedOfflineEnVoices = runCatching {
+            engine.voices
+                ?.filter { voice ->
+                    val isEnglish = voice.locale?.language.equals("en", ignoreCase = true)
+                    val isOffline = !voice.isNetworkConnectionRequired
+                    val isInstalled = voice.features?.contains(
+                        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED
+                    ) != true
+                    isEnglish && isOffline && isInstalled
+                }
+                ?.sortedWith(
+                    compareByDescending<Voice> { it.locale?.country.equals("US", ignoreCase = true) }
+                        .thenByDescending { it.quality >= Voice.QUALITY_HIGH }
+                        .thenByDescending { it.quality }
+                        .thenBy { it.name.lowercase(Locale.ROOT) }
+                )
+                .orEmpty()
+        }.getOrDefault(emptyList())
         cachedDeviceVoiceModels = sortedVoices.mapIndexed { idx, voice ->
             val gender = inferGenderLabel(voice.name)
             val qualityText = formatVoiceQualityLabel(voice.quality)
@@ -867,36 +894,121 @@ class BookAudioPlaybackService : Service() {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
 
+        val requestedSystemVoice = if (!isCharacterOverride) activePrefs.selectedSystemVoiceName else null
+        val activeViVoice = pickBestOfflineVietnameseVoice(
+            voices = cachedOfflineViVoices,
+            profile = fallbackProfile,
+            preferredSystemVoiceName = requestedSystemVoice
+        )
+        val matchedEnVoice = pickBestOfflineEnglishVoice(
+            voices = cachedOfflineEnVoices,
+            profile = fallbackProfile
+        )
+
         var lastUttId = ""
+        var enqueuedFirstUtterance = false
+        var currentVoiceIsEnglish = false
+
         sentences.forEachIndexed { idx, sentence ->
-            val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             if (idx > 0 && clampedPauseMs > 0L) {
                 val silenceId = "${idPrefix}_pause_$idx"
                 runCatching {
                     engine.playSilentUtterance(clampedPauseMs, TextToSpeech.QUEUE_ADD, silenceId)
                 }
             }
-            val uttId = "${idPrefix}_s$idx"
-            lastUttId = uttId
-            utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
-            val status = runCatching {
-                engine.speak(sentence, queueMode, params, uttId)
-            }.getOrDefault(TextToSpeech.ERROR)
 
-            // Tự động khôi phục ngôn ngữ & thông số nếu engine trả về lỗi ở câu đầu tiên
-            if (status != TextToSpeech.SUCCESS && idx == 0) {
-                runCatching {
-                    val langRes = engine.setLanguage(Locale("vi", "VN"))
-                    if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        engine.language = Locale.getDefault()
-                    }
-                    engine.setPitch(activePrefs.resolvePlaybackPitch(fallbackProfile, isCharacterOverride))
-                    engine.setSpeechRate(activePrefs.resolvePlaybackRate(fallbackProfile, isCharacterOverride))
-                    engine.speak(sentence, TextToSpeech.QUEUE_FLUSH, params, uttId)
+            val spans = BilingualContextDetector.segmentForSystemTts(sentence, applicationContext)
+            val hasEnglishSpan = spans.any { it.language == DetectedLanguage.EN }
+
+            if (!hasEnglishSpan) {
+                // Câu thuần tiếng Việt -> đọc trực tiếp như luồng chuẩn
+                if (currentVoiceIsEnglish) {
+                    restoreVietnameseVoice(engine, activeViVoice)
+                    currentVoiceIsEnglish = false
                 }
+                val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val uttId = "${idPrefix}_s$idx"
+                lastUttId = uttId
+                utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
+                val cleanSentence = spans.firstOrNull()?.text ?: sentence
+                val status = runCatching {
+                    engine.speak(cleanSentence, queueMode, params, uttId)
+                }.getOrDefault(TextToSpeech.ERROR)
+                enqueuedFirstUtterance = true
+
+                // Tự động khôi phục ngôn ngữ & thông số nếu engine trả về lỗi ở câu đầu tiên
+                if (status != TextToSpeech.SUCCESS && idx == 0) {
+                    runCatching {
+                        val langRes = engine.setLanguage(Locale("vi", "VN"))
+                        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            engine.language = Locale.getDefault()
+                        }
+                        engine.setPitch(activePrefs.resolvePlaybackPitch(fallbackProfile, isCharacterOverride))
+                        engine.setSpeechRate(activePrefs.resolvePlaybackRate(fallbackProfile, isCharacterOverride))
+                        engine.speak(cleanSentence, TextToSpeech.QUEUE_FLUSH, params, uttId)
+                    }
+                }
+            } else if (matchedEnVoice != null) {
+                // Câu song ngữ Anh–Việt & máy có sẵn giọng en-US offline -> tự động chuyển giọng từng cụm mượt mà
+                spans.forEachIndexed { spanIdx, span ->
+                    val wantEnglish = span.language == DetectedLanguage.EN
+                    if (wantEnglish && !currentVoiceIsEnglish) {
+                        runCatching { engine.voice = matchedEnVoice }
+                        currentVoiceIsEnglish = true
+                    } else if (!wantEnglish && currentVoiceIsEnglish) {
+                        restoreVietnameseVoice(engine, activeViVoice)
+                        currentVoiceIsEnglish = false
+                    }
+                    val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    val uttId = "${idPrefix}_s${idx}_p$spanIdx"
+                    lastUttId = uttId
+                    utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
+                    runCatching {
+                        engine.speak(span.text, queueMode, params, uttId)
+                    }
+                    enqueuedFirstUtterance = true
+                }
+            } else {
+                // Máy không có gói giọng tiếng Anh offline -> dùng phiên âm chuẩn US IPA từ eng_us.txt
+                // chuyển sang âm đọc tiếng Việt tự nhiên để giọng Việt đọc chuẩn xác
+                if (currentVoiceIsEnglish) {
+                    restoreVietnameseVoice(engine, activeViVoice)
+                    currentVoiceIsEnglish = false
+                }
+                val adaptedSentence = spans.joinToString(" ") { span ->
+                    if (span.language == DetectedLanguage.EN) {
+                        BilingualContextDetector.transliterateEnglishSpanToVietnamese(span.text, applicationContext)
+                    } else {
+                        span.text
+                    }
+                }.replace(Regex("\\s+([,.!?;:])"), "$1").trim()
+
+                val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val uttId = "${idPrefix}_s$idx"
+                lastUttId = uttId
+                utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
+                runCatching {
+                    engine.speak(adaptedSentence.ifBlank { sentence }, queueMode, params, uttId)
+                }
+                enqueuedFirstUtterance = true
             }
         }
+
+        // Luôn khôi phục lại giọng tiếng Việt chính sau khi xếp hàng xong để giữ đồng bộ trạng thái engine
+        if (currentVoiceIsEnglish) {
+            restoreVietnameseVoice(engine, activeViVoice)
+        }
         paragraphFinalUtteranceId = lastUttId
+    }
+
+    private fun restoreVietnameseVoice(engine: TextToSpeech, activeViVoice: Voice?) {
+        runCatching {
+            if (activeViVoice != null) {
+                engine.voice = activeViVoice
+            } else {
+                engine.setLanguage(Locale("vi", "VN"))
+            }
+        }
     }
 
     private fun pausePlayback() {
@@ -1263,6 +1375,30 @@ class BookAudioPlaybackService : Service() {
             femaleCandidates.ifEmpty { voices }
         }
         return pool[profile.slotIndex % pool.size]
+    }
+
+    /**
+     * Chọn giọng tiếng Anh offline (ưu tiên en-US chất lượng cao) khớp giới tính Nam/Nữ
+     * với hồ sơ giọng đọc hiện tại để chuyển ngữ song ngữ Anh–Việt tự nhiên trên TTS hệ thống.
+     */
+    private fun pickBestOfflineEnglishVoice(
+        voices: List<Voice>,
+        profile: ReaderVoiceProfile
+    ): Voice? {
+        if (voices.isEmpty()) return null
+        val maleCandidates = voices.filter { isLikelyMaleEnglishVoice(it.name) }
+        val femaleCandidates = voices.filter { !isLikelyMaleEnglishVoice(it.name) }
+        val pool = if (profile.isMale) {
+            maleCandidates.ifEmpty { voices }
+        } else {
+            femaleCandidates.ifEmpty { voices }
+        }
+        return pool.firstOrNull()
+    }
+
+    private fun isLikelyMaleEnglishVoice(voiceName: String): Boolean {
+        val n = voiceName.lowercase(Locale.ROOT)
+        return listOf("male", "-iom-", "-iol-", "-tpd-", "-rjs-", "-gba-", "-gbd-", "_m_", "-m-").any { n.contains(it) }
     }
 
     private fun isLikelyMaleVoice(voiceName: String): Boolean {

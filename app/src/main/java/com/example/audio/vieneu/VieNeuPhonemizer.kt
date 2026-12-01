@@ -1,6 +1,7 @@
 package com.example.audio.vieneu
 
 import android.content.Context
+import android.util.Log
 import com.example.audio.BilingualContextDetector
 import com.example.audio.DetectedLanguage
 import com.example.audio.EnglishIpaLexicon
@@ -14,13 +15,31 @@ import java.util.Locale
  *
  * Verified tone markers in `config.json` vocab:
  * - Ngang (level): unmarked `""`
- * - Huyền (grave): `"2"` (e.g. `là` -> `lˈaː2`, `nghìn` -> `ŋˈi2n`)
- * - Sắc (acute): `"ɜ"` (U+025C, e.g. `giá` -> `zˈaːɜ`, `bốn` -> `bˈoɜn`, `ét` -> `ˈɛɜt̪`)
+ * - Huyền (grave): `"2"` (e.g. `là` -> `lˌaː2`, `nghìn` -> `ŋˈi2n`)
+ * - Sắc (acute): `"ɜ"` (U+025C, e.g. `giá` -> `zˈaːɜ`, `bốn` -> `bˈoɜn`, `hết` -> `hˈeɜt`)
  * - Hỏi (hook): `"4"` (e.g. `điểm` -> `ɗˈiɛ4m`, `phẩy` -> `fˈəɪ4`)
  * - Ngã (tilde): `"5"` (e.g. `hãy` -> `hˈa5j`, `mũ` -> `mˈu5`)
- * - Nặng (dot below): `"6"` (e.g. `một` -> `mˈo6t̪`, `dịch` -> `zˈi6c`)
+ * - Nặng (dot below): `"6"` (e.g. `một` -> `mˌo6t`, `dịch` -> `zˈi6c`, `thật` -> `tˈə6t`)
+ *
+ * Final stop codas strictly separated in `config.json`:
+ * - `-ch` (after a, ê, i: `cách`, `sạch`, `thích`) -> palatal `"c"` (id 17), never `"k"`
+ * - `-t` (`thật`, `mất`, `hết`) -> alveolar `"t"` (id 31), never `"k"`
+ * - `-c` (`lúc`, `học`, `bác`) -> velar `"k"` (id 24)
  */
 object VieNeuPhonemizer {
+
+    const val LOG_TAG = "VieNeuG2P"
+    const val DIAGNOSTIC_SAMPLE_TEXT = "Cách sạch thật ra lúc âm thanh"
+
+    data class PhonemeVocabAudit(
+        val inputText: String,
+        val phonemes: String,
+        val tokenBreakdown: String,
+        val tokenIds: LongArray,
+        val unknownSymbols: List<String>
+    ) {
+        val isAllValid: Boolean get() = unknownSymbols.isEmpty()
+    }
 
     private val EMOTION_TAG_REGEX = Regex("<\\|emotion_([1-9])\\|>")
 
@@ -65,8 +84,12 @@ object VieNeuPhonemizer {
     ): String {
         if (normalizedText.isBlank()) return ""
 
+        // Always normalize to precomposed Unicode (NFC) first so combining tone/vowel marks
+        // never break syllable boundaries or corrupt vowels (e.g. "lúc", "chúc", "đúng").
+        val nfcInput = Normalizer.normalize(normalizedText, Normalizer.Form.NFC)
+
         // Map `<|emotion_k|>` tags to single circled-digit tokens (matching v3nano.py)
-        val withEmotions = EMOTION_TAG_REGEX.replace(normalizedText) { m ->
+        val withEmotions = EMOTION_TAG_REGEX.replace(nfcInput) { m ->
             val tag = m.value
             val mapped = emotionTags[tag] ?: DEFAULT_EMOTION_TAGS[tag] ?: ""
             if (mapped.isNotEmpty()) " $mapped " else " "
@@ -134,6 +157,61 @@ object VieNeuPhonemizer {
         }
         ids.add(eosId.toLong())
         return ids.toLongArray()
+    }
+
+    /**
+     * Audits a Vietnamese/bilingual text against `config.json`'s phoneme vocab and logs
+     * the exact phoneme string, per-symbol vocab IDs, and unknown-symbol count to Logcat.
+     */
+    fun auditAndLogSample(
+        sampleText: String = DIAGNOSTIC_SAMPLE_TEXT,
+        vocab: Map<String, Int>,
+        emotionTags: Map<String, String> = DEFAULT_EMOTION_TAGS,
+        context: Context? = null,
+        bosId: Int = 1,
+        eosId: Int = 2
+    ): PhonemeVocabAudit {
+        val phonemes = phonemize(sampleText, emotionTags, context)
+        val ids = ArrayList<Long>(phonemes.length + 2)
+        val unknown = mutableListOf<String>()
+        val breakdown = StringBuilder(phonemes.length * 6)
+        ids.add(bosId.toLong())
+        for (ch in phonemes) {
+            val key = ch.toString()
+            val id = vocab[key]
+            if (breakdown.isNotEmpty()) breakdown.append(' ')
+            if (id != null) {
+                ids.add(id.toLong())
+                val display = if (ch == ' ') "<sp>" else key
+                breakdown.append(display).append(':').append(id)
+            } else {
+                unknown.add(key)
+                breakdown.append(key).append(":UNK(U+")
+                    .append(ch.code.toString(16).uppercase(Locale.ROOT).padStart(4, '0'))
+                    .append(')')
+            }
+        }
+        ids.add(eosId.toLong())
+
+        val audit = PhonemeVocabAudit(
+            inputText = sampleText,
+            phonemes = phonemes,
+            tokenBreakdown = breakdown.toString(),
+            tokenIds = ids.toLongArray(),
+            unknownSymbols = unknown
+        )
+
+        runCatching {
+            Log.i(LOG_TAG, "G2P Sample Input   : \"$sampleText\"")
+            Log.i(LOG_TAG, "G2P Phoneme String : \"$phonemes\"")
+            Log.i(LOG_TAG, "G2P Vocab Mapping  : [${audit.tokenBreakdown}]")
+            if (unknown.isEmpty()) {
+                Log.i(LOG_TAG, "G2P Vocab Check    : OK (all ${phonemes.length} symbols exist in config.json, unk=0)")
+            } else {
+                Log.w(LOG_TAG, "G2P Vocab Check    : FOUND ${unknown.size} UNKNOWN symbols: $unknown")
+            }
+        }
+        return audit
     }
 
     // -------------------------------------------------------------------------
@@ -205,7 +283,9 @@ object VieNeuPhonemizer {
         val toneCode: String   // "", "2", "ɜ", "4", "5", "6"
     )
 
-    internal fun phonemizeVietnameseSyllable(word: String): String? {
+    internal fun phonemizeVietnameseSyllable(rawWord: String): String? {
+        if (rawWord.isEmpty()) return null
+        val word = Normalizer.normalize(rawWord, Normalizer.Form.NFC).lowercase(Locale.ROOT)
         if (word.isEmpty()) return null
 
         // Step 1: Extract tone mark and strip tone from every vowel while preserving vowel quality (ă, â, ê, ô, ơ, ư)
@@ -396,7 +476,10 @@ object VieNeuPhonemizer {
         if (rhyme.length == 1) {
             val ipa = when (rhyme[0]) {
                 'a' -> when (codaIpa) {
-                    "ɲ", "c" -> "a" // anh, ach -> short /a/
+                    // Fronted Northern Vietnamese /ɛ/ before palatal codas -nh (/ɲ/) and -ch (/c/)
+                    // (e.g. "cách" -> kˈɛɜc, "sạch" -> sˈɛ6c, "thanh" -> tˈɛɲ), preventing
+                    // acoustic merger with open-back /a/ + /k/ ("cắc", "sặc").
+                    "ɲ", "c" -> "ɛ"
                     else -> "aː"
                 }
                 'ă' -> "a"
@@ -407,6 +490,8 @@ object VieNeuPhonemizer {
                 'o' -> "ɔ"
                 'ô' -> "o"
                 'ơ' -> "əː"
+                // Rounded close-back /u/ preserved strictly before -c (/k/) and -ng (/ŋ/)
+                // (e.g. "lúc" -> lˈuɜk, "chúc" -> tʃˈuɜk, "đúng" -> ɗˈuɜŋ).
                 'u' -> "u"
                 'ư' -> "y"
                 else -> return null
@@ -436,15 +521,18 @@ object VieNeuPhonemizer {
     // Vietnamese grammatical / function words that receive secondary stress `ˌ` in `sea-g2p`
     // (e.g. `là` -> `lˌaː2`, `từ` -> `t̪ˌy2`) so connected speech flows smoothly instead of
     // putting heavy primary stress `ˈ` on every single syllable.
+    // Note: Content/checked words with rounded `/u/` before `-c`/`-ng` (such as `lúc`, `cùng`,
+    // `chúng`, `xuống`) are intentionally excluded so their `/u/` stays primary-stressed and
+    // never weakens toward `/ə/` or `/ʌ/`.
     private val SECONDARY_STRESS_FUNCTION_WORDS = setOf(
         "là", "của", "và", "từ", "trong", "với", "cho", "để", "mà", "thì", "ở",
         "đã", "đang", "sẽ", "cũng", "nhưng", "hay", "hoặc", "vì", "nên", "rằng",
         "như", "về", "đến", "tới", "bằng", "theo", "này", "đó", "ấy", "kia",
         "một", "các", "những", "có", "được", "bị", "phải", "lại", "còn", "đều",
-        "vẫn", "bởi", "tại", "vào", "ra", "lên", "xuống", "qua", "cùng", "rồi",
-        "nữa", "khi", "lúc", "sau", "trước", "trên", "dưới", "cả", "mọi", "nào",
+        "vẫn", "bởi", "tại", "vào", "ra", "lên", "qua", "rồi",
+        "nữa", "khi", "sau", "trước", "trên", "dưới", "cả", "mọi", "nào",
         "đây", "đấy", "vậy", "thế", "nếu", "tuy", "do", "tôi", "ta", "mình",
-        "hắn", "nó", "họ", "chúng"
+        "hắn", "nó", "họ"
     )
 
     private val SINGLE_ONSET_MAP = mapOf(
@@ -466,11 +554,15 @@ object VieNeuPhonemizer {
         'x' to "s"
     )
 
+    // Strictly separate final stop codas using exact tokens in `config.json`:
+    // - `-ch` -> palatal `"c"` (id 17, handled before single codas)
+    // - `-t`  -> alveolar `"t"` (id 31, never merged with `"k"` or trailing `"̪"`)
+    // - `-c`  -> velar `"k"` (id 24)
     private val SINGLE_CODA_MAP = mapOf(
         'm' to "m",
         'n' to "n",
         'p' to "p",
-        't' to "t̪",
+        't' to "t",
         'c' to "k"
     )
 

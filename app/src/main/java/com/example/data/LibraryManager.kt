@@ -80,7 +80,8 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     OLD_BOOK_PAPER("old_book_paper", "Sách giấy cũ"),
     YELLOWED_BOOK_PAPER("yellowed_book_paper", "Sách ngả vàng"),
     AGED_BOOK_PAPER("aged_book_paper", "Sách tuổi"),
-    MULBERRY_BOOK_PAPER("mulberry_book_paper", "Sách dâu tằm");
+    MULBERRY_BOOK_PAPER("mulberry_book_paper", "Sách dâu tằm"),
+    ANTIQUE_PARCHMENT("antique_parchment", "Giấy sách cổ");
 
     companion object {
         fun fromKey(key: String?): ReaderPaperTheme {

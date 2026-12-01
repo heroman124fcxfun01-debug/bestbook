@@ -14,10 +14,12 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +68,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -119,6 +122,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import android.net.Uri
 import com.example.R
@@ -305,6 +310,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0xFFE7CA8C)
         ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFD5B176)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFF2EBDC)
+        ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFEDE1C8)
     }
     val paperBackgroundDrawableRes: Int? = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.VINTAGE_FLORAL -> R.drawable.bg_reader_vintage_floral
@@ -312,6 +318,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> R.drawable.img_paper_yellowed_book
         ReaderPaperTheme.AGED_BOOK_PAPER -> R.drawable.img_paper_aged_book
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> R.drawable.img_paper_mulberry_book
+        ReaderPaperTheme.ANTIQUE_PARCHMENT -> R.drawable.img_paper_antique_parchment
         else -> null
     }
     val paperBackgroundScale = ContentScale.Crop
@@ -321,6 +328,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0x18FFF8E7)
         ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0x22FFF6E3)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0x0EFFFDF7)
+        ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0x10FFFBF2)
         else -> Color.Transparent
     }
     val inkColor = when (readerPrefs.paperTheme) {
@@ -333,6 +341,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0xFF26190B)
         ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFF221408)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFF1F1912)
+        ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFF23180D)
     }
     val subtleInk = inkColor.copy(alpha = 0.62f)
     val subtleSurface = when (readerPrefs.paperTheme) {
@@ -345,6 +354,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0xFFDCBC7B)
         ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFC9A366)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFE6DEC9)
+        ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFE0D1B2)
     }
     val keycapBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else Color(0xFFFAF7F0)
     val keycapBorder = if (isDarkReaderPaper) NeoInkDark else NeoInkLight
@@ -381,6 +391,36 @@ fun BookReaderScreen(
             chapterIndex = readerState.currentChapterIndex,
             paragraphIndex = paraIdx.coerceAtLeast(0)
         )
+    }
+
+    /**
+     * Chạm vào bất kỳ đoạn văn nào:
+     * - Khi đang bật chế độ nghe sách (đang phát, đang tạm dừng hoặc đang mở thanh nghe): chạm vào đoạn nào sẽ phát lại ngay từ đoạn đó!
+     * - Nếu chạm đúng đoạn đang đọc: ẩn/hiện thanh công cụ trên để người dùng luôn dễ quay lại/tùy chỉnh.
+     * - Khi đọc im lặng: chạm để ẩn/hiện thanh công cụ, còn nhấn giữ bất kỳ đoạn nào sẽ mở thanh nghe và đọc ngay từ đoạn đó.
+     */
+    fun handleParagraphTap(paraIdx: Int) {
+        if (showAppearancePopover) {
+            showAppearancePopover = false
+            return
+        }
+        val audioSessionActive = isPlayingAudio || showAudioBar || isThisBookActiveInService
+        if (audioSessionActive) {
+            if (paraIdx == speakingParagraphIndex && isPlayingAudio) {
+                showTopChrome = !showTopChrome
+            } else {
+                showAudioBar = true
+                playFromParagraph(paraIdx)
+            }
+        } else {
+            showTopChrome = !showTopChrome
+        }
+    }
+
+    fun handleParagraphLongPress(paraIdx: Int) {
+        showAppearancePopover = false
+        showAudioBar = true
+        playFromParagraph(paraIdx)
     }
 
     // Save reading progress on leaving reader WITHOUT stopping background playback!
@@ -715,14 +755,8 @@ fun BookReaderScreen(
                                     inkColor = inkColor,
                                     highlighted = isSpeakingThis,
                                     activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
-                                    onClick = {
-                                        if (showAppearancePopover || showAudioBar) {
-                                            showAppearancePopover = false
-                                            showAudioBar = false
-                                        } else {
-                                            showTopChrome = !showTopChrome
-                                        }
-                                    }
+                                    onClick = { handleParagraphTap(index) },
+                                    onLongClick = { handleParagraphLongPress(index) }
                                 )
                             }
 
@@ -1059,14 +1093,8 @@ fun BookReaderScreen(
                                             inkColor = inkColor,
                                             highlighted = isSpeakingThis,
                                             activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
-                                            onClick = {
-                                                if (showAppearancePopover || showAudioBar) {
-                                                    showAppearancePopover = false
-                                                    showAudioBar = false
-                                                } else {
-                                                    showTopChrome = !showTopChrome
-                                                }
-                                            }
+                                            onClick = { handleParagraphTap(slice.paragraphIndex) },
+                                            onLongClick = { handleParagraphLongPress(slice.paragraphIndex) }
                                         )
                                     }
                                 }
@@ -1591,29 +1619,65 @@ fun BookReaderScreen(
         }
     }
 
-    // 7. Cửa sổ chọn giọng đọc nhanh khi nhấn vào tên giọng trên thanh viên thuốc nghe sách
+    // 7. Cửa sổ nổi khối 3D bo tròn chọn giọng đọc nhanh khi nhấn vào tên giọng trên thanh viên thuốc nghe sách
     if (showPillVoicePickerSheet) {
-        val voicePickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        Dialog(
             onDismissRequest = { showPillVoicePickerSheet = false },
-            sheetState = voicePickerSheetState,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onSurface
+            properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            ReaderPillVoicePickerSheetContent(
-                readerPrefs = readerPrefs,
-                vieNeuVoices = vieNeuVoices,
-                onSelectVieNeuVoice = { name ->
-                    onSelectVieNeuVoice(name)
-                    showPillVoicePickerSheet = false
-                },
-                onSelectNarratorVoice = { profile ->
-                    onSelectNarratorVoice(profile)
-                    showPillVoicePickerSheet = false
-                },
-                onClose = { showPillVoicePickerSheet = false }
-            )
+            val popupBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else neoPaperSurfaceColor()
+            val popupBorder = if (isDarkReaderPaper) NeoInkDark else neoInkBorderColor()
+            val popupShadow = if (isDarkReaderPaper) NeoShadowDark else neoHardShadowColor()
+            val cardShape = RoundedCornerShape(22.dp)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showPillVoicePickerSheet = false }
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .fillMaxWidth()
+                        .padding(end = 4.dp, bottom = 4.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 22.dp,
+                            offsetX = 4.dp,
+                            offsetY = 4.dp,
+                            shadowColor = popupShadow
+                        )
+                        .clip(cardShape)
+                        .background(popupBg)
+                        .border(width = 1.8.dp, color = popupBorder, shape = cardShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    ReaderPillVoicePickerSheetContent(
+                        isDarkReaderPaper = isDarkReaderPaper,
+                        readerPrefs = readerPrefs,
+                        vieNeuVoices = vieNeuVoices,
+                        onSelectVieNeuVoice = { name ->
+                            onSelectVieNeuVoice(name)
+                            showPillVoicePickerSheet = false
+                        },
+                        onSelectNarratorVoice = { profile ->
+                            onSelectNarratorVoice(profile)
+                            showPillVoicePickerSheet = false
+                        },
+                        onClose = { showPillVoicePickerSheet = false }
+                    )
+                }
+            }
         }
     }
 }
@@ -1655,6 +1719,7 @@ private fun ChapterTitleBlock(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReaderParagraphBox(
     text: String,
@@ -1665,7 +1730,8 @@ private fun ReaderParagraphBox(
     inkColor: Color,
     highlighted: Boolean,
     activeSentenceText: String? = null,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val highlightBg = if (highlighted) {
         IosBlue.copy(alpha = 0.08f)
@@ -1700,10 +1766,11 @@ private fun ReaderParagraphBox(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(highlightBg)
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick
             )
             .padding(
                 horizontal = if (highlighted) 8.dp else 0.dp,
@@ -2258,15 +2325,37 @@ private fun IosFloatingAudioPill(
                 )
             }
         }
+
+        // Micro hint: tap any paragraph in the book text to jump audio playback directly there
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.TouchApp,
+                contentDescription = null,
+                tint = inkColor.copy(alpha = 0.58f),
+                modifier = Modifier.size(11.dp)
+            )
+            Text(
+                text = "Chạm vào đoạn văn bất kỳ để phát từ đoạn đó",
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = inkColor.copy(alpha = 0.62f),
+                maxLines = 1
+            )
+        }
     }
 }
 
 /**
- * Cửa sổ chọn giọng đọc trực quan khi bấm vào tên giọng trên thanh điều khiển viên thuốc.
+ * Cửa sổ chọn giọng đọc nổi khối 3D bo tròn đồng bộ giao diện khi bấm vào tên giọng trên thanh viên thuốc.
  * Hiển thị danh sách giọng VieNeu v3 Nano (gồm cả giọng tự tạo + preset) hoặc giọng Hệ thống.
  */
 @Composable
 private fun ReaderPillVoicePickerSheetContent(
+    isDarkReaderPaper: Boolean,
     readerPrefs: ReaderPreferences,
     vieNeuVoices: List<VieNeuVoiceMeta>,
     onSelectVieNeuVoice: (String) -> Unit,
@@ -2274,17 +2363,17 @@ private fun ReaderPillVoicePickerSheetContent(
     onClose: () -> Unit
 ) {
     val isNano = readerPrefs.ttsEngineType == TtsEngineType.VIENEU_NANO
-    val cardBg = neoSecondaryPaperColor()
-    val itemBg = neoPaperSurfaceColor()
-    val borderCol = neoInkBorderColor()
-    val primaryInk = MaterialTheme.colorScheme.onSurface
-    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+    val itemBg = if (isDarkReaderPaper) Color(0xFF28282E) else neoSecondaryPaperColor()
+    val selectedBg = if (isDarkReaderPaper) IosBlue.copy(alpha = 0.24f) else IosBlue.copy(alpha = 0.14f)
+    val borderCol = if (isDarkReaderPaper) NeoInkDark else neoInkBorderColor()
+    val shadowCol = if (isDarkReaderPaper) NeoShadowDark else neoHardShadowColor()
+    val primaryInk = if (isDarkReaderPaper) Color(0xFFF4F1EA) else NeoInkLight
+    val secondaryInk = if (isDarkReaderPaper) Color(0xFFA1A1AA) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag("reader_pill_voice_picker_sheet"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -2297,12 +2386,21 @@ private fun ReaderPillVoicePickerSheetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = if (isNano) Icons.Rounded.AutoAwesome else Icons.Rounded.RecordVoiceOver,
-                    contentDescription = null,
-                    tint = IosBlue,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(IosBlue.copy(alpha = 0.16f))
+                        .border(1.4.dp, borderCol, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isNano) Icons.Rounded.AutoAwesome else Icons.Rounded.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = IosBlue,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
                 Column {
                     Text(
                         text = "Chọn giọng đọc sách",
@@ -2317,24 +2415,36 @@ private fun ReaderPillVoicePickerSheetContent(
                     )
                 }
             }
-            IconButton(
+            NeoBrutalistPressBox(
                 onClick = onClose,
-                modifier = Modifier.testTag("reader_pill_voice_picker_close")
+                cornerRadius = 10.dp,
+                shadowOffset = 2.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.4.dp,
+                containerColor = itemBg,
+                borderColor = borderCol,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .size(34.dp)
+                    .testTag("reader_pill_voice_picker_close")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Đóng cửa sổ chọn giọng",
-                    tint = primaryInk
+                    tint = primaryInk,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
 
+        HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.22f))
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 380.dp)
+                .heightIn(max = 360.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (isNano) {
                 val sortedVoices = remember(vieNeuVoices) {
@@ -2342,122 +2452,135 @@ private fun ReaderPillVoicePickerSheetContent(
                 }
                 sortedVoices.forEach { voice ->
                     val selected = voice.name == readerPrefs.vieNeuVoiceName
-                    Row(
+                    NeoBrutalistPressBox(
+                        onClick = { onSelectVieNeuVoice(voice.name) },
+                        cornerRadius = 13.dp,
+                        shadowOffset = if (selected) 3.dp else 2.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = if (selected) 1.6.dp else 1.2.dp,
+                        containerColor = if (selected) selectedBg else itemBg,
+                        borderColor = if (selected) IosBlue else borderCol,
+                        shadowColor = shadowCol,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) IosBlue.copy(alpha = 0.14f) else itemBg)
-                            .border(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) IosBlue else borderCol.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { onSelectVieNeuVoice(voice.name) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("pill_voice_option_${voice.name}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .testTag("pill_voice_option_${voice.name}")
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = voice.name,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (selected) IosBlue else primaryInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (voice.isCustom) {
+                                        Text(
+                                            text = "Tự tạo",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(IosGreen)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = voice.name,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (selected) IosBlue else primaryInk,
+                                    text = voice.description.ifBlank { "Giọng tiếng Việt tự nhiên" },
+                                    fontSize = 11.sp,
+                                    color = secondaryInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (voice.isCustom) {
-                                    Text(
-                                        text = "Tự tạo",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(IosGreen)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
                             }
-                            Text(
-                                text = voice.description.ifBlank { "Giọng tiếng Việt tự nhiên" },
-                                fontSize = 11.sp,
-                                color = secondaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Đang chọn",
-                                tint = IosBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Đang chọn",
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             } else {
                 ReaderVoiceProfile.entries.forEach { profile ->
                     val selected = profile == readerPrefs.voiceProfile
-                    Row(
+                    NeoBrutalistPressBox(
+                        onClick = { onSelectNarratorVoice(profile) },
+                        cornerRadius = 13.dp,
+                        shadowOffset = if (selected) 3.dp else 2.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = if (selected) 1.6.dp else 1.2.dp,
+                        containerColor = if (selected) selectedBg else itemBg,
+                        borderColor = if (selected) IosBlue else borderCol,
+                        shadowColor = shadowCol,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) IosBlue.copy(alpha = 0.14f) else itemBg)
-                            .border(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) IosBlue else borderCol.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { onSelectNarratorVoice(profile) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("pill_voice_option_${profile.storageKey}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .testTag("pill_voice_option_${profile.storageKey}")
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = profile.displayName,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) IosBlue else primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (profile.isMale) "Giọng Nam • TTS Offline" else "Giọng Nữ • TTS Offline",
-                                fontSize = 11.sp,
-                                color = secondaryInk,
-                                maxLines = 1
-                            )
-                        }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Đang chọn",
-                                tint = IosBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = profile.displayName,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (selected) IosBlue else primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (profile.isMale) "Giọng Nam • TTS Offline" else "Giọng Nữ • TTS Offline",
+                                    fontSize = 11.sp,
+                                    color = secondaryInk,
+                                    maxLines = 1
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Đang chọn",
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
@@ -2952,15 +3075,30 @@ private fun IosReaderAppearancePopover(
                     )
                 }
 
-                PaperImageSwatchCard(
-                    drawableRes = R.drawable.bg_reader_vintage_floral,
-                    label = "Giấy cổ hoa văn",
-                    selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
-                    contentDescription = "Nền giấy cổ hoa văn",
-                    tag = "paper_theme_vintage_floral",
-                    onClick = { onSelectTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PaperImageSwatchCard(
+                        drawableRes = R.drawable.bg_reader_vintage_floral,
+                        label = "Giấy cổ hoa văn",
+                        selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
+                        contentDescription = "Nền giấy cổ hoa văn",
+                        tag = "paper_theme_vintage_floral",
+                        onClick = { onSelectTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PaperImageSwatchCard(
+                        drawableRes = R.drawable.img_paper_antique_parchment,
+                        label = "Giấy sách cổ",
+                        selected = prefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
+                        contentDescription = "Nền giấy sách cổ",
+                        tag = "paper_theme_antique_parchment",
+                        onClick = { onSelectTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }

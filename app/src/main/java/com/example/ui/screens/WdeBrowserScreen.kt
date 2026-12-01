@@ -19,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,11 +31,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,10 +53,15 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -76,12 +85,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -90,6 +103,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -120,7 +135,9 @@ import com.example.ui.theme.ReaderDarkPaper
 import com.example.ui.theme.ReaderFontRegistry
 import com.example.ui.theme.ReaderWhiteInk
 import com.example.ui.theme.ReaderWhitePaper
+import com.example.wde.WdeCustomNextTarget
 import com.example.wde.WdeScrapePhase
+import com.example.wde.WdeScrapedChapterSummary
 import com.example.wde.WdeScraperEngine
 import com.example.wde.WdeSessionState
 import kotlin.math.roundToInt
@@ -160,6 +177,17 @@ fun WdeBrowserScreen(
     var showWebReaderPopover by remember { mutableStateOf(false) }
     var pendingBookTitle by remember { mutableStateOf("") }
 
+    // Manual Next-Page Point Picker state (Red marker + 2-step OK confirmation)
+    var isPickingNextPoint by remember { mutableStateOf(false) }
+    var webViewContainerSize by remember { mutableStateOf(IntSize.Zero) }
+    var pickedRedMarkerOffset by remember { mutableStateOf<Offset?>(null) }
+    var pendingPickedTarget by remember { mutableStateOf<WdeCustomNextTarget?>(null) }
+    var showConfirmPickedPointDialog by remember { mutableStateOf(false) }
+    var showAutoBgAfterPickDialog by remember { mutableStateOf(false) }
+
+    // Compact bottom scraped results table state
+    var resultsTrayExpanded by remember { mutableStateOf(false) }
+
     // Sync address bar whenever WebView navigates to a new URL
     LaunchedEffect(wdeState.currentUrl) {
         if (wdeState.currentUrl.isNotBlank()) {
@@ -196,9 +224,18 @@ fun WdeBrowserScreen(
         }
     }
 
-    // Back button closes popover/dialog first, then navigates WebView history, then exits browser
+    // Back button closes dialogs/pick mode/popover first, then navigates WebView history, then exits browser
     BackHandler {
         when {
+            showAutoBgAfterPickDialog -> showAutoBgAfterPickDialog = false
+            showConfirmPickedPointDialog -> {
+                showConfirmPickedPointDialog = false
+                pickedRedMarkerOffset = null
+            }
+            isPickingNextPoint -> {
+                isPickingNextPoint = false
+                pickedRedMarkerOffset = null
+            }
             showWebReaderPopover -> showWebReaderPopover = false
             showBackgroundAskDialog -> showBackgroundAskDialog = false
             !WdeScraperEngine.goBack(context) -> onCloseBrowser()
@@ -309,7 +346,7 @@ fun WdeBrowserScreen(
             // Reload button
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .background(trayBg)
                     .border(1.1.dp, borderCol.copy(alpha = 0.6f), CircleShape)
@@ -321,8 +358,55 @@ fun WdeBrowserScreen(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = "Tải lại",
                     tint = primaryInk,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
+            }
+
+            // Pick Next-Page Target Point Icon Button (shows red badge when learned for current website)
+            val hasSavedTarget = wdeState.savedNextTargetForHost != null
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .testTag("wde_browser_pick_next_button")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(if (isPickingNextPoint) Color(0xFFE53935) else trayBg)
+                        .border(
+                            width = if (isPickingNextPoint || hasSavedTarget) 1.5.dp else 1.1.dp,
+                            color = if (isPickingNextPoint || hasSavedTarget) Color(0xFFE53935) else borderCol.copy(alpha = 0.6f),
+                            shape = CircleShape
+                        )
+                        .clickable {
+                            focusManager.clearFocus()
+                            showWebReaderPopover = false
+                            isPickingNextPoint = !isPickingNextPoint
+                            if (!isPickingNextPoint) {
+                                pickedRedMarkerOffset = null
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = "Chọn vị trí nút sang trang",
+                        tint = if (isPickingNextPoint) Color.White else if (hasSavedTarget) Color(0xFFE53935) else primaryInk,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (hasSavedTarget && !isPickingNextPoint) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .align(Alignment.TopEnd)
+                            .clip(CircleShape)
+                            .background(Color(0xFFE53935))
+                            .border(1.2.dp, paperBg, CircleShape)
+                    )
+                }
             }
 
             // Online Web Reader Mode Button (right next to the "Quét" button)
@@ -467,10 +551,12 @@ fun WdeBrowserScreen(
         // =====================================================================
         // 2. EMBEDDED NATIVE WEBVIEW + FLOATING OVERLAYS
         // =====================================================================
+        val density = LocalDensity.current
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .onSizeChanged { webViewContainerSize = it }
         ) {
             AndroidView(
                 factory = { ctx ->
@@ -487,6 +573,124 @@ fun WdeBrowserScreen(
                     .fillMaxSize()
                     .testTag("wde_native_webview_container")
             )
+
+            // 2.0. Pick Next-Page Point Touch Overlay (captures user tap without triggering web link)
+            if (isPickingNextPoint) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x1AE53935))
+                        .pointerInput(webViewContainerSize) {
+                            detectTapGestures { tapOffset ->
+                                val w = webViewContainerSize.width.coerceAtLeast(1)
+                                val h = webViewContainerSize.height.coerceAtLeast(1)
+                                val relX = (tapOffset.x / w.toFloat()).coerceIn(0.02f, 0.98f)
+                                val relY = (tapOffset.y / h.toFloat()).coerceIn(0.02f, 0.98f)
+                                pickedRedMarkerOffset = tapOffset
+                                WdeScraperEngine.inspectPointForNextTarget(context, relX, relY) { inspected ->
+                                    pendingPickedTarget = inspected
+                                    showConfirmPickedPointDialog = true
+                                }
+                            }
+                        }
+                        .testTag("wde_pick_next_touch_overlay")
+                )
+
+                // Top instruction banner for Pick Mode
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .fillMaxWidth()
+                        .neoHardOffsetShadow(
+                            cornerRadius = 14.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = shadowCol
+                        )
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFFDF2F2))
+                        .border(1.6.dp, Color(0xFFE53935), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = null,
+                        tint = Color(0xFFE53935),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Chế độ chọn điểm sang trang",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFB71C1C),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Chạm chính xác vào nút sang trang (VD: Chương sau) trên web",
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.5.sp,
+                            color = NeoInkLight,
+                            maxLines = 2
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFFE53935))
+                            .clickable {
+                                isPickingNextPoint = false
+                                pickedRedMarkerOffset = null
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("wde_pick_next_cancel_button")
+                    ) {
+                        Text(
+                            text = "Hủy",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+
+            // 2.0b. Vivid Red Saved-Point Marker pinned right where user tapped!
+            pickedRedMarkerOffset?.let { markerPos ->
+                val markerRadiusPx = with(density) { 20.dp.roundToPx() }
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (markerPos.x.roundToInt() - markerRadiusPx).coerceAtLeast(0),
+                                y = (markerPos.y.roundToInt() - markerRadiusPx).coerceAtLeast(0)
+                            )
+                        }
+                        .size(40.dp)
+                        .testTag("wde_picked_red_marker"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Outer red translucent halo ring
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x45E53935))
+                            .border(2.2.dp, Color(0xFFE53935), CircleShape)
+                    )
+                    // Crisp inner red bullseye dot
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFE53935))
+                            .border(2.dp, Color.White, CircleShape)
+                    )
+                }
+            }
 
             // 2a. Obstacle top hint pill (with immediate Close/Exit button)
             androidx.compose.animation.AnimatedVisibility(
@@ -1016,6 +1220,317 @@ fun WdeBrowserScreen(
                     },
                     onClose = { showWebReaderPopover = false }
                 )
+            }
+        }
+
+        // =====================================================================
+        // 2g. COMPACT BOTTOM SCRAPED RESULTS PANEL (Shows scraped chapters + Save / Reset to 0)
+        // =====================================================================
+        val showResultsPanel = wdeState.scrapedChaptersPreview.isNotEmpty() ||
+            wdeState.phase == WdeScrapePhase.RUNNING ||
+            wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE ||
+            wdeState.phase == WdeScrapePhase.BUILDING_EPUB
+        if (showResultsPanel) {
+            WdeScrapedResultsBottomTray(
+                chapterCount = wdeState.scrapedChapterCount,
+                chapters = wdeState.scrapedChaptersPreview,
+                isRunning = wdeState.phase == WdeScrapePhase.RUNNING,
+                isBuilding = wdeState.phase == WdeScrapePhase.BUILDING_EPUB,
+                savedTargetLabel = wdeState.savedNextTargetForHost?.displayLabel,
+                expanded = resultsTrayExpanded,
+                onToggleExpanded = { resultsTrayExpanded = !resultsTrayExpanded },
+                onSaveClick = { WdeScraperEngine.stopAndBuildEpub(context) },
+                onResetClick = { WdeScraperEngine.resetScrapedResults(context) }
+            )
+        }
+    }
+
+    // =========================================================================
+    // 3a. DIALOG 1: CONFIRM RED POINT AS NEXT-PAGE TARGET ("Chọn điểm này làm điểm sang trang?" -> OK)
+    // =========================================================================
+    if (showConfirmPickedPointDialog && pendingPickedTarget != null) {
+        val candidate = pendingPickedTarget!!
+        Dialog(onDismissRequest = {
+            showConfirmPickedPointDialog = false
+            pickedRedMarkerOffset = null
+        }) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .neoHardOffsetShadow(
+                        cornerRadius = 22.dp,
+                        offsetX = 4.dp,
+                        offsetY = 4.dp,
+                        shadowColor = shadowCol
+                    )
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(paperBg)
+                    .border(1.6.dp, borderCol, RoundedCornerShape(22.dp))
+                    .testTag("wde_confirm_picked_point_dialog")
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x26E53935))
+                                .border(1.5.dp, Color(0xFFE53935), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MyLocation,
+                                contentDescription = null,
+                                tint = Color(0xFFE53935),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = "Chọn điểm này làm điểm sang trang?",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            lineHeight = 19.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(trayBg)
+                            .border(1.1.dp, borderCol.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Nút nhận diện: ${candidate.displayLabel}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFC62828),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (candidate.host.isNotBlank()) {
+                            Text(
+                                text = "Trang web: ${candidate.host}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = secondaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Điểm màu đỏ sẽ được lưu cho trang web này. Về sau khi lướt đến trang có nút này, chương trình sẽ tự hiểu và bấm sang trang.",
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                        color = secondaryInk
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        NeoBrutalistPressBox(
+                            onClick = {
+                                showConfirmPickedPointDialog = false
+                                pickedRedMarkerOffset = null
+                            },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = trayBg,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("wde_confirm_picked_point_retry_button")
+                        ) {
+                            Text(
+                                text = "Chọn lại",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryInk
+                            )
+                        }
+
+                        NeoBrutalistPressBox(
+                            onClick = {
+                                WdeScraperEngine.saveCustomNextTarget(context, candidate)
+                                showConfirmPickedPointDialog = false
+                                isPickingNextPoint = false
+                                pickedRedMarkerOffset = null
+                                ensureNotificationPermission()
+                                WdeScraperEngine.inspectCurrentBookTitle(context) { detectedTitle ->
+                                    pendingBookTitle = detectedTitle
+                                    showAutoBgAfterPickDialog = true
+                                }
+                            },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = Color(0xFFE53935),
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("wde_confirm_picked_point_ok_button")
+                        ) {
+                            Text(
+                                text = "OK",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 3b. DIALOG 2: START BACKGROUND SCRAPING + AUTO-CLICK NEXT PAGE ("OK")
+    // =========================================================================
+    if (showAutoBgAfterPickDialog) {
+        Dialog(onDismissRequest = { showAutoBgAfterPickDialog = false }) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .neoHardOffsetShadow(
+                        cornerRadius = 22.dp,
+                        offsetX = 4.dp,
+                        offsetY = 4.dp,
+                        shadowColor = shadowCol
+                    )
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(paperBg)
+                    .border(1.6.dp, borderCol, RoundedCornerShape(22.dp))
+                    .testTag("wde_auto_bg_after_pick_dialog")
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Cho quét chạy ẩn & tự ấn sang trang?",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk
+                    )
+
+                    Text(
+                        text = "Đã lưu vị trí sang trang màu đỏ thành công. Bấm OK để chương trình quét chạy ẩn và tự động bấm sang trang liên tục.",
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                        color = secondaryInk
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Tên sách EPUB",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = secondaryInk
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(trayBg)
+                                .border(1.1.dp, borderCol.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            BasicTextField(
+                                value = pendingBookTitle,
+                                onValueChange = { pendingBookTitle = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = primaryInk
+                                ),
+                                cursorBrush = SolidColor(IosBlue),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wde_auto_bg_book_title_input")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        NeoBrutalistPressBox(
+                            onClick = { showAutoBgAfterPickDialog = false },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = trayBg,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("wde_auto_bg_later_button")
+                        ) {
+                            Text(
+                                text = "Để sau",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryInk
+                            )
+                        }
+
+                        NeoBrutalistPressBox(
+                            onClick = {
+                                showAutoBgAfterPickDialog = false
+                                WdeScraperEngine.startNewScrapingSession(
+                                    context = context,
+                                    customBookTitle = pendingBookTitle,
+                                    runInBackground = true
+                                )
+                                onMinimizeToBackground()
+                            },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = IosBlue,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("wde_auto_bg_ok_button")
+                        ) {
+                            Text(
+                                text = "OK",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1585,14 +2100,27 @@ private fun WdeWebReaderStylePopover(
                     )
                 }
 
-                WdePaperImageSwatch(
-                    drawableRes = R.drawable.bg_reader_vintage_floral,
-                    label = "Giấy cổ hoa văn",
-                    selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
-                    tag = "wde_paper_vintage_floral",
-                    onClick = { onSelectPaperTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WdePaperImageSwatch(
+                        drawableRes = R.drawable.bg_reader_vintage_floral,
+                        label = "Giấy cổ hoa văn",
+                        selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
+                        tag = "wde_paper_vintage_floral",
+                        onClick = { onSelectPaperTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    WdePaperImageSwatch(
+                        drawableRes = R.drawable.img_paper_antique_parchment,
+                        label = "Giấy sách cổ",
+                        selected = prefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
+                        tag = "wde_paper_antique_parchment",
+                        onClick = { onSelectPaperTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -1694,6 +2222,236 @@ private fun WdePaperImageSwatch(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * Bảng nhỏ hiển thị kết quả các chương/nội dung đã quét bên dưới màn hình WDE
+ * kèm hai nút thao tác rõ ràng: "Lưu lại" (đóng gói EPUB vào Thư viện) và "Reset 0" (đặt lại về 0).
+ */
+@Composable
+private fun WdeScrapedResultsBottomTray(
+    chapterCount: Int,
+    chapters: List<WdeScrapedChapterSummary>,
+    isRunning: Boolean,
+    isBuilding: Boolean,
+    savedTargetLabel: String?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSaveClick: () -> Unit,
+    onResetClick: () -> Unit
+) {
+    val cardBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
+    val borderCol = neoInkBorderColor()
+    val shadowCol = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(cardBg)
+            .border(1.4.dp, borderCol)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .testTag("wde_scraped_results_bottom_tray"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Header row: Count + Expand/Collapse + Save + Reset to 0
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    contentDescription = if (expanded) "Thu gọn bảng kết quả" else "Mở rộng bảng kết quả",
+                    tint = primaryInk,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Kết quả quét ($chapterCount chương)",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!savedTargetLabel.isNullOrBlank()) {
+                        Text(
+                            text = "Điểm sang trang: $savedTargetLabel",
+                            fontSize = 9.5.sp,
+                            color = Color(0xFFC62828),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Button: Lưu lại
+            NeoBrutalistPressBox(
+                onClick = onSaveClick,
+                enabled = chapterCount > 0 && !isBuilding,
+                isPill = true,
+                shadowOffset = 2.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.2.dp,
+                containerColor = if (chapterCount > 0 && !isBuilding) IosGreen else trayBg,
+                borderColor = borderCol,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .height(32.dp)
+                    .testTag("wde_results_save_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Save,
+                        contentDescription = "Lưu lại kết quả đã quét",
+                        tint = if (chapterCount > 0 && !isBuilding) Color.White else secondaryInk,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Lưu lại",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (chapterCount > 0 && !isBuilding) Color.White else secondaryInk,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            // Button: Reset về 0
+            NeoBrutalistPressBox(
+                onClick = onResetClick,
+                enabled = !isBuilding,
+                isPill = true,
+                shadowOffset = 2.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.2.dp,
+                containerColor = trayBg,
+                borderColor = IosRed,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .height(32.dp)
+                    .testTag("wde_results_reset_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = "Đặt lại về 0",
+                        tint = IosRed,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Về 0",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = IosRed,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        // Scrollable mini-list of scraped chapter titles & snippets
+        if (chapters.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(trayBg)
+                    .border(1.dp, borderCol.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = if (isRunning) "Đang quét nội dung chương đầu tiên…" else "Chưa có chương nào được quét (0 chương).",
+                    fontSize = 11.sp,
+                    color = secondaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            val displayList = remember(chapters) { chapters.asReversed() }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = if (expanded) 185.dp else 74.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(trayBg)
+                    .border(1.dp, borderCol.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("wde_results_chapter_list"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(items = displayList, key = { it.index }) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(cardBg)
+                            .border(0.8.dp, borderCol.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "#${item.index + 1}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = IosBlue
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.previewSnippet.isNotBlank()) {
+                                Text(
+                                    text = item.previewSnippet,
+                                    fontSize = 9.5.sp,
+                                    color = secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${item.paragraphCount} đoạn",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = secondaryInk
+                        )
+                    }
+                }
+            }
         }
     }
 }

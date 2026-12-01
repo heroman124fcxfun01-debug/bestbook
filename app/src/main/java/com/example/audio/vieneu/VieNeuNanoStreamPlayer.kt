@@ -169,9 +169,12 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                 phrases.forEachIndexed { phraseIdx, phrase ->
                                     if (!isActive || cancelFlag.get()) return@launch
                                     val normalized = VieNeuTextNormalizer.normalize(phrase.speakText, appContext)
-                                    // Keep the very first synthesized chunk slightly shorter for fast time-to-first-audio
-                                    val chunkLimit = if (globalChunkCounter == 0L) 105 else 140
-                                    val subChunks = VieNeuTextNormalizer.chunkTextForNano(normalized, maxChars = chunkLimit)
+                                    // Preserve 30–50 word long chunks without fragmenting on commas
+                                    val subChunks = VieNeuTextNormalizer.chunkTextByWordsForNano(
+                                        normalized,
+                                        minWords = LONG_CHUNK_MIN_WORDS,
+                                        maxWords = LONG_CHUNK_MAX_WORDS
+                                    )
                                     if (subChunks.isEmpty()) return@forEachIndexed
 
                                     subChunks.forEachIndexed { subIdx, subChunk ->
@@ -343,7 +346,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                             phrases.forEachIndexed { idx, phrase ->
                                 if (!isActive || cancelFlag.get()) return@launch
                                 val normalized = VieNeuTextNormalizer.normalize(phrase.speakText, appContext)
-                                val subChunks = VieNeuTextNormalizer.chunkTextForNano(normalized, maxChars = 140)
+                                val subChunks = VieNeuTextNormalizer.chunkTextByWordsForNano(
+                                    normalized,
+                                    minWords = LONG_CHUNK_MIN_WORDS,
+                                    maxWords = LONG_CHUNK_MAX_WORDS
+                                )
                                 if (subChunks.isEmpty()) return@forEachIndexed
 
                                 subChunks.forEachIndexed { subIdx, subChunk ->
@@ -482,9 +489,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     }
 
     /**
-     * Merges ultra-short adjacent sentences inside a paragraph (< 48 chars) into natural
-     * 50–135 char spoken phrases so VieNeu-TTS generates fluent prosody instead of choppy
-     * word-by-word isolated fragments.
+     * Merges adjacent sentences inside a paragraph into natural 30–50 word blocks so VieNeu-TTS
+     * synthesizes fluent long-form prosody without fragmenting on commas or short clauses.
      */
     private fun groupSentencesForNaturalFlow(
         sentences: List<String>,
@@ -500,15 +506,18 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             if (first.isEmpty()) continue
 
             val speakSb = StringBuilder(first)
-            while (i < sentences.size && speakSb.length < SHORT_SENTENCE_MERGE_FLOOR) {
+            var words = VieNeuTextNormalizer.countWords(first)
+            while (i < sentences.size && words < LONG_CHUNK_MIN_WORDS) {
                 val next = sentences[i].trim()
                 if (next.isEmpty()) {
                     i++
                     continue
                 }
+                val nextWords = VieNeuTextNormalizer.countWords(next)
+                if (words + nextWords > LONG_CHUNK_MAX_WORDS) break
                 val sep = if (speakSb.last() !in ".!?…;:,") ". " else " "
-                if (speakSb.length + sep.length + next.length > MERGED_PHRASE_MAX_CHARS) break
                 speakSb.append(sep).append(next)
+                words += nextWords
                 i++
             }
             val merged = speakSb.toString()
@@ -601,7 +610,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
     companion object {
         private const val CHAPTER_PREFETCH_CAPACITY = 6
-        private const val SHORT_SENTENCE_MERGE_FLOOR = 48
-        private const val MERGED_PHRASE_MAX_CHARS = 135
+        private const val LONG_CHUNK_MIN_WORDS = 30
+        private const val LONG_CHUNK_MAX_WORDS = 50
     }
 }

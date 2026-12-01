@@ -833,4 +833,383 @@ object WdeDomExtractorJs {
           }
         })();
     """.trimIndent()
+
+    private fun jsQuote(value: String): String {
+        val escaped = value
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", " ")
+            .replace("\r", " ")
+        return "'$escaped'"
+    }
+
+    /**
+     * Phân tích phần tử DOM nằm tại tọa độ tương đối (relX, relY) khi người dùng chấm chọn điểm sang trang.
+     * Tự leo lên phần tử cha có thể bấm được (<a>, <button>, [role="button"], [onclick], .btn) và tạo CSS selector bền vững.
+     */
+    fun inspectElementAtPointJs(relX: Float, relY: Float): String {
+        val clampedX = relX.coerceIn(0f, 1f)
+        val clampedY = relY.coerceIn(0f, 1f)
+        return """
+            (function() {
+              try {
+                var vw = window.innerWidth || 360;
+                var vh = window.innerHeight || 640;
+                var x = Math.round(vw * $clampedX);
+                var y = Math.round(vh * $clampedY);
+
+                function isClickable(el) {
+                  if (!el || el.nodeType !== 1) return false;
+                  var tag = (el.tagName || '').toLowerCase();
+                  if (tag === 'a' || tag === 'button' || tag === 'input') return true;
+                  if (el.getAttribute('role') === 'button' || el.getAttribute('onclick')) return true;
+                  var cls = String(el.className || '').toLowerCase();
+                  if (/(next|chap|page|btn|nav|forward|sau|tiep)/.test(cls)) return true;
+                  try {
+                    var st = window.getComputedStyle(el);
+                    if (st && st.cursor === 'pointer') return true;
+                  } catch (e) {}
+                  return false;
+                }
+
+                var rawEl = null;
+                if (typeof document.elementsFromPoint === 'function') {
+                  var stack = document.elementsFromPoint(x, y) || [];
+                  for (var i = 0; i < stack.length; i++) {
+                    var cand = stack[i];
+                    if (cand && cand.id !== 'wde-paper-backdrop' && cand.tagName !== 'HTML') {
+                      rawEl = cand;
+                      break;
+                    }
+                  }
+                }
+                if (!rawEl) rawEl = document.elementFromPoint(x, y);
+                if (!rawEl) {
+                  return JSON.stringify({ ok: false, relX: $clampedX, relY: $clampedY });
+                }
+
+                var target = rawEl;
+                var cur = rawEl;
+                for (var depth = 0; depth < 7 && cur && cur !== document.body; depth++) {
+                  if (isClickable(cur)) {
+                    target = cur;
+                    var tTag = (cur.tagName || '').toLowerCase();
+                    if (tTag === 'a' || tTag === 'button') break;
+                  }
+                  cur = cur.parentElement;
+                }
+
+                function escCss(s) {
+                  if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(s);
+                  return String(s).replace(/([^\w-])/g, '\\$1');
+                }
+
+                function meaningfulClasses(el) {
+                  var raw = (typeof el.className === 'string' ? el.className : '').trim();
+                  if (!raw) return [];
+                  return raw.split(/\s+/).filter(function(c) {
+                    if (!c || c.length > 48) return false;
+                    if (/^(active|hover|focus|disabled|visited|ng-|js-)/.test(c)) return false;
+                    if (/^\d+$/.test(c)) return false;
+                    return true;
+                  }).slice(0, 3);
+                }
+
+                function buildSelector(el) {
+                  if (!el || el.nodeType !== 1) return '';
+                  var id = (el.id || '').trim();
+                  if (id && !/^\d+$/.test(id) && !/chapter[-_]?\d+/i.test(id)) {
+                    return '#' + escCss(id);
+                  }
+                  var parts = [];
+                  var node = el;
+                  for (var d = 0; d < 4 && node && node !== document.body; d++) {
+                    var tag = (node.tagName || '').toLowerCase();
+                    var nId = (node.id || '').trim();
+                    if (nId && !/^\d+$/.test(nId) && !/chapter[-_]?\d+/i.test(nId)) {
+                      parts.unshift('#' + escCss(nId));
+                      break;
+                    }
+                    var classes = meaningfulClasses(node);
+                    var seg = tag + (classes.length ? '.' + classes.map(escCss).join('.') : '');
+                    if (d === 0 && node.getAttribute('rel')) {
+                      seg += '[rel="' + node.getAttribute('rel').replace(/"/g, '') + '"]';
+                    }
+                    parts.unshift(seg);
+                    if (classes.length >= 1 && d >= 1) break;
+                    node = node.parentElement;
+                  }
+                  return parts.join(' > ');
+                }
+
+                var rect = target.getBoundingClientRect ? target.getBoundingClientRect() : null;
+                var resolvedRelX = (rect && rect.width > 0 && vw > 0)
+                  ? Math.max(0.02, Math.min(0.98, (rect.left + rect.width / 2) / vw))
+                  : $clampedX;
+                var resolvedRelY = (rect && rect.height > 0 && vh > 0)
+                  ? Math.max(0.02, Math.min(0.98, (rect.top + rect.height / 2) / vh))
+                  : $clampedY;
+
+                var textLabel = (target.innerText || target.textContent || target.getAttribute('aria-label') || target.getAttribute('title') || '')
+                  .replace(/\s+/g, ' ').trim().slice(0, 60);
+                var href = '';
+                if (target.tagName && target.tagName.toLowerCase() === 'a') {
+                  href = target.href || target.getAttribute('href') || '';
+                } else {
+                  var innerA = target.querySelector && target.querySelector('a[href]');
+                  if (innerA) href = innerA.href || innerA.getAttribute('href') || '';
+                }
+
+                return JSON.stringify({
+                  ok: true,
+                  selector: buildSelector(target),
+                  id: (target.id || '').trim(),
+                  tagName: (target.tagName || '').toLowerCase(),
+                  className: meaningfulClasses(target).join(' '),
+                  text: textLabel,
+                  href: href,
+                  relX: resolvedRelX,
+                  relY: resolvedRelY
+                });
+              } catch (e) {
+                return JSON.stringify({ ok: false, relX: $clampedX, relY: $clampedY, error: String(e) });
+              }
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Tự tìm lại đúng nút sang trang mà người dùng đã đánh dấu cho trang web hiện tại
+     * (khớp theo #id -> CSS selector -> tag+class+nhãn chữ -> nhãn chữ trên phần tử bấm được),
+     * cuộn nút vào màn hình rồi kích hoạt click + trả về href và tọa độ dự phòng.
+     */
+    fun buildClickCustomNextTargetJs(target: WdeCustomNextTarget): String {
+        val qSelector = jsQuote(target.cssSelector.trim())
+        val qId = jsQuote(target.elementId.trim())
+        val qTag = jsQuote(target.tagName.trim().lowercase())
+        val qClass = jsQuote(target.className.trim())
+        val qText = jsQuote(target.textLabel.trim())
+        val targetRelX = target.relX.coerceIn(0f, 1f)
+        val targetRelY = target.relY.coerceIn(0f, 1f)
+        return """
+            (function() {
+              try {
+                var savedSelector = $qSelector;
+                var savedId = $qId;
+                var savedTag = $qTag;
+                var savedClass = $qClass;
+                var savedText = $qText;
+                var savedRelX = $targetRelX;
+                var savedRelY = $targetRelY;
+
+                function normText(s) {
+                  return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+
+                function elLabel(el) {
+                  if (!el) return '';
+                  return normText(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+                }
+
+                function isDisabled(el) {
+                  if (!el) return true;
+                  if (el.disabled === true) return true;
+                  if (el.getAttribute('aria-disabled') === 'true') return true;
+                  var cls = String(el.className || '').toLowerCase();
+                  if (/(^|\s)(disabled|is-disabled|btn-disabled|no-next)(\s|$)/.test(cls)) return true;
+                  var hrefAttr = (el.getAttribute('href') || '').trim().toLowerCase();
+                  if (el.tagName && el.tagName.toLowerCase() === 'a' &&
+                      (hrefAttr === '#' || hrefAttr === 'javascript:void(0)' || hrefAttr === 'javascript:;' || hrefAttr === '') &&
+                      !el.getAttribute('onclick') && /(disabled)/.test(cls)) {
+                    return true;
+                  }
+                  return false;
+                }
+
+                function isVisible(el) {
+                  if (!el) return false;
+                  try {
+                    var st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) {
+                      return false;
+                    }
+                  } catch (e) {}
+                  return true;
+                }
+
+                var normSavedText = normText(savedText);
+                var savedClasses = savedClass ? savedClass.split(/\s+/).filter(Boolean) : [];
+
+                function pickBestCandidate(list) {
+                  if (!list || !list.length) return null;
+                  var best = null;
+                  var bestScore = -9999;
+                  var vw = window.innerWidth || 360;
+                  for (var i = 0; i < list.length; i++) {
+                    var el = list[i];
+                    if (!isVisible(el)) continue;
+                    var score = 0;
+                    var txt = elLabel(el);
+                    if (normSavedText) {
+                      if (txt === normSavedText) score += 100;
+                      else if (txt && (txt.indexOf(normSavedText) >= 0 || normSavedText.indexOf(txt) >= 0)) score += 60;
+                      else score -= 30;
+                    }
+                    if (savedTag && (el.tagName || '').toLowerCase() === savedTag) score += 15;
+                    var clsStr = String(el.className || '');
+                    for (var c = 0; c < savedClasses.length; c++) {
+                      if (clsStr.indexOf(savedClasses[c]) >= 0) score += 12;
+                    }
+                    try {
+                      var r = el.getBoundingClientRect();
+                      if (r && r.width > 0 && vw > 0) {
+                        var cx = (r.left + r.width / 2) / vw;
+                        score -= Math.abs(cx - savedRelX) * 20;
+                      }
+                    } catch (e) {}
+                    if (isDisabled(el)) score -= 50;
+                    if (score > bestScore) {
+                      bestScore = score;
+                      best = el;
+                    }
+                  }
+                  return best;
+                }
+
+                var found = null;
+
+                // 1. Exact ID match
+                if (savedId) {
+                  var byId = document.getElementById(savedId);
+                  if (byId && isVisible(byId)) {
+                    found = byId;
+                  }
+                }
+
+                // 2. Saved CSS selector match
+                if (!found && savedSelector) {
+                  try {
+                    var matched = document.querySelectorAll(savedSelector);
+                    if (matched && matched.length > 0) {
+                      found = pickBestCandidate(matched);
+                    }
+                  } catch (e) {}
+                }
+
+                // 3. Tag + Class + Text match
+                if (!found && savedClasses.length > 0) {
+                  try {
+                    var classSel = (savedTag || '') + '.' + savedClasses.map(function(c) {
+                      return (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(c) : c;
+                    }).join('.');
+                    var byCls = document.querySelectorAll(classSel);
+                    if (byCls && byCls.length > 0) {
+                      found = pickBestCandidate(byCls);
+                    }
+                  } catch (e) {}
+                }
+
+                // 4. Exact/fuzzy text label match on clickable elements
+                if (!found && normSavedText) {
+                  var clickables = document.querySelectorAll('a, button, [role="button"], [onclick], .btn, input[type="button"], input[type="submit"]');
+                  var textMatches = [];
+                  for (var j = 0; j < clickables.length; j++) {
+                    var ce = clickables[j];
+                    var t = elLabel(ce);
+                    if (t && (t === normSavedText || (normSavedText.length >= 3 && t.indexOf(normSavedText) >= 0))) {
+                      textMatches.push(ce);
+                    }
+                  }
+                  if (textMatches.length > 0) {
+                    found = pickBestCandidate(textMatches);
+                  }
+                }
+
+                if (!found) {
+                  return JSON.stringify({ status: 'NOT_FOUND' });
+                }
+
+                if (isDisabled(found)) {
+                  return JSON.stringify({ status: 'DISABLED' });
+                }
+
+                try {
+                  found.scrollIntoView({ block: 'center', behavior: 'instant' });
+                } catch (e) {}
+
+                var rect = found.getBoundingClientRect ? found.getBoundingClientRect() : null;
+                var vw = window.innerWidth || 360;
+                var vh = window.innerHeight || 640;
+                var rectRelX = (rect && rect.width > 0 && vw > 0)
+                  ? Math.max(0.02, Math.min(0.98, (rect.left + rect.width / 2) / vw))
+                  : savedRelX;
+                var rectRelY = (rect && rect.height > 0 && vh > 0)
+                  ? Math.max(0.02, Math.min(0.98, (rect.top + rect.height / 2) / vh))
+                  : savedRelY;
+
+                var href = '';
+                if (found.tagName && found.tagName.toLowerCase() === 'a') {
+                  href = found.href || '';
+                } else {
+                  var childA = found.querySelector && found.querySelector('a[href]');
+                  if (childA) href = childA.href || '';
+                }
+                if (href && (href.indexOf('javascript:') === 0 || href === window.location.href || href === window.location.href + '#')) {
+                  href = '';
+                }
+
+                var cx = Math.round(vw * rectRelX);
+                var cy = Math.round(vh * rectRelY);
+                var opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                try { found.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
+                try { found.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
+                try { found.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
+                try { found.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
+                try { found.click(); } catch (e) {
+                  try { found.dispatchEvent(new MouseEvent('click', opts)); } catch (e2) {}
+                }
+
+                return JSON.stringify({
+                  status: 'CLICKED',
+                  href: href,
+                  rectRelX: rectRelX,
+                  rectRelY: rectRelY
+                });
+              } catch (e) {
+                return JSON.stringify({ status: 'ERROR', error: String(e) });
+              }
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Gửi chạm tổng hợp JS vào tọa độ tương đối (relX, relY) khi WebView đang chạy ẩn dưới nền.
+     */
+    fun tapAtPointJs(relX: Float, relY: Float): String {
+        val cx = relX.coerceIn(0.02f, 0.98f)
+        val cy = relY.coerceIn(0.02f, 0.98f)
+        return """
+            (function() {
+              try {
+                var vw = window.innerWidth || 360;
+                var vh = window.innerHeight || 640;
+                var x = Math.round(vw * $cx);
+                var y = Math.round(vh * $cy);
+                var target = document.elementFromPoint(x, y) || document.body;
+                if (!target) return 'NO_TARGET';
+                var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
+                try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
+                try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
+                try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
+                try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
+                try { target.click(); } catch (e) {
+                  try { target.dispatchEvent(new MouseEvent('click', opts)); } catch (e2) {}
+                }
+                return 'TAPPED_POINT';
+              } catch (e) {
+                return 'ERROR';
+              }
+            })();
+        """.trimIndent()
+    }
 }

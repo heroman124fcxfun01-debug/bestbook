@@ -146,6 +146,15 @@ object WdeWebReaderStyleHelper {
             drawableRes = R.drawable.img_paper_mulberry_book,
             mimeType = "image/jpeg"
         )
+        ReaderPaperTheme.ANTIQUE_PARCHMENT -> PaperWebPalette(
+            bgHex = "#EDE1C8",
+            inkHex = "#23180D",
+            linkHex = "#7C2D12",
+            borderRgba = "rgba(35, 24, 13, 0.22)",
+            veilRgba = "rgba(255, 251, 242, 0.08)",
+            drawableRes = R.drawable.img_paper_antique_parchment,
+            mimeType = "image/jpeg"
+        )
     }
 
     private fun resolveBuiltInFontRes(fontId: String): Int? = when (fontId) {

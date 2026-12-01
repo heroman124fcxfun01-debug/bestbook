@@ -109,7 +109,8 @@ object BilingualContextDetector {
         if (text.isBlank()) return emptyList()
         ensureLoaded(context)
 
-        val workTokens = tokenizeAndClassify(text, context)
+        val nfcText = Normalizer.normalize(text, Normalizer.Form.NFC)
+        val workTokens = tokenizeAndClassify(nfcText, context)
         if (workTokens.isEmpty()) return emptyList()
 
         resolveAmbiguousTokens(workTokens)
@@ -134,7 +135,7 @@ object BilingualContextDetector {
      * or converting EN spans via `eng_us.txt` IPA when no offline EN voice exists).
      */
     fun segmentForSystemTts(sentence: String, context: Context? = null): List<TtsLanguageSpan> {
-        val trimmed = sentence.trim()
+        val trimmed = Normalizer.normalize(sentence, Normalizer.Form.NFC).trim()
         if (trimmed.isEmpty()) return emptyList()
         ensureLoaded(context)
 

@@ -49,6 +49,7 @@ private const val TAG = "WdeScraperEngine"
 private const val PREFS_WDE = "wde_scraper_prefs_v1"
 private const val KEY_RECENT_BOOKS = "recent_books_json"
 private const val KEY_LAST_URL = "last_url"
+private const val KEY_CUSTOM_NEXT_TARGETS = "custom_next_targets_json"
 private const val MAX_CHAPTERS_SAFETY = 2000
 
 /**
@@ -82,6 +83,7 @@ object WdeScraperEngine {
     private val collectedChapters = mutableListOf<WdeScrapedChapter>()
     private val visitedUrls = LinkedHashSet<String>()
     private val seenContentFingerprints = HashSet<Int>()
+    private val customNextTargetsByHost = LinkedHashMap<String, WdeCustomNextTarget>()
 
     @Volatile
     private var pageLoadSequence: Long = 0L
@@ -213,9 +215,12 @@ object WdeScraperEngine {
                     if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
                         persistLastUrl(safeUrl)
                     }
+                    val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
                     _state.update {
                         it.copy(
                             currentUrl = safeUrl.ifBlank { it.currentUrl },
+                            currentHost = hostKey,
+                            savedNextTargetForHost = customNextTargetsByHost[hostKey],
                             isPageLoading = true,
                             loadProgress = 12,
                             canGoBack = view?.canGoBack() == true,
@@ -246,9 +251,12 @@ object WdeScraperEngine {
                             null
                         )
                     }
+                    val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
                     _state.update {
                         it.copy(
                             currentUrl = safeUrl.ifBlank { it.currentUrl },
+                            currentHost = hostKey,
+                            savedNextTargetForHost = customNextTargetsByHost[hostKey],
                             pageTitle = safeTitle.ifBlank { it.pageTitle },
                             isPageLoading = false,
                             loadProgress = 100,
@@ -330,7 +338,15 @@ object WdeScraperEngine {
         val normalized = normalizeUserUrl(trimmed)
         lastMainFrameError = null
         wv.loadUrl(normalized)
-        _state.update { it.copy(currentUrl = normalized, errorMessage = null) }
+        val hostKey = normalizeHost(normalized)
+        _state.update {
+            it.copy(
+                currentUrl = normalized,
+                currentHost = hostKey,
+                savedNextTargetForHost = customNextTargetsByHost[hostKey],
+                errorMessage = null
+            )
+        }
     }
 
     fun reload(context: Context) {
@@ -409,6 +425,110 @@ object WdeScraperEngine {
     }
 
     /**
+     * Phân tích phần tử DOM nằm tại tọa độ tương đối (relX, relY) khi người dùng chọn vị trí nút sang trang trên web.
+     */
+    fun inspectPointForNextTarget(
+        context: Context,
+        relX: Float,
+        relY: Float,
+        onResult: (WdeCustomNextTarget) -> Unit
+    ) {
+        ensureInitialized(context)
+        val wv = obtainWebView(context)
+        engineScope.launch {
+            val hostKey = normalizeHost(wv.url.orEmpty().ifBlank { _state.value.currentUrl })
+            val rawJson = evaluateJsSuspend(wv, WdeDomExtractorJs.inspectElementAtPointJs(relX, relY))
+            val obj = parseJsonObject(rawJson)
+            val target = if (obj != null && obj.optBoolean("ok", false)) {
+                WdeCustomNextTarget(
+                    host = hostKey,
+                    cssSelector = obj.optString("selector").trim(),
+                    elementId = obj.optString("id").trim(),
+                    tagName = obj.optString("tagName").trim().lowercase(),
+                    className = obj.optString("className").trim(),
+                    textLabel = obj.optString("text").trim(),
+                    hrefSample = obj.optString("href").trim(),
+                    relX = obj.optDouble("relX", relX.toDouble()).toFloat().coerceIn(0.02f, 0.98f),
+                    relY = obj.optDouble("relY", relY.toDouble()).toFloat().coerceIn(0.02f, 0.98f)
+                )
+            } else {
+                WdeCustomNextTarget(
+                    host = hostKey,
+                    relX = relX.coerceIn(0.02f, 0.98f),
+                    relY = relY.coerceIn(0.02f, 0.98f)
+                )
+            }
+            onResult(target)
+        }
+    }
+
+    /**
+     * Lưu bền vững điểm sang trang theo tên miền để mọi lần quét sau tự nhận diện và bấm nút này.
+     */
+    fun saveCustomNextTarget(context: Context, target: WdeCustomNextTarget) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        val hostKey = normalizeHost(target.host.ifBlank { _state.value.currentUrl })
+        if (hostKey.isBlank()) return
+        val normalizedTarget = target.copy(host = hostKey, savedAtMillis = System.currentTimeMillis())
+        customNextTargetsByHost[hostKey] = normalizedTarget
+        persistCustomNextTargets(ctx)
+        _state.update {
+            it.copy(
+                currentHost = hostKey,
+                savedNextTargetForHost = normalizedTarget,
+                statusMessage = "Đã ghi nhớ điểm sang trang (${normalizedTarget.displayLabel}) cho $hostKey"
+            )
+        }
+    }
+
+    /**
+     * Xóa điểm sang trang đã lưu của trang web hiện tại (nếu người dùng muốn chọn lại từ đầu).
+     */
+    fun clearCustomNextTarget(context: Context, host: String = _state.value.currentHost) {
+        ensureInitialized(context)
+        val hostKey = normalizeHost(host)
+        if (hostKey.isBlank()) return
+        customNextTargetsByHost.remove(hostKey)
+        persistCustomNextTargets(context.applicationContext)
+        _state.update {
+            if (it.currentHost == hostKey) {
+                it.copy(savedNextTargetForHost = null)
+            } else {
+                it
+            }
+        }
+    }
+
+    /**
+     * Đặt lại toàn bộ kết quả đã quét về 0 chương (dừng quét nếu đang chạy, xóa sạch danh sách tạm).
+     */
+    fun resetScrapedResults(context: Context) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        scrapeJob?.cancel()
+        scrapeJob = null
+        collectedChapters.clear()
+        visitedUrls.clear()
+        seenContentFingerprints.clear()
+        lastAnalyzedUrlScraped = null
+        lastMainFrameError = null
+        WdeScraperForegroundService.stop(ctx)
+        _state.update {
+            it.copy(
+                phase = WdeScrapePhase.IDLE,
+                isRunningInBackground = false,
+                scrapedChapterCount = 0,
+                scrapedChaptersPreview = emptyList(),
+                lastChapterTitle = "",
+                statusMessage = "Đã đặt lại danh sách quét về 0.",
+                obstacleReason = null,
+                errorMessage = null
+            )
+        }
+    }
+
+    /**
      * Bắt đầu một phiên Tự động Quét & Chuyển chương mới từ trang chương hiện tại trên WebView.
      */
     fun startNewScrapingSession(
@@ -440,6 +560,7 @@ object WdeScraperEngine {
                 bookTitle = resolvedBookTitle,
                 bookAuthor = if (host.isNotBlank()) "Web • ${host.removePrefix("www.")}" else "Sưu tầm Web",
                 scrapedChapterCount = 0,
+                scrapedChaptersPreview = emptyList(),
                 lastChapterTitle = "",
                 statusMessage = "Đang phân tích nội dung chương đầu tiên…",
                 obstacleReason = null,
@@ -551,6 +672,7 @@ object WdeScraperEngine {
                 phase = WdeScrapePhase.IDLE,
                 isRunningInBackground = false,
                 scrapedChapterCount = 0,
+                scrapedChaptersPreview = emptyList(),
                 lastChapterTitle = "",
                 statusMessage = "",
                 obstacleReason = null,
@@ -701,10 +823,12 @@ object WdeScraperEngine {
 
                         val count = collectedChapters.size
                         val statusMsg = "Đã quét $count chương • $resolvedChapterTitle"
+                        val summariesSnapshot = buildChapterSummaries()
                         _state.update {
                             it.copy(
                                 bookTitle = updatedBookTitle,
                                 scrapedChapterCount = count,
+                                scrapedChaptersPreview = summariesSnapshot,
                                 lastChapterTitle = resolvedChapterTitle,
                                 statusMessage = statusMsg
                             )
@@ -718,6 +842,7 @@ object WdeScraperEngine {
                     }
 
                     // 3. Chuyển sang chương/trang tiếp theo theo chuỗi chiến lược thông minh:
+                    //    (0) ƯU TIÊN CAO NHẤT: Điểm/nút sang trang mà người dùng đã chỉ định cho tên miền này!
                     //    (a) URL chương kế tiếp / nút chuyển chương tìm được từ quét toàn trang / <select> danh sách chương
                     //    (b) Nếu không thấy nút rõ ràng -> thử chạm cạnh phải màn hình (như máy đọc sách web)
                     //    (c) Dự phòng phím mũi tên phải (ArrowRight)
@@ -730,9 +855,93 @@ object WdeScraperEngine {
                         normalizeUrlKey(nextHref) !in visitedUrls
 
                     var advanced = false
+                    var customTargetDisabled = false
                     lastMainFrameError = null
 
-                    if (hasValidNextHref || hasNextElement || hasNextSelect) {
+                    // 3.0. Ưu tiên tuyệt đối: dùng điểm sang trang đã lưu của người dùng cho tên miền này
+                    val savedCustomTarget = customNextTargetsByHost[normalizeHost(pageUrl)]
+                    if (savedCustomTarget != null) {
+                        _state.update {
+                            it.copy(
+                                statusMessage = "Đang tự ấn điểm sang trang đã chọn (${savedCustomTarget.displayLabel})…"
+                            )
+                        }
+                        val customRaw = evaluateJsSuspend(
+                            wv,
+                            WdeDomExtractorJs.buildClickCustomNextTargetJs(savedCustomTarget)
+                        )
+                        val customObj = parseJsonObject(customRaw)
+                        val customStatus = customObj?.optString("status").orEmpty()
+                        when (customStatus) {
+                            "DISABLED" -> {
+                                customTargetDisabled = true
+                            }
+                            "CLICKED" -> {
+                                val customHref = customObj?.optString("href").orEmpty().trim()
+                                val hasValidCustomHref = customHref.isNotBlank() &&
+                                    normalizeUrlKey(customHref) != normalizedUrlKey &&
+                                    normalizeUrlKey(customHref) !in visitedUrls
+                                val rectRelX = customObj?.optDouble("rectRelX", savedCustomTarget.relX.toDouble())
+                                    ?.toFloat() ?: savedCustomTarget.relX
+                                val rectRelY = customObj?.optDouble("rectRelY", savedCustomTarget.relY.toDouble())
+                                    ?.toFloat() ?: savedCustomTarget.relY
+
+                                advanced = waitForNavigationOrDomChange(
+                                    wv = wv,
+                                    prevSeq = prevSeq,
+                                    prevUrl = prevUrl,
+                                    prevProbeHash = prevProbeHash,
+                                    timeoutMs = if (hasValidCustomHref) 5_500L else 9_000L
+                                )
+
+                                // Nếu JS click chưa đủ (ví dụ WebView cần chạm thật), mô phỏng chạm trực tiếp tọa độ nút đã tìm thấy
+                                if (!advanced && lastMainFrameError.isNullOrBlank()) {
+                                    performPointTap(wv, rectRelX, rectRelY)
+                                    advanced = waitForNavigationOrDomChange(
+                                        wv = wv,
+                                        prevSeq = prevSeq,
+                                        prevUrl = prevUrl,
+                                        prevProbeHash = prevProbeHash,
+                                        timeoutMs = 4_500L
+                                    )
+                                }
+
+                                // Nếu vẫn chưa đổi trang nhưng nút đó có href đích rõ ràng -> mở trực tiếp kèm Referer
+                                if (!advanced && hasValidCustomHref && lastMainFrameError.isNullOrBlank()) {
+                                    val refererHeaders = if (prevUrl.startsWith("http")) {
+                                        mapOf("Referer" to prevUrl)
+                                    } else {
+                                        emptyMap()
+                                    }
+                                    if (refererHeaders.isNotEmpty()) {
+                                        wv.loadUrl(customHref, refererHeaders)
+                                    } else {
+                                        wv.loadUrl(customHref)
+                                    }
+                                    advanced = waitForNavigationOrDomChange(
+                                        wv = wv,
+                                        prevSeq = prevSeq,
+                                        prevUrl = prevUrl,
+                                        prevProbeHash = prevProbeHash,
+                                        timeoutMs = 14_000L
+                                    )
+                                }
+                            }
+                            else -> {
+                                // Không tìm thấy phần tử theo DOM selector -> chạm thẳng vào tọa độ tương đối (relX, relY) đã lưu
+                                performPointTap(wv, savedCustomTarget.relX, savedCustomTarget.relY)
+                                advanced = waitForNavigationOrDomChange(
+                                    wv = wv,
+                                    prevSeq = prevSeq,
+                                    prevUrl = prevUrl,
+                                    prevProbeHash = prevProbeHash,
+                                    timeoutMs = 4_500L
+                                )
+                            }
+                        }
+                    }
+
+                    if (!advanced && !customTargetDisabled && (hasValidNextHref || hasNextElement || hasNextSelect)) {
                         val methodLabel = when (nextStrategy) {
                             "pagination" -> "chuyển trang kế tiếp"
                             "select_dropdown" -> "chọn chương tiếp trong danh sách"
@@ -781,7 +990,7 @@ object WdeScraperEngine {
                     }
 
                     // 3b. Chưa chuyển được (hoặc trang ẩn nút, dùng cơ chế chạm cạnh phải để lật trang/chương)
-                    if (!advanced && !nextDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()) {
+                    if (!advanced && !nextDisabled && !customTargetDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()) {
                         _state.update {
                             it.copy(statusMessage = "Đang thử chạm cạnh phải màn hình để chuyển trang…")
                         }
@@ -796,7 +1005,7 @@ object WdeScraperEngine {
                     }
 
                     // 3c. Dự phòng gửi phím mũi tên phải (ArrowRight) — phổ biến trên nhiều trang truyện chữ
-                    if (!advanced && !nextDisabled && lastMainFrameError.isNullOrBlank()) {
+                    if (!advanced && !nextDisabled && !customTargetDisabled && lastMainFrameError.isNullOrBlank()) {
                         evaluateJsSuspend(wv, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
                         advanced = waitForNavigationOrDomChange(
                             wv = wv,
@@ -808,7 +1017,7 @@ object WdeScraperEngine {
                     }
 
                     // 3d. Dự phòng vuốt ngang sang trái (dành cho web đọc truyện lật trang bằng vuốt tay)
-                    if (!advanced && !nextDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()) {
+                    if (!advanced && !nextDisabled && !customTargetDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()) {
                         performLeftSwipe(wv)
                         advanced = waitForNavigationOrDomChange(
                             wv = wv,
@@ -825,13 +1034,13 @@ object WdeScraperEngine {
                             return@launch
                         }
                         val hadNoNextAtAll = !hasValidNextHref && !hasNextElement && !hasNextSelect
-                        if (nextDisabled || (hadNoNextAtAll && collectedChapters.size >= 2)) {
+                        if (nextDisabled || customTargetDisabled || (hadNoNextAtAll && collectedChapters.size >= 2)) {
                             // Đã đến chương cuối cùng của truyện -> hoàn tất & đóng gói EPUB
                             break
                         } else {
                             pauseForObstacle(
                                 ctx,
-                                "Đã quét toàn bộ trang và thử chạm cạnh phải nhưng chưa chuyển được sang chương tiếp (có thể gặp quảng cáo, hết chương hoặc cần thao tác tay)."
+                                "Chưa tự chuyển được sang chương tiếp theo. Bạn có thể bấm biểu tượng chọn điểm sang trang trên thanh công cụ để chỉ định nút sang trang cho web này."
                             )
                             return@launch
                         }
@@ -1002,11 +1211,21 @@ object WdeScraperEngine {
      * bằng Android MotionEvent (khi đang hiển thị) kết hợp sự kiện chạm JS (hỗ trợ cả khi chạy ẩn).
      */
     private suspend fun performRightEdgeTap(wv: WebView) {
+        performPointTap(wv, 0.92f, 0.50f)
+    }
+
+    /**
+     * Thực hiện chạm vào tọa độ tương đối (relX, relY) trên WebView bằng MotionEvent khi đang mở
+     * hoặc JS click tổng hợp khi WebView đang thu nhỏ chạy ẩn dưới nền.
+     */
+    private suspend fun performPointTap(wv: WebView, relX: Float, relY: Float) {
+        val cx = relX.coerceIn(0.02f, 0.98f)
+        val cy = relY.coerceIn(0.02f, 0.98f)
         val w = wv.width
         val h = wv.height
         if (w >= 48 && h >= 48) {
-            val tapX = w * 0.92f
-            val tapY = h * 0.50f
+            val tapX = w * cx
+            val tapY = h * cy
             val downTime = SystemClock.uptimeMillis()
             val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, tapX, tapY, 0)
             wv.dispatchTouchEvent(downEv)
@@ -1019,8 +1238,7 @@ object WdeScraperEngine {
             wv.dispatchTouchEvent(upEv)
             upEv.recycle()
         } else {
-            // Khi WebView đang thu nhỏ chạy ẩn dưới nền (1dp) -> gửi sự kiện chạm trực tiếp vào DOM ở cạnh phải viewport
-            evaluateJsSuspend(wv, WdeDomExtractorJs.TAP_RIGHT_EDGE_JS)
+            evaluateJsSuspend(wv, WdeDomExtractorJs.tapAtPointJs(cx, cy))
         }
     }
 
@@ -1153,18 +1371,98 @@ object WdeScraperEngine {
         return sample.hashCode()
     }
 
+    private fun buildChapterSummaries(): List<WdeScrapedChapterSummary> {
+        return collectedChapters.map { ch ->
+            val snippet = ch.paragraphs.firstOrNull { it.length > 15 }
+                ?: ch.paragraphs.firstOrNull().orEmpty()
+            WdeScrapedChapterSummary(
+                index = ch.index,
+                title = ch.title,
+                paragraphCount = ch.paragraphs.size,
+                previewSnippet = snippet.take(90)
+            )
+        }
+    }
+
+    private fun normalizeHost(urlOrHost: String): String {
+        val trimmed = urlOrHost.trim()
+        if (trimmed.isEmpty()) return ""
+        val rawHost = if (trimmed.contains("://")) {
+            runCatching { Uri.parse(trimmed).host.orEmpty() }.getOrDefault("")
+        } else {
+            trimmed.substringBefore('/')
+        }
+        return rawHost.lowercase().removePrefix("www.")
+    }
+
     private fun loadPersistedMetadata(ctx: Context) {
         val prefs = ctx.getSharedPreferences(PREFS_WDE, Context.MODE_PRIVATE)
         val lastUrl = prefs.getString(KEY_LAST_URL, null)?.takeIf { it.isNotBlank() }
             ?: WdeSessionState.DEFAULT_HOME_URL
         val recentJson = prefs.getString(KEY_RECENT_BOOKS, null).orEmpty()
         val recentList = parseRecentBooks(recentJson)
+        val customTargetsJson = prefs.getString(KEY_CUSTOM_NEXT_TARGETS, null).orEmpty()
+        customNextTargetsByHost.clear()
+        customNextTargetsByHost.putAll(parseCustomNextTargets(customTargetsJson))
+        val hostKey = normalizeHost(lastUrl)
         _state.update {
             it.copy(
                 currentUrl = lastUrl,
+                currentHost = hostKey,
+                savedNextTargetForHost = customNextTargetsByHost[hostKey],
                 recentBooks = recentList
             )
         }
+    }
+
+    private fun persistCustomNextTargets(ctx: Context) {
+        val arr = JSONArray()
+        customNextTargetsByHost.values.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("host", t.host)
+                    put("cssSelector", t.cssSelector)
+                    put("elementId", t.elementId)
+                    put("tagName", t.tagName)
+                    put("className", t.className)
+                    put("textLabel", t.textLabel)
+                    put("hrefSample", t.hrefSample)
+                    put("relX", t.relX.toDouble())
+                    put("relY", t.relY.toDouble())
+                    put("savedAtMillis", t.savedAtMillis)
+                }
+            )
+        }
+        ctx.getSharedPreferences(PREFS_WDE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CUSTOM_NEXT_TARGETS, arr.toString())
+            .apply()
+    }
+
+    private fun parseCustomNextTargets(json: String): Map<String, WdeCustomNextTarget> {
+        if (json.isBlank()) return emptyMap()
+        return runCatching {
+            val arr = JSONArray(json)
+            val result = LinkedHashMap<String, WdeCustomNextTarget>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val host = normalizeHost(obj.optString("host"))
+                if (host.isEmpty()) continue
+                result[host] = WdeCustomNextTarget(
+                    host = host,
+                    cssSelector = obj.optString("cssSelector"),
+                    elementId = obj.optString("elementId"),
+                    tagName = obj.optString("tagName"),
+                    className = obj.optString("className"),
+                    textLabel = obj.optString("textLabel"),
+                    hrefSample = obj.optString("hrefSample"),
+                    relX = obj.optDouble("relX", 0.5).toFloat().coerceIn(0.02f, 0.98f),
+                    relY = obj.optDouble("relY", 0.5).toFloat().coerceIn(0.02f, 0.98f),
+                    savedAtMillis = obj.optLong("savedAtMillis", 0L)
+                )
+            }
+            result
+        }.getOrDefault(emptyMap())
     }
 
     private fun persistLastUrl(url: String) {

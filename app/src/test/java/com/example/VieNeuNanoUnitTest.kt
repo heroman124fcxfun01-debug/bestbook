@@ -103,7 +103,7 @@ class VieNeuNanoUnitTest {
         assertEquals("bˈoɜn", VieNeuPhonemizer.phonemizeWord("bốn"))
         assertEquals("ŋˈi2n", VieNeuPhonemizer.phonemizeWord("nghìn"))
         assertEquals("ɗˈiɛ4m", VieNeuPhonemizer.phonemizeWord("điểm"))
-        assertEquals("mˌo6t̪", VieNeuPhonemizer.phonemizeWord("một"))
+        assertEquals("mˌo6t", VieNeuPhonemizer.phonemizeWord("một"))
         assertEquals("zˈi6c", VieNeuPhonemizer.phonemizeWord("dịch"))
         assertEquals("t̪ˌy2", VieNeuPhonemizer.phonemizeWord("từ"))
         assertEquals("mˈyə2j", VieNeuPhonemizer.phonemizeWord("mười"))
@@ -123,6 +123,74 @@ class VieNeuNanoUnitTest {
         assertEquals(1L, ids.first()) // <bos>
         assertEquals(2L, ids.last())  // <eos>
         assertTrue("Encoded sequence should have meaningful length", ids.size > 20)
+    }
+
+    @Test
+    fun testFinalCodaSeparationAndRoundedUWithNfcAndNfd() {
+        val vocab = loadConfigVocab()
+
+        // 1. Final -ch (after a, ê, i) -> palatal /c/ (id 17), never /k/
+        assertEquals("kˈɛɜc", VieNeuPhonemizer.phonemizeWord("cách"))
+        assertEquals("sˈɛ6c", VieNeuPhonemizer.phonemizeWord("sạch"))
+        assertEquals("tˈiɜc", VieNeuPhonemizer.phonemizeWord("thích"))
+        assertEquals("ˈeɜc", VieNeuPhonemizer.phonemizeWord("ếch"))
+        assertEquals("lˈe6c", VieNeuPhonemizer.phonemizeWord("lệch"))
+
+        // 2. Final -t -> exact /t/ (id 31), never /k/ or trailing dental diacritic
+        assertEquals("tˈə6t", VieNeuPhonemizer.phonemizeWord("thật"))
+        assertEquals("mˈəɜt", VieNeuPhonemizer.phonemizeWord("mất"))
+        assertEquals("hˈeɜt", VieNeuPhonemizer.phonemizeWord("hết"))
+
+        // 3. Final -c -> velar /k/ (id 24), and rounded /u/ (id 32) before -c/-ng (never /ə/ or /ʌ/)
+        assertEquals("lˈuɜk", VieNeuPhonemizer.phonemizeWord("lúc"))
+        assertEquals("tʃˈuɜk", VieNeuPhonemizer.phonemizeWord("chúc"))
+        assertEquals("ɗˈuɜŋ", VieNeuPhonemizer.phonemizeWord("đúng"))
+        assertEquals("hˈɔ6k", VieNeuPhonemizer.phonemizeWord("học"))
+        assertEquals("bˈaːɜk", VieNeuPhonemizer.phonemizeWord("bác"))
+
+        // 4. NFD decomposed Unicode input must normalize to NFC and yield identical IPA
+        val nfdSample = java.text.Normalizer.normalize(
+            VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT,
+            java.text.Normalizer.Form.NFD
+        )
+        val nfcAudit = VieNeuPhonemizer.auditAndLogSample(
+            sampleText = VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT,
+            vocab = vocab
+        )
+        val nfdAudit = VieNeuPhonemizer.auditAndLogSample(
+            sampleText = nfdSample,
+            vocab = vocab
+        )
+        assertEquals("NFC and NFD inputs must produce identical IPA", nfcAudit.phonemes, nfdAudit.phonemes)
+        assertEquals("kˈɛɜc sˈɛ6c tˈə6t ʐˌaː lˈuɜk ˈəm tˈɛɲ", nfcAudit.phonemes)
+        assertTrue(
+            "Every phoneme symbol must exist in config.json vocab, unknown=${nfcAudit.unknownSymbols}",
+            nfcAudit.isAllValid
+        )
+        assertEquals(1L, nfcAudit.tokenIds.first())
+        assertEquals(2L, nfcAudit.tokenIds.last())
+        assertEquals(nfcAudit.phonemes.length + 2, nfcAudit.tokenIds.size)
+    }
+
+    @Test
+    fun testWordBasedChunkingPreserves30To50WordsWithoutCommaSplitting() {
+        val commaRichLongSentence =
+            "Buổi sáng mùa thu, khi sương còn đọng trên lá, gió nhẹ thổi qua triền đồi, " +
+                "tiếng chim hót vang khắp khu rừng, làm lòng người trở nên thật thanh thản, " +
+                "nhẹ nhàng và tràn đầy hy vọng mới."
+        val wordCount = VieNeuTextNormalizer.countWords(commaRichLongSentence)
+        assertTrue("Expected test sentence between 30 and 50 words, got $wordCount", wordCount in 30..50)
+
+        val chunks = VieNeuTextNormalizer.chunkTextByWordsForNano(
+            commaRichLongSentence,
+            minWords = 30,
+            maxWords = 50
+        )
+        assertEquals(
+            "A 30-50 word sentence with commas must stay as 1 unified chunk without comma splitting, got: $chunks",
+            1,
+            chunks.size
+        )
     }
 
     @Test

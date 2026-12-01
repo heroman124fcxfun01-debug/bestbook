@@ -130,6 +130,116 @@ object VieNeuTextNormalizer {
         }
     }
 
+    fun countWords(text: String): Int {
+        if (text.isBlank()) return 0
+        var count = 0
+        var inWord = false
+        for (ch in text) {
+            if (ch.isLetterOrDigit()) {
+                if (!inWord) {
+                    count++
+                    inWord = true
+                }
+            } else {
+                inWord = false
+            }
+        }
+        return count
+    }
+
+    /**
+     * Gom đoạn văn thành các khối dài khoảng [minWords]–[maxWords] từ (mặc định 30–50 từ)
+     * trước khi đưa vào VieNeu-TTS v3 Nano để đọc liền mạch, tuyệt đối KHÔNG ngắt vụn theo dấu phẩy.
+     * Chỉ khi một câu đơn lẻ vượt quá [maxWords] từ mới tách theo ranh giới từ gần [maxWords].
+     */
+    fun chunkTextByWordsForNano(
+        text: String,
+        minWords: Int = 30,
+        maxWords: Int = 50
+    ): List<String> {
+        val cleaned = Normalizer.normalize(text, Normalizer.Form.NFC).trim()
+        if (cleaned.isEmpty()) return emptyList()
+
+        val safeMin = minWords.coerceIn(10, 45)
+        val safeMax = maxWords.coerceIn(safeMin, 80)
+
+        val chunks = mutableListOf<String>()
+        val paragraphs = cleaned.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+
+        for (para in paragraphs) {
+            val sentences = splitByRegexKeepDelimiter(para, RE_SENTENCE_SPLIT)
+            val current = StringBuilder()
+            var currentWords = 0
+
+            for (sentence in sentences) {
+                val s = sentence.trim()
+                if (s.isEmpty()) continue
+                val sWords = countWords(s)
+
+                if (sWords > safeMax) {
+                    if (current.isNotEmpty()) {
+                        chunks.add(current.toString().trim())
+                        current.setLength(0)
+                        currentWords = 0
+                    }
+                    chunks.addAll(splitOversizedSentenceByWords(s, safeMax))
+                } else if (current.isEmpty()) {
+                    current.append(s)
+                    currentWords = sWords
+                } else if (currentWords + sWords <= safeMax) {
+                    current.append(' ').append(s)
+                    currentWords += sWords
+                } else {
+                    chunks.add(current.toString().trim())
+                    current.setLength(0)
+                    current.append(s)
+                    currentWords = sWords
+                }
+            }
+            if (current.isNotEmpty()) {
+                chunks.add(current.toString().trim())
+            }
+        }
+
+        // Merge tiny trailing chunk into previous chunk if combined still fits within safeMax + 6 words
+        if (chunks.size >= 2) {
+            val merged = mutableListOf<String>()
+            for (c in chunks) {
+                if (merged.isNotEmpty()) {
+                    val prevWords = countWords(merged.last())
+                    val curWords = countWords(c)
+                    if (prevWords < safeMin && prevWords + curWords <= safeMax) {
+                        merged[merged.lastIndex] = "${merged.last()} $c"
+                        continue
+                    }
+                }
+                merged.add(c)
+            }
+            return merged.filter { it.isNotBlank() }
+        }
+        return chunks.filter { it.isNotBlank() }
+    }
+
+    private fun splitOversizedSentenceByWords(sentence: String, maxWords: Int): List<String> {
+        val tokens = sentence.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.size <= maxWords) return listOf(sentence.trim())
+        val result = mutableListOf<String>()
+        var idx = 0
+        while (idx < tokens.size) {
+            val end = minOf(idx + maxWords, tokens.size)
+            val remaining = tokens.size - end
+            // Avoid leaving a tiny orphan tail (< 8 words) by balancing the last two chunks
+            val actualEnd = if (remaining in 1..7 && end - idx > 16) {
+                idx + (tokens.size - idx + 1) / 2
+            } else {
+                end
+            }
+            result.add(tokens.subList(idx, actualEnd).joinToString(" "))
+            idx = actualEnd
+        }
+        return result
+    }
+
     /**
      * Tách đoạn văn thành các đoạn ngắn <= [maxChars] ký tự để đưa vào VieNeu-TTS v3 Nano
      * (tương ứng `chunk_text(..., max_chars=140)` trong `v3nano.py`).

@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.JsonReader
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStreamReader
@@ -80,6 +81,14 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             val loadedConfig = loadConfigFromAssets(appContext)
             val (loadedNullSpk, loadedNullStyle) = loadConstantsFromAssets(appContext)
             VieNeuPhonemizer.ensureLoaded(appContext)
+            VieNeuPhonemizer.auditAndLogSample(
+                sampleText = VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT,
+                vocab = loadedConfig.vocab,
+                emotionTags = loadedConfig.emotionTags,
+                context = appContext,
+                bosId = loadedConfig.bosId,
+                eosId = loadedConfig.eosId
+            )
 
             val env = OrtEnvironment.getEnvironment()
             val cores = Runtime.getRuntime().availableProcessors()
@@ -156,6 +165,14 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
 
         val phonemes = VieNeuPhonemizer.phonemize(normalized, cfgObj.emotionTags, appContext)
         if (phonemes.isBlank()) return ShortArray(0)
+        runCatching {
+            val unknown = phonemes.filter { it.toString() !in cfgObj.vocab }
+            if (unknown.isNotEmpty()) {
+                Log.w(VieNeuPhonemizer.LOG_TAG, "Chunk contains unknown symbols '$unknown' in phonemes=\"$phonemes\"")
+            } else {
+                Log.d(VieNeuPhonemizer.LOG_TAG, "Chunk G2P OK (${phonemes.length} sym): \"$phonemes\"")
+            }
+        }
 
         return synthesizePhonemesPcm16(
             phonemes = phonemes,
@@ -440,7 +457,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         private const val TRIM_THRESHOLD_LIN = 0.0056234133f // 10^(-45 / 20)
         private const val LATENT_CHANNELS = 144
         private const val MIN_FRAMES = 2
-        private const val MAX_CHUNK_SECONDS = 15.0f
+        private const val MAX_CHUNK_SECONDS = 22.0f
         private const val SPEAKER_EMB_DIM = 192
         private const val STYLE_LEN = 50
         private const val STYLE_DIM = 256

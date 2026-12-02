@@ -2,6 +2,7 @@ name: Build BookTiflo APK
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -20,38 +21,34 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Tự động tạo và lưu cố định khóa ký app/release.jks
+      - name: Chuẩn bị khóa ký từ GitHub Secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ ! -f app/release.jks ]; then
-            echo "Chưa có app/release.jks — tiến hành tạo khóa ký cố định mới..."
-            keytool -genkeypair -v \
-              -keystore app/release.jks \
-              -storepass 123456 \
-              -alias key0 \
-              -keypass 123456 \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=BookTiflo,OU=Mobile,O=BookTiflo,L=Hanoi,S=Hanoi,C=VN"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f app/release.jks
-            git commit -m "chore: lưu khóa ký cố định app/release.jks [skip ci]"
-            git push
-            echo "Đã tạo và lưu cố định app/release.jks lên repository."
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > /tmp/ci-release-upload.jks
+            SP="$KEYSTORE_PASSWORD"
+            KP="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            AL="${KEY_ALIAS:-key0}"
+          elif [ -f app/release.jks ]; then
+            echo "::warning::Chưa cấu hình Secrets, đang dùng tạm app/release.jks trong repo (KHÔNG an toàn). Hãy thêm KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD."
+            cp app/release.jks /tmp/ci-release-upload.jks
+            SP="123456"; KP="123456"; AL="key0"
           else
-            echo "Đã tìm thấy khóa ký cố định app/release.jks — tiếp tục sử dụng để cài đè bản cập nhật."
+            echo "::error::Không có khóa ký: hãy thêm secret KEYSTORE_BASE64."
+            exit 1
           fi
-
-      - name: Chuẩn bị phiên bản khóa ký cho tác vụ assembleRelease
-        run: |
-          cp app/release.jks /tmp/ci-release-upload.jks
-          keytool -changealias \
-            -keystore /tmp/ci-release-upload.jks \
-            -storepass 123456 \
-            -alias key0 \
-            -destalias upload
-          echo "Đã ánh xạ cùng cặp khóa/chứng chỉ từ app/release.jks (alias key0) cho bản phát hành."
+          if [ "$AL" != "upload" ]; then
+            keytool -changealias \
+              -keystore /tmp/ci-release-upload.jks \
+              -storepass "$SP" -keypass "$KP" \
+              -alias "$AL" -destalias upload
+          fi
+          echo "STORE_PASSWORD=$SP" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KP" >> "$GITHUB_ENV"
 
       - name: Chấp nhận giấy phép Android SDK
         run: |
@@ -101,11 +98,9 @@ jobs:
             echo "Sử dụng bộ phiên âm eng_us.txt tích hợp sẵn tại $TARGET ($(wc -l < "$TARGET") dòng)"
           fi
 
-      - name: Biên dịch file Release APK ký số cố định (BookTiflo-v2.0.apk)
+      - name: Biên dịch file Release APK ký số (BookTiflo-v2.0.apk)
         env:
           KEYSTORE_PATH: /tmp/ci-release-upload.jks
-          STORE_PASSWORD: "123456"
-          KEY_PASSWORD: "123456"
         run: |
           gradle :app:assembleRelease \
             --no-daemon \
@@ -113,27 +108,30 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
           RELEASE_DIR="app/build/outputs/apk/release"
           TARGET_APK="$RELEASE_DIR/BookTiflo-v2.0.apk"
-          if [ ! -f "$TARGET_APK" ]; then
-            RAW_APK=$(find "$RELEASE_DIR" -maxdepth 1 -name "*.apk" | head -n 1)
-            if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
-              echo "Không tìm thấy file Release APK sau khi biên dịch!"
-              exit 1
-            fi
+          RAW_APK=$(find "$RELEASE_DIR" -maxdepth 1 -name "*.apk" ! -name "BookTiflo-v2.0.apk" | head -n 1)
+          if [ -n "$RAW_APK" ]; then
             cp "$RAW_APK" "$TARGET_APK"
           fi
-          rm -f /tmp/ci-release-upload.jks
+          if [ ! -f "$TARGET_APK" ]; then
+            echo "Không tìm thấy file Release APK sau khi biên dịch!"
+            exit 1
+          fi
           echo "=== DUNG LƯỢNG APK PHÁT HÀNH ==="
           ls -lh "$TARGET_APK"
           echo "APK_PATH=$TARGET_APK" >> "$GITHUB_ENV"
 
-      - name: Lưu file BookTiflo-v2.0.apk vào GitHub Actions Artifacts
+      - name: Xóa khóa ký tạm
+        if: always()
+        run: rm -f /tmp/ci-release-upload.jks
+
+      - name: Lưu APK vào GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BookTiflo-v2.0-APK-${{ github.run_number }}
           path: ${{ env.APK_PATH }}
           retention-days: 14
 
-      - name: Xuất file BookTiflo-v2.0.apk ra mục Releases
+      - name: Xuất APK ra mục Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.0.${{ github.run_number }}

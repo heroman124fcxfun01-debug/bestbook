@@ -200,17 +200,5 @@ dependencies {
   // "ksp"(libs.moshi.kotlin.codegen)
 }
 
-// Tự động xuất bản sao APK phát hành mang tên BookTiflo-v2.0.apk ngay trong thư mục outputs/apk/release
-val releaseApkDirProvider = layout.buildDirectory.dir("outputs/apk/release")
-val releaseApkOutputName = "BookTiflo-v2.0.apk"
-tasks.matching { it.name == "assembleRelease" }.configureEach {
-  doLast {
-    val releaseDir = releaseApkDirProvider.get().asFile
-    val builtApk = releaseDir.listFiles()?.firstOrNull {
-      it.isFile && it.extension.equals("apk", ignoreCase = true) && it.name != releaseApkOutputName
-    }
-    if (builtApk != null && builtApk.exists()) {
-      builtApk.copyTo(releaseDir.resolve(releaseApkOutputName), overwrite = true)
-    }
-  }
-}
+// Việc đổi tên APK thành BookTiflo-v2.0.apk được thực hiện trong workflow
+// (.github/workflows/build-apk-v2.yml) để tương thích với configuration cache của Gradle 9.

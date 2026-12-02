@@ -21,7 +21,9 @@ import com.example.pipeline.EpubMetadataEditor
 import com.example.pipeline.EpubWorkspaceManager
 import com.example.pipeline.FilePathResolver
 import com.example.pipeline.InputFileType
+import com.example.pipeline.MultiFormatBookConverter
 import com.example.pipeline.PdfToXhtmlConverter
+import com.example.pipeline.SourceFileInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -40,14 +42,23 @@ data class LibraryBook(
     val id: String,
     val title: String,
     val author: String,
-    val sourceType: String, // "EPUB" or "PDF"
+    val sourceType: String, // "EPUB", "PDF", "TXT", "MOBI", "AZW3", "FB2", "CBZ", "CBR"
     val coverPath: String?,
     val chapterCount: Int,
     val addedAtMillis: Long,
     val lastOpenedAtMillis: Long = 0L,
     val lastChapterIndex: Int = 0,
-    val lastParagraphIndex: Int = 0
-)
+    val lastParagraphIndex: Int = 0,
+    val readingMode: String = LibraryManager.READING_MODE_TEXT
+) {
+    val isComic: Boolean
+        get() = readingMode == LibraryManager.READING_MODE_COMIC_IMAGE ||
+            sourceType.equals("CBZ", ignoreCase = true) ||
+            sourceType.equals("CBR", ignoreCase = true)
+
+    val isNativePdf: Boolean
+        get() = readingMode == LibraryManager.READING_MODE_NATIVE_PDF
+}
 
 /**
  * User-created book collection inside Apple Books style Library.
@@ -72,9 +83,9 @@ data class LibraryChapterContent(
 )
 
 enum class ReaderPaperTheme(val storageKey: String, val label: String) {
-    BOOK_BROWN("book_brown", "Nâu sách cũ"),
-    WARM_CREAM("warm_cream", "Vàng ngả"),
-    PURE_WHITE("pure_white", "Trắng ngà"),
+    BOOK_BROWN("book_brown", "Giấy cổ điển"),
+    WARM_CREAM("warm_cream", "Giấy vàng ấm"),
+    PURE_WHITE("pure_white", "Giấy ngà sáng"),
     DARK_NIGHT("dark_night", "Nền tối"),
     VINTAGE_FLORAL("vintage_floral", "Giấy cổ hoa văn"),
     OLD_BOOK_PAPER("old_book_paper", "Sách giấy cũ"),
@@ -173,7 +184,7 @@ enum class ReaderVoiceProfile(
 
 enum class ReaderScrollDirection(val storageKey: String, val label: String) {
     VERTICAL("vertical", "Cuộn dọc"),
-    HORIZONTAL("horizontal", "Lật ngang");
+    HORIZONTAL("horizontal", "Chạm lật trang");
 
     companion object {
         fun fromKey(key: String?): ReaderScrollDirection {
@@ -183,20 +194,27 @@ enum class ReaderScrollDirection(val storageKey: String, val label: String) {
 }
 
 /**
- * 3 chế độ hiệu ứng khi chọn lướt ngang trong trình đọc sách.
+ * 6 hiệu ứng chuyển trang khi chạm lật trang trong trình đọc sách.
  */
 enum class HorizontalPageEffect(
     val storageKey: String,
     val label: String,
     val subtitle: String
 ) {
-    BOOK_FLIP("book_flip", "Lật sách", "Hiệu ứng lật trang 3D mềm mại"),
-    TAP_FADE("tap_fade", "Chạm lướt mờ", "Chạm mép hoặc vuốt chuyển mờ nhẹ"),
-    NONE("none", "Không hiệu ứng", "Chuyển trang tức thì, siêu nhẹ");
+    PAGE_CURL("page_curl", "Lật trang giấy 3D", "Cong mép giấy và đổ bóng gáy sách chân thực"),
+    SLIDE("slide", "Đẩy ngang", "Trang mới đẩy trang cũ sang bên mượt mà"),
+    COVER("cover", "Chồng trang", "Trang mới trượt đè lên trang cũ kèm bóng mờ"),
+    FLIP_3D("flip_3d", "Gập trang 3D", "Gập đôi trang sách 3D theo trục giữa"),
+    FADE("fade", "Mờ dần", "Chuyển trang hòa tan êm dịu tại chỗ"),
+    NONE("none", "Không hiệu ứng", "Chuyển trang tức thì, không chuyển động");
 
     companion object {
         fun fromKey(key: String?): HorizontalPageEffect {
-            return entries.firstOrNull { it.storageKey == key } ?: BOOK_FLIP
+            return when (key) {
+                "book_flip" -> PAGE_CURL
+                "tap_fade" -> FADE
+                else -> entries.firstOrNull { it.storageKey == key } ?: PAGE_CURL
+            }
         }
     }
 }
@@ -215,6 +233,25 @@ enum class TtsEngineType(
     companion object {
         fun fromKey(key: String?): TtsEngineType {
             return entries.firstOrNull { it.storageKey == key } ?: SYSTEM_TTS
+        }
+    }
+}
+
+enum class ReaderTranslationMode(
+    val storageKey: String,
+    val label: String,
+    val shortLabel: String
+) {
+    OFF("off", "Tắt (Văn bản gốc)", "Tắt"),
+    BILINGUAL("bilingual", "Dịch song ngữ", "Song ngữ"),
+    REPLACE("replace", "Dịch đè", "Dịch đè");
+
+    val isActive: Boolean
+        get() = this != OFF
+
+    companion object {
+        fun fromKey(key: String?): ReaderTranslationMode {
+            return entries.firstOrNull { it.storageKey == key } ?: OFF
         }
     }
 }
@@ -242,7 +279,8 @@ data class ReaderPreferences(
     val fontId: String = "literata",
     val paperTheme: ReaderPaperTheme = ReaderPaperTheme.BOOK_BROWN,
     val scrollDirection: ReaderScrollDirection = ReaderScrollDirection.VERTICAL,
-    val horizontalPageEffect: HorizontalPageEffect = HorizontalPageEffect.BOOK_FLIP,
+    val horizontalPageEffect: HorizontalPageEffect = HorizontalPageEffect.PAGE_CURL,
+    val pageTurnSpeed: Float = LibraryManager.DEFAULT_PAGE_TURN_SPEED,
     val pageMarginDp: Float = 22f,
     val lineHeightMultiplier: Float = 1.56f,
     val letterSpacingSp: Float = 0.0f,
@@ -265,7 +303,9 @@ data class ReaderPreferences(
     val vieNeuVoiceName: String = LibraryManager.DEFAULT_VIENEU_VOICE_NAME,
     val vieNeuSteps: Int = LibraryManager.DEFAULT_VIENEU_STEPS,
     val vieNeuCfg: Float = LibraryManager.DEFAULT_VIENEU_CFG,
-    val vieNeuClarityBoost: Boolean = LibraryManager.DEFAULT_VIENEU_CLARITY_BOOST
+    val vieNeuClarityBoost: Boolean = LibraryManager.DEFAULT_VIENEU_CLARITY_BOOST,
+    // Dịch thuật ngoại tuyến bằng Google ML Kit (Tắt / Dịch song ngữ / Dịch đè)
+    val translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF
 ) {
     val isAnyAmbientActive: Boolean
         get() = ambientSound != AmbientSoundTrack.NONE || !selectedCustomAmbientId.isNullOrBlank()
@@ -338,18 +378,25 @@ class LibraryManager(
                 if (id.isEmpty()) continue
                 val rawCover = obj.optString("coverPath").takeIf { it.isNotBlank() }
                 val validCover = rawCover?.takeIf { File(it).exists() }
+                val sourceType = obj.optString("sourceType").ifBlank { "EPUB" }
+                val defaultMode = if (sourceType.equals("CBZ", true) || sourceType.equals("CBR", true)) {
+                    READING_MODE_COMIC_IMAGE
+                } else {
+                    READING_MODE_TEXT
+                }
                 books.add(
                     LibraryBook(
                         id = id,
                         title = obj.optString("title").ifBlank { "Sách chưa đặt tên" },
                         author = obj.optString("author").ifBlank { "Không rõ tác giả" },
-                        sourceType = obj.optString("sourceType").ifBlank { "EPUB" },
+                        sourceType = sourceType,
                         coverPath = validCover,
                         chapterCount = obj.optInt("chapterCount", 1).coerceAtLeast(1),
                         addedAtMillis = obj.optLong("addedAtMillis", 0L),
                         lastOpenedAtMillis = obj.optLong("lastOpenedAtMillis", 0L),
                         lastChapterIndex = obj.optInt("lastChapterIndex", 0).coerceAtLeast(0),
-                        lastParagraphIndex = obj.optInt("lastParagraphIndex", 0).coerceAtLeast(0)
+                        lastParagraphIndex = obj.optInt("lastParagraphIndex", 0).coerceAtLeast(0),
+                        readingMode = obj.optString("readingMode").ifBlank { defaultMode }
                     )
                 )
             }
@@ -404,6 +451,7 @@ class LibraryManager(
                     put("lastOpenedAtMillis", book.lastOpenedAtMillis)
                     put("lastChapterIndex", book.lastChapterIndex)
                     put("lastParagraphIndex", book.lastParagraphIndex)
+                    put("readingMode", book.readingMode)
                 }
             )
         }
@@ -490,36 +538,382 @@ class LibraryManager(
         withContext(Dispatchers.IO) {
             runCatching {
                 val source = FilePathResolver.inspectSourceFile(context, uri)
-                    ?: throw IllegalArgumentException("Chỉ hỗ trợ nhập tệp .epub hoặc .pdf vào Thư viện sách.")
-
-                val tempDir = File(context.cacheDir, "lib_import_${System.currentTimeMillis()}").apply {
-                    mkdirs()
-                }
-                try {
-                    val ext = if (source.fileType == InputFileType.PDF) "pdf" else "epub"
-                    val copiedInput = File(tempDir, "input.$ext")
-                    FilePathResolver.copyInputToWorkFile(context, source, copiedInput)
-
-                    val book = when (source.fileType) {
-                        InputFileType.EPUB -> importBookFromEpubFile(
-                            epubFile = copiedInput,
-                            fallbackTitle = source.baseNameWithoutExt,
-                            tempSessionDir = File(tempDir, "work")
-                        )
-
-                        InputFileType.PDF -> importBookFromPdfFile(
-                            context = context,
-                            pdfFile = copiedInput,
-                            fallbackTitle = source.baseNameWithoutExt,
-                            tempSessionDir = File(tempDir, "work")
-                        )
-                    }
-                    book
-                } finally {
-                    tempDir.deleteRecursively()
+                    ?: throw IllegalArgumentException(
+                        "Định dạng chưa hỗ trợ. Hỗ trợ: ${InputFileType.SUPPORTED_EXTENSIONS_LABEL}."
+                    )
+                if (source.fileType.isComic) {
+                    importComicFromUri(context, uri, source).getOrThrow()
+                } else {
+                    importOriginalTextBookFromUri(context, uri, source).getOrThrow()
                 }
             }
         }
+
+    /**
+     * Imports a comic archive (`.cbz`, `.cbr`) directly into the Library Image Reader
+     * with ZERO text cleaning and ZERO format conversion.
+     */
+    suspend fun importComicFromUri(
+        context: Context,
+        uri: Uri,
+        source: SourceFileInfo
+    ): Result<LibraryBook> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tempDir = File(context.cacheDir, "lib_comic_import_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                val copiedInput = File(tempDir, "input.${source.fileType.extension}")
+                FilePathResolver.copyInputToWorkFile(context, source, copiedInput)
+                importComicFromFile(
+                    comicFile = copiedInput,
+                    fileType = source.fileType,
+                    fallbackTitle = source.baseNameWithoutExt
+                )
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * Pure-File comic importer (`.cbz`, `.cbr`), directly testable in JVM unit tests.
+     */
+    fun importComicFromFile(
+        comicFile: File,
+        fileType: InputFileType,
+        fallbackTitle: String
+    ): LibraryBook {
+        val bookId = UUID.randomUUID().toString()
+        val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
+        val pagesDir = File(bookDir, COMIC_PAGES_SUBDIR).apply { mkdirs() }
+
+        try {
+            val extracted = MultiFormatBookConverter.extractComicPages(
+                comicFile = comicFile,
+                fileType = fileType,
+                outputPagesDir = pagesDir,
+                fallbackTitle = fallbackTitle
+            )
+
+            // Archive original comic file untouched for Cloud Sync & MD5 identity
+            runCatching {
+                val archived = File(bookDir, "source.${fileType.extension}")
+                if (comicFile.exists() && comicFile.canonicalPath != archived.canonicalPath) {
+                    comicFile.copyTo(archived, overwrite = true)
+                }
+            }
+
+            // Generate lightweight cover thumbnail from page 1
+            val coverPath = extracted.coverSourcePath?.let { firstPagePath ->
+                runCatching {
+                    val pageBytes = File(firstPagePath).readBytes()
+                    saveCompressedCoverBytes(pageBytes, File(bookDir, COVER_FILE_NAME))
+                        ?: firstPagePath
+                }.getOrNull()
+            }
+
+            // Save ordered comic page paths JSON
+            val arr = JSONArray()
+            extracted.pagePaths.forEach { arr.put(File(it).name) }
+            File(bookDir, COMIC_PAGES_JSON).writeText(arr.toString(), Charsets.UTF_8)
+
+            val comicBook = LibraryBook(
+                id = bookId,
+                title = extracted.title,
+                author = "Truyện tranh ${fileType.label}",
+                sourceType = fileType.label,
+                coverPath = coverPath,
+                chapterCount = extracted.pagePaths.size.coerceAtLeast(1),
+                addedAtMillis = System.currentTimeMillis(),
+                readingMode = READING_MODE_COMIC_IMAGE
+            )
+            registerBookInIndex(comicBook)
+            return comicBook
+        } catch (t: Throwable) {
+            bookDir.deleteRecursively()
+            throw t
+        }
+    }
+
+    /**
+     * Imports a `.pdf` keeping its exact original rendered pages (no text extraction or reflow).
+     */
+    suspend fun importNativePdfFromUri(
+        context: Context,
+        uri: Uri,
+        source: SourceFileInfo
+    ): Result<LibraryBook> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tempDir = File(context.cacheDir, "lib_pdf_native_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                val copiedInput = File(tempDir, "input.pdf")
+                FilePathResolver.copyInputToWorkFile(context, source, copiedInput)
+                importNativePdfFromFile(copiedInput, source.baseNameWithoutExt)
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    fun importNativePdfFromFile(
+        pdfFile: File,
+        fallbackTitle: String
+    ): LibraryBook {
+        val safeTitle = fallbackTitle.trim().ifBlank { pdfFile.nameWithoutExtension.ifBlank { "Tài liệu PDF" } }
+        val bookId = UUID.randomUUID().toString()
+        val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
+
+        try {
+            val archivedPdf = File(bookDir, SOURCE_PDF_FILE_NAME)
+            pdfFile.copyTo(archivedPdf, overwrite = true)
+
+            val pageCount = countPdfPages(archivedPdf)
+            if (pageCount <= 0) {
+                throw IllegalStateException("Không thể đọc số trang của tệp PDF gốc.")
+            }
+            val coverPath = renderPdfFirstPageCover(archivedPdf, File(bookDir, COVER_FILE_NAME))
+
+            val pdfBook = LibraryBook(
+                id = bookId,
+                title = safeTitle,
+                author = "Tài liệu PDF gốc",
+                sourceType = "PDF",
+                coverPath = coverPath,
+                chapterCount = pageCount,
+                addedAtMillis = System.currentTimeMillis(),
+                readingMode = READING_MODE_NATIVE_PDF
+            )
+            registerBookInIndex(pdfBook)
+            return pdfBook
+        } catch (t: Throwable) {
+            bookDir.deleteRecursively()
+            throw t
+        }
+    }
+
+    /**
+     * Handles "Không quét" -> "Giữ nguyên file đọc" (and direct `.epub` import):
+     * - `.epub`: imported directly into Library
+     * - `.pdf`: preserved as native original PDF pages (`READING_MODE_NATIVE_PDF`)
+     * - `.txt`, `.mobi`, `.azw3`, `.fb2`: archives original format & extracts raw chapters WITHOUT cleaning or EPUB conversion.
+     */
+    suspend fun importOriginalTextBookFromUri(
+        context: Context,
+        uri: Uri,
+        source: SourceFileInfo
+    ): Result<LibraryBook> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tempDir = File(context.cacheDir, "lib_orig_import_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                val copiedInput = File(tempDir, "input.${source.fileType.extension}")
+                FilePathResolver.copyInputToWorkFile(context, source, copiedInput)
+
+                when (source.fileType) {
+                    InputFileType.EPUB -> importBookFromEpubFile(
+                        epubFile = copiedInput,
+                        fallbackTitle = source.baseNameWithoutExt,
+                        tempSessionDir = File(tempDir, "work")
+                    )
+
+                    InputFileType.PDF -> importNativePdfFromFile(
+                        pdfFile = copiedInput,
+                        fallbackTitle = source.baseNameWithoutExt
+                    )
+
+                    InputFileType.TXT,
+                    InputFileType.MOBI,
+                    InputFileType.AZW3,
+                    InputFileType.FB2 -> importOriginalMultiFormatTextFile(
+                        context = context,
+                        inputFile = copiedInput,
+                        fileType = source.fileType,
+                        fallbackTitle = source.baseNameWithoutExt,
+                        tempSessionDir = File(tempDir, "work")
+                    )
+
+                    InputFileType.CBZ,
+                    InputFileType.CBR -> importComicFromFile(
+                        comicFile = copiedInput,
+                        fileType = source.fileType,
+                        fallbackTitle = source.baseNameWithoutExt
+                    )
+                }
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * Handles "Không quét" -> "Chuyển thành EPUB":
+     * Converts non-EPUB text formats (`.pdf`, `.txt`, `.mobi`, `.azw3`, `.fb2`) into a standard
+     * `.epub` WITHOUT running text-cleaning filters, then imports the resulting EPUB into Library.
+     */
+    suspend fun convertNonEpubToStandardEpubAndImport(
+        context: Context,
+        uri: Uri,
+        source: SourceFileInfo,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): Result<LibraryBook> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tempDir = File(context.cacheDir, "lib_conv_epub_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                val copiedInput = File(tempDir, "input.${source.fileType.extension}")
+                FilePathResolver.copyInputToWorkFile(context, source, copiedInput)
+
+                if (source.fileType == InputFileType.EPUB) {
+                    return@runCatching importBookFromEpubFile(
+                        epubFile = copiedInput,
+                        fallbackTitle = source.baseNameWithoutExt,
+                        tempSessionDir = File(tempDir, "work")
+                    )
+                }
+
+                val convertedEpub = File(tempDir, "${source.baseNameWithoutExt}.epub")
+                MultiFormatBookConverter.convertToStandardEpubWithoutCleaning(
+                    context = context,
+                    inputFile = copiedInput,
+                    fileType = source.fileType,
+                    fallbackTitle = source.baseNameWithoutExt,
+                    sessionDir = File(tempDir, "convert_session"),
+                    outputEpubFile = convertedEpub,
+                    onProgress = onProgress
+                )
+                importBookFromEpubFile(
+                    epubFile = convertedEpub,
+                    fallbackTitle = source.baseNameWithoutExt,
+                    tempSessionDir = File(tempDir, "import_work")
+                )
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    private suspend fun importOriginalMultiFormatTextFile(
+        context: Context,
+        inputFile: File,
+        fileType: InputFileType,
+        fallbackTitle: String,
+        tempSessionDir: File
+    ): LibraryBook {
+        val safeTitle = fallbackTitle.trim().ifBlank { inputFile.nameWithoutExtension.ifBlank { "Sách ${fileType.label}" } }
+        val textDir = File(tempSessionDir, "text").apply { mkdirs() }
+        val tempImagesDir = File(tempSessionDir, "images").apply { mkdirs() }
+
+        val extracted = MultiFormatBookConverter.extractTextBookToXhtmlChapters(
+            context = context,
+            inputFile = inputFile,
+            fileType = fileType,
+            fallbackTitle = safeTitle,
+            outputTextDir = textDir,
+            outputImagesDir = tempImagesDir
+        )
+
+        val bookId = UUID.randomUUID().toString()
+        val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
+        val chaptersDir = File(bookDir, CHAPTERS_SUBDIR).apply { mkdirs() }
+        val bookImagesDir = File(bookDir, IMAGES_SUBDIR).apply { mkdirs() }
+
+        val copiedImageMap = copyBookImagesToPermanentDir(tempImagesDir, bookImagesDir)
+
+        // Archive original raw file untouched
+        runCatching {
+            val archived = File(bookDir, "source.${fileType.extension}")
+            if (inputFile.exists() && inputFile.canonicalPath != archived.canonicalPath) {
+                inputFile.copyTo(archived, overwrite = true)
+            }
+        }
+
+        val coverPath = extracted.coverBytes?.let { rawBytes ->
+            saveCompressedCoverBytes(rawBytes, File(bookDir, COVER_FILE_NAME))
+        }
+
+        val tocList = mutableListOf<LibraryChapterMeta>()
+        extracted.chapters.forEachIndexed { idx, chap ->
+            val paragraphs = extractParagraphsWithImagesFromXhtmlFile(
+                file = File(chap.filePath),
+                imageFileMap = copiedImageMap
+            )
+            val chapFileName = "chap_%04d.json".format(idx + 1)
+            val chapTitle = chap.title.trim().ifBlank { "Phần ${idx + 1}" }
+            writeChapterJson(
+                file = File(chaptersDir, chapFileName),
+                title = chapTitle,
+                paragraphs = paragraphs.ifEmpty { listOf("(Chương này chưa có nội dung văn bản.)") }
+            )
+            tocList.add(LibraryChapterMeta(index = idx, title = chapTitle, fileName = chapFileName))
+        }
+
+        if (tocList.isEmpty()) {
+            bookDir.deleteRecursively()
+            throw IllegalStateException("Không trích xuất được nội dung từ tệp ${fileType.label}.")
+        }
+
+        writeTocJson(File(bookDir, TOC_FILE_NAME), tocList)
+
+        val newBook = LibraryBook(
+            id = bookId,
+            title = extracted.title.ifBlank { safeTitle },
+            author = extracted.author.ifBlank { "Định dạng ${fileType.label}" },
+            sourceType = fileType.label,
+            coverPath = coverPath,
+            chapterCount = tocList.size,
+            addedAtMillis = System.currentTimeMillis(),
+            readingMode = READING_MODE_TEXT
+        )
+        registerBookInIndex(newBook)
+        return newBook
+    }
+
+    fun loadComicPagePaths(bookId: String): List<String> {
+        val bookDir = File(booksRootDir, bookId)
+        val pagesDir = File(bookDir, COMIC_PAGES_SUBDIR)
+        if (!pagesDir.exists()) return emptyList()
+        val jsonFile = File(bookDir, COMIC_PAGES_JSON)
+        if (jsonFile.isFile) {
+            val fromJson = runCatching {
+                val arr = JSONArray(jsonFile.readText(Charsets.UTF_8))
+                val out = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val name = arr.optString(i).trim()
+                    if (name.isNotEmpty()) {
+                        val f = File(pagesDir, name)
+                        if (f.isFile) out.add(f.absolutePath)
+                    }
+                }
+                out
+            }.getOrNull()
+            if (!fromJson.isNullOrEmpty()) return fromJson
+        }
+        return pagesDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0L }
+            ?.sortedBy { it.name }
+            ?.map { it.absolutePath }
+            .orEmpty()
+    }
+
+    fun getNativePdfFile(bookId: String): File? {
+        val pdfFile = File(File(booksRootDir, bookId), SOURCE_PDF_FILE_NAME)
+        return pdfFile.takeIf { it.isFile && it.length() > 0L }
+    }
+
+    private fun countPdfPages(pdfFile: File): Int {
+        return runCatching {
+            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    renderer.pageCount
+                }
+            }
+        }.getOrDefault(0)
+    }
 
     /**
      * Imports a freshly cleaned EPUB file generated by `EpubCleanPipeline` directly into the Book Library.
@@ -539,6 +933,43 @@ class LibraryManager(
             try {
                 importBookFromEpubFile(
                     epubFile = cleanedEpubFile,
+                    fallbackTitle = fallbackTitle,
+                    tempSessionDir = File(tempDir, "work")
+                )
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * Imports an EPUB directly from the exact SAF/file URI just written to device storage
+     * (via "Lưu in đè tệp cũ" or "Lưu mới") so the phone file and the app's Library copy
+     * are guaranteed to be 100% identical.
+     */
+    suspend fun importSavedEpubFromUri(
+        context: Context,
+        epubUri: Uri,
+        fallbackTitle: String
+    ): Result<LibraryBook> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tempDir = File(context.cacheDir, "lib_saved_uri_import_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                val stagedFile = File(tempDir, "saved_book.epub")
+                val inputStream = context.contentResolver.openInputStream(epubUri)
+                    ?: throw IllegalStateException("Không thể đọc lại tệp EPUB vừa lưu để đồng bộ vào Thư viện.")
+                inputStream.use { input ->
+                    stagedFile.outputStream().use { out ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                }
+                if (!stagedFile.exists() || stagedFile.length() <= 0L) {
+                    throw IllegalStateException("Tệp EPUB vừa lưu bị rỗng.")
+                }
+                importBookFromEpubFile(
+                    epubFile = stagedFile,
                     fallbackTitle = fallbackTitle,
                     tempSessionDir = File(tempDir, "work")
                 )
@@ -576,6 +1007,11 @@ class LibraryManager(
         val bookId = UUID.randomUUID().toString()
         val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
         val chaptersDir = File(bookDir, CHAPTERS_SUBDIR).apply { mkdirs() }
+        val bookImagesDir = File(bookDir, IMAGES_SUBDIR).apply { mkdirs() }
+
+        // Preserve all embedded EPUB illustrations/charts/diagrams permanently in bookDir/images/
+        val stagedImagesDir = File(workspace.stageDirPath, "OEBPS/Images")
+        val copiedImageMap = copyBookImagesToPermanentDir(stagedImagesDir, bookImagesDir)
 
         // Archive original EPUB for Cloud Sync & MD5 identity
         runCatching {
@@ -591,7 +1027,10 @@ class LibraryManager(
 
         val tocList = mutableListOf<LibraryChapterMeta>()
         workspace.chapters.forEachIndexed { idx, chap ->
-            val paragraphs = extractParagraphsFromXhtmlFile(File(chap.filePath))
+            val paragraphs = extractParagraphsWithImagesFromXhtmlFile(
+                file = File(chap.filePath),
+                imageFileMap = copiedImageMap
+            )
             val chapFileName = "chap_%04d.json".format(idx + 1)
             val chapTitle = chap.title.trim().ifBlank { "Chương ${idx + 1}" }
             writeChapterJson(
@@ -635,17 +1074,23 @@ class LibraryManager(
     ): LibraryBook {
         val safeTitle = fallbackTitle.trim().ifBlank { pdfFile.nameWithoutExtension.ifBlank { "Tài liệu PDF" } }
         val textDir = File(tempSessionDir, "pdf_text").apply { mkdirs() }
+        val tempPdfImagesDir = File(tempSessionDir, "Images").apply { mkdirs() }
         val chapters = PdfToXhtmlConverter.convertToXhtmlChapters(
             context = context,
             pdfFile = pdfFile,
             bookTitle = safeTitle,
             outputTextDir = textDir,
-            onPageProgress = { _, _ -> }
+            onPageProgress = { _, _ -> },
+            outputImagesDir = tempPdfImagesDir
         )
 
         val bookId = UUID.randomUUID().toString()
         val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
         val chaptersDir = File(bookDir, CHAPTERS_SUBDIR).apply { mkdirs() }
+        val bookImagesDir = File(bookDir, IMAGES_SUBDIR).apply { mkdirs() }
+
+        // Permanently preserve all extracted PDF illustrations, charts, and diagrams
+        val copiedImageMap = copyBookImagesToPermanentDir(tempPdfImagesDir, bookImagesDir)
 
         // Archive original PDF for Cloud Sync & MD5 identity
         runCatching {
@@ -659,7 +1104,10 @@ class LibraryManager(
 
         val tocList = mutableListOf<LibraryChapterMeta>()
         chapters.forEachIndexed { idx, chap ->
-            val paragraphs = extractParagraphsFromXhtmlFile(File(chap.filePath))
+            val paragraphs = extractParagraphsWithImagesFromXhtmlFile(
+                file = File(chap.filePath),
+                imageFileMap = copiedImageMap
+            )
             val chapFileName = "chap_%04d.json".format(idx + 1)
             val chapTitle = chap.title.trim().ifBlank { "Phần ${idx + 1}" }
             writeChapterJson(
@@ -732,12 +1180,19 @@ class LibraryManager(
         }
         return runCatching {
             val obj = JSONObject(chapFile.readText(Charsets.UTF_8))
-            val title = obj.optString("title").ifBlank { chapterMeta.title }
+            val title = ReaderMediaToken.normalizeUnicodeNfc(obj.optString("title").ifBlank { chapterMeta.title })
             val arr = obj.optJSONArray("paragraphs") ?: JSONArray()
             val paragraphs = ArrayList<String>(arr.length())
             for (i in 0 until arr.length()) {
-                val text = arr.optString(i).trim()
-                if (text.isNotEmpty()) paragraphs.add(text)
+                val raw = arr.optString(i).trim()
+                if (raw.isNotEmpty()) {
+                    val normalized = if (ReaderMediaToken.isImageParagraph(raw)) {
+                        raw
+                    } else {
+                        ReaderMediaToken.normalizeUnicodeNfc(raw)
+                    }
+                    paragraphs.add(normalized)
+                }
             }
             LibraryChapterContent(
                 index = chapterMeta.index,
@@ -815,23 +1270,36 @@ class LibraryManager(
             if (!localFile.exists() || localFile.length() <= 0L) {
                 throw IllegalArgumentException("Tệp sách tải về không tồn tại hoặc bị trống.")
             }
-            val isPdf = localFile.extension.equals("pdf", ignoreCase = true)
+            val detectedType = InputFileType.fromFileNameOrMime(localFile.name) ?: InputFileType.EPUB
             val tempDir = File(context.cacheDir, "lib_cloud_import_${System.currentTimeMillis()}").apply {
                 mkdirs()
             }
             try {
-                if (isPdf) {
-                    importBookFromPdfFile(
-                        context = context,
-                        pdfFile = localFile,
-                        fallbackTitle = fallbackTitle,
-                        tempSessionDir = File(tempDir, "work")
-                    )
-                } else {
-                    importBookFromEpubFile(
+                when (detectedType) {
+                    InputFileType.EPUB -> importBookFromEpubFile(
                         epubFile = localFile,
                         fallbackTitle = fallbackTitle,
                         tempSessionDir = File(tempDir, "work")
+                    )
+                    InputFileType.PDF -> importNativePdfFromFile(
+                        pdfFile = localFile,
+                        fallbackTitle = fallbackTitle
+                    )
+                    InputFileType.TXT,
+                    InputFileType.MOBI,
+                    InputFileType.AZW3,
+                    InputFileType.FB2 -> importOriginalMultiFormatTextFile(
+                        context = context,
+                        inputFile = localFile,
+                        fileType = detectedType,
+                        fallbackTitle = fallbackTitle,
+                        tempSessionDir = File(tempDir, "work")
+                    )
+                    InputFileType.CBZ,
+                    InputFileType.CBR -> importComicFromFile(
+                        comicFile = localFile,
+                        fileType = detectedType,
+                        fallbackTitle = fallbackTitle
                     )
                 }
             } finally {
@@ -841,13 +1309,23 @@ class LibraryManager(
     }
 
     /**
-     * Returns the archived source `.epub` / `.pdf` file for a library book, or generates a valid
+     * Returns the archived source file for a library book, or generates a valid
      * standalone `.epub` archive from the book's stored chapters if the book was imported previously
      * without archiving its raw binary.
      */
     fun getOrBuildSyncableBookFile(book: LibraryBook): File? {
         val bookDir = File(booksRootDir, book.id)
         if (!bookDir.exists()) return null
+
+        val sourceExt = InputFileType.entries
+            .firstOrNull { it.label.equals(book.sourceType, ignoreCase = true) }
+            ?.extension
+        if (sourceExt != null) {
+            val exactSource = File(bookDir, "source.$sourceExt")
+            if (exactSource.isFile && exactSource.length() > 0L) {
+                return exactSource
+            }
+        }
 
         val expectedPdf = File(bookDir, SOURCE_PDF_FILE_NAME)
         val expectedEpub = File(bookDir, SOURCE_EPUB_FILE_NAME)
@@ -860,6 +1338,7 @@ class LibraryManager(
         if (expectedPdf.isFile && expectedPdf.length() > 0L) {
             return expectedPdf
         }
+        if (book.isComic || book.isNativePdf) return null
 
         // Synthesize a clean EPUB file from stored TOC & chapter JSON files so every book can sync
         val toc = loadBookToc(book.id)
@@ -1107,6 +1586,8 @@ class LibraryManager(
             paperTheme = ReaderPaperTheme.fromKey(p.getString(KEY_PAPER_THEME, null)),
             scrollDirection = ReaderScrollDirection.fromKey(p.getString(KEY_SCROLL_DIRECTION, null)),
             horizontalPageEffect = HorizontalPageEffect.fromKey(p.getString(KEY_HORIZONTAL_PAGE_EFFECT, null)),
+            pageTurnSpeed = p.getFloat(KEY_PAGE_TURN_SPEED, DEFAULT_PAGE_TURN_SPEED)
+                .coerceIn(MIN_PAGE_TURN_SPEED, MAX_PAGE_TURN_SPEED),
             pageMarginDp = p.getFloat(KEY_PAGE_MARGIN_DP, DEFAULT_PAGE_MARGIN_DP)
                 .coerceIn(MIN_PAGE_MARGIN_DP, MAX_PAGE_MARGIN_DP),
             lineHeightMultiplier = p.getFloat(KEY_LINE_HEIGHT_MULT, DEFAULT_LINE_HEIGHT_MULT)
@@ -1137,7 +1618,8 @@ class LibraryManager(
                 .coerceIn(MIN_VIENEU_STEPS, MAX_VIENEU_STEPS),
             vieNeuCfg = p.getFloat(KEY_VIENEU_CFG, DEFAULT_VIENEU_CFG)
                 .coerceIn(MIN_VIENEU_CFG, MAX_VIENEU_CFG),
-            vieNeuClarityBoost = p.getBoolean(KEY_VIENEU_CLARITY_BOOST, DEFAULT_VIENEU_CLARITY_BOOST)
+            vieNeuClarityBoost = p.getBoolean(KEY_VIENEU_CLARITY_BOOST, DEFAULT_VIENEU_CLARITY_BOOST),
+            translationMode = ReaderTranslationMode.fromKey(p.getString(KEY_TRANSLATION_MODE, null))
         )
     }
 
@@ -1152,6 +1634,10 @@ class LibraryManager(
             ?.putString(KEY_PAPER_THEME, readerPrefs.paperTheme.storageKey)
             ?.putString(KEY_SCROLL_DIRECTION, readerPrefs.scrollDirection.storageKey)
             ?.putString(KEY_HORIZONTAL_PAGE_EFFECT, readerPrefs.horizontalPageEffect.storageKey)
+            ?.putFloat(
+                KEY_PAGE_TURN_SPEED,
+                readerPrefs.pageTurnSpeed.coerceIn(MIN_PAGE_TURN_SPEED, MAX_PAGE_TURN_SPEED)
+            )
             ?.putFloat(
                 KEY_PAGE_MARGIN_DP,
                 readerPrefs.pageMarginDp.coerceIn(MIN_PAGE_MARGIN_DP, MAX_PAGE_MARGIN_DP)
@@ -1206,6 +1692,7 @@ class LibraryManager(
                 readerPrefs.vieNeuCfg.coerceIn(MIN_VIENEU_CFG, MAX_VIENEU_CFG)
             )
             ?.putBoolean(KEY_VIENEU_CLARITY_BOOST, readerPrefs.vieNeuClarityBoost)
+            ?.putString(KEY_TRANSLATION_MODE, readerPrefs.translationMode.storageKey)
             ?.apply()
     }
 
@@ -1543,10 +2030,17 @@ class LibraryManager(
     }
 
     companion object {
+        const val READING_MODE_TEXT = "TEXT"
+        const val READING_MODE_NATIVE_PDF = "NATIVE_PDF"
+        const val READING_MODE_COMIC_IMAGE = "COMIC_IMAGE"
+
         private const val LIBRARY_DIR_NAME = "book_library"
         private const val INDEX_FILE_NAME = "library_index.json"
         private const val BOOKS_SUBDIR = "books"
         private const val CHAPTERS_SUBDIR = "chapters"
+        private const val IMAGES_SUBDIR = "images"
+        private const val COMIC_PAGES_SUBDIR = "comic_pages"
+        private const val COMIC_PAGES_JSON = "comic_pages.json"
         private const val TOC_FILE_NAME = "toc.json"
         private const val COVER_FILE_NAME = "cover.jpg"
         private const val SOURCE_EPUB_FILE_NAME = "source.epub"
@@ -1567,6 +2061,7 @@ class LibraryManager(
         private const val KEY_PAPER_THEME = "reader_paper_theme"
         private const val KEY_SCROLL_DIRECTION = "reader_scroll_direction"
         private const val KEY_HORIZONTAL_PAGE_EFFECT = "reader_horizontal_page_effect"
+        private const val KEY_PAGE_TURN_SPEED = "reader_page_turn_speed"
         private const val KEY_PAGE_MARGIN_DP = "reader_page_margin_dp"
         private const val KEY_LINE_HEIGHT_MULT = "reader_line_height_mult"
         private const val KEY_LETTER_SPACING_SP = "reader_letter_spacing_sp"
@@ -1588,6 +2083,7 @@ class LibraryManager(
         private const val KEY_VIENEU_STEPS = "reader_vieneu_steps"
         private const val KEY_VIENEU_CFG = "reader_vieneu_cfg"
         private const val KEY_VIENEU_CLARITY_BOOST = "reader_vieneu_clarity_boost"
+        private const val KEY_TRANSLATION_MODE = "reader_translation_mode"
         private const val KEY_SAMPLE_BOOK_SEEDED_V1 = "library_sample_book_seeded_v1"
 
         const val DEFAULT_VIENEU_VOICE_NAME = "Minh Quân"
@@ -1605,6 +2101,10 @@ class LibraryManager(
 
         const val MIN_FONT_SIZE_SP = 13f
         const val MAX_FONT_SIZE_SP = 48f
+
+        const val MIN_PAGE_TURN_SPEED = 0.4f
+        const val MAX_PAGE_TURN_SPEED = 2.0f
+        const val DEFAULT_PAGE_TURN_SPEED = 1.0f
 
         const val MIN_PAGE_MARGIN_DP = 8f
         const val MAX_PAGE_MARGIN_DP = 44f
@@ -1704,6 +2204,46 @@ class LibraryManager(
             if (!file.exists()) return emptyList()
             val doc = Jsoup.parse(file, "UTF-8")
             return com.example.pipeline.EpubXhtmlTextExtractor.extractParagraphs(doc)
+        }
+
+        /**
+         * Extracts readable paragraphs AND preserved embedded images (`[[IMG:path|caption]]`)
+         * in exact DOM order, resolving relative EPUB/PDF `src` paths against [imageFileMap].
+         */
+        fun extractParagraphsWithImagesFromXhtmlFile(
+            file: File,
+            imageFileMap: Map<String, String>
+        ): List<String> {
+            if (!file.exists()) return emptyList()
+            val doc = Jsoup.parse(file, "UTF-8")
+            if (imageFileMap.isEmpty()) {
+                return com.example.pipeline.EpubXhtmlTextExtractor.extractParagraphs(doc)
+            }
+            return com.example.pipeline.EpubXhtmlTextExtractor.extractParagraphsWithImages(doc) { rawSrc ->
+                val decoded = runCatching { java.net.URLDecoder.decode(rawSrc, "UTF-8") }.getOrDefault(rawSrc)
+                val baseName = decoded.substringAfterLast('/').substringBefore('?').substringBefore('#')
+                imageFileMap[baseName] ?: imageFileMap[baseName.lowercase()]
+            }
+        }
+
+        private fun copyBookImagesToPermanentDir(
+            sourceDir: File,
+            destImagesDir: File
+        ): Map<String, String> {
+            if (!sourceDir.exists() || !sourceDir.isDirectory) return emptyMap()
+            destImagesDir.mkdirs()
+            val map = LinkedHashMap<String, String>()
+            sourceDir.listFiles()
+                ?.filter { it.isFile && it.length() > 0L }
+                ?.forEach { src ->
+                    val dest = File(destImagesDir, src.name)
+                    runCatching {
+                        src.copyTo(dest, overwrite = true)
+                        map[src.name] = dest.absolutePath
+                        map[src.name.lowercase()] = dest.absolutePath
+                    }
+                }
+            return map
         }
     }
 }

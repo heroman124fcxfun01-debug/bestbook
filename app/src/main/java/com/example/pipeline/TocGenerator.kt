@@ -62,7 +62,7 @@ object TocGenerator {
         detectedChapterCount: Int,
         originalFileToStagedName: Map<String, String>
     ): TocInspectionResult {
-        if (fileType == InputFileType.PDF || unpackedDir == null) {
+        if (fileType != InputFileType.EPUB || unpackedDir == null) {
             return TocInspectionResult(
                 existingEntryCount = 0,
                 detectedChapterCount = detectedChapterCount,

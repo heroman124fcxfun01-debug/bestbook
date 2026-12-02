@@ -8,6 +8,8 @@ import com.example.audio.EnglishIpaLexicon
 import java.text.Normalizer
 import java.util.Locale
 
+// ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
+
 /**
  * Pure-Kotlin Vietnamese + Standard US English IPA Grapheme-to-Phoneme (G2P) converter
  * matching the exact 81-symbol `config.json` vocabulary of VieNeu-TTS v3 Nano

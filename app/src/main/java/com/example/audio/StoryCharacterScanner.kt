@@ -119,6 +119,7 @@ object StoryCharacterScanner {
 
         for (chapter in sampledChapters) {
             for (paragraph in chapter) {
+                if (com.example.data.ReaderMediaToken.isImageParagraph(paragraph)) continue
                 val trimmed = paragraph.trim()
                 if (trimmed.length < 4) continue
                 val hasSpeechCue = speechVerbs.any { trimmed.contains(it, ignoreCase = true) } ||
@@ -209,6 +210,7 @@ object StoryCharacterScanner {
         characterNames: List<String>
     ): String? {
         if (characterNames.isEmpty()) return null
+        if (com.example.data.ReaderMediaToken.isImageParagraph(paragraph)) return null
         val trimmed = paragraph.trim()
         if (trimmed.isEmpty()) return null
 

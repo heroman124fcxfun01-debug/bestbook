@@ -73,25 +73,25 @@ object WdeWebReaderStyleHelper {
 
     private fun resolvePalette(theme: ReaderPaperTheme): PaperWebPalette = when (theme) {
         ReaderPaperTheme.BOOK_BROWN -> PaperWebPalette(
-            bgHex = "#EAE0D0",
-            inkHex = "#2B2118",
-            linkHex = "#1D4ED8",
-            borderRgba = "rgba(43, 33, 24, 0.22)",
-            veilRgba = "rgba(0, 0, 0, 0)"
+            bgHex = "#D8C8A8",
+            inkHex = "#3B3228",
+            linkHex = "#6B3F1D",
+            borderRgba = "rgba(59, 50, 40, 0.22)",
+            veilRgba = "rgba(59, 44, 24, 0.08)"
         )
         ReaderPaperTheme.WARM_CREAM -> PaperWebPalette(
-            bgHex = "#F5ECD8",
-            inkHex = "#18181B",
-            linkHex = "#1D4ED8",
-            borderRgba = "rgba(24, 24, 27, 0.20)",
-            veilRgba = "rgba(0, 0, 0, 0)"
+            bgHex = "#E5D5B5",
+            inkHex = "#3E362E",
+            linkHex = "#6B4423",
+            borderRgba = "rgba(62, 54, 46, 0.20)",
+            veilRgba = "rgba(62, 48, 28, 0.06)"
         )
         ReaderPaperTheme.PURE_WHITE -> PaperWebPalette(
-            bgHex = "#FAF7F0",
-            inkHex = "#18181B",
+            bgHex = "#E8E2D2",
+            inkHex = "#333333",
             linkHex = "#1D5CD6",
-            borderRgba = "rgba(24, 24, 27, 0.18)",
-            veilRgba = "rgba(0, 0, 0, 0)"
+            borderRgba = "rgba(51, 51, 51, 0.18)",
+            veilRgba = "rgba(48, 42, 34, 0.05)"
         )
         ReaderPaperTheme.DARK_NIGHT -> PaperWebPalette(
             bgHex = "#141416",
@@ -159,13 +159,15 @@ object WdeWebReaderStyleHelper {
 
     private fun resolveBuiltInFontRes(fontId: String): Int? = when (fontId) {
         "literata" -> R.font.literata
+        "merriweather" -> R.font.merriweather
+        "lora" -> R.font.lora
+        "noto_serif" -> R.font.noto_serif
+        "roboto" -> R.font.roboto
+        "be_vietnam_pro" -> R.font.be_vietnam_pro
         "source_serif_4" -> R.font.source_serif_4
         "newsreader" -> R.font.newsreader
         "crimson_pro" -> R.font.crimson_pro
         "bitter" -> R.font.bitter
-        "noto_serif" -> R.font.noto_serif
-        "lora" -> R.font.lora
-        "merriweather" -> R.font.merriweather
         "eb_garamond" -> R.font.eb_garamond
         "cormorant_garamond" -> R.font.cormorant_garamond
         "libre_baskerville" -> R.font.libre_baskerville
@@ -245,6 +247,11 @@ object WdeWebReaderStyleHelper {
         val fontUrl = "${FONT_PATH_PREFIX}${Uri.encode(config.fontId)}.$fontExt?v=$rev"
         val fontFaceName = "WdeReaderFont_$rev"
 
+        val isTexturedSolidPaper = config.paperTheme in setOf(
+            ReaderPaperTheme.BOOK_BROWN,
+            ReaderPaperTheme.WARM_CREAM,
+            ReaderPaperTheme.PURE_WHITE
+        )
         val paperBgCss = if (palette.drawableRes != null) {
             val ext = if (palette.mimeType == "image/png") "png" else "jpg"
             val paperUrl = "${PAPER_PATH_PREFIX}${config.paperTheme.storageKey}.$ext?v=$rev"
@@ -259,7 +266,16 @@ object WdeWebReaderStyleHelper {
                 background-size: cover !important;
                 background-position: center center !important;
                 background-repeat: no-repeat !important;
+                box-shadow: inset 0 0 42px rgba(45, 32, 16, 0.14) !important;
                 $scaleRule
+            """.trimIndent()
+        } else if (isTexturedSolidPaper) {
+            val grainSvg = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27140%27 height=%27140%27%3E%3Cfilter id=%27n%27%3E%3CfeTurbulence type=%27fractalNoise%27 baseFrequency=%270.82%27 numOctaves=%273%27 stitchTiles=%27stitch%27/%3E%3C/filter%3E%3Crect width=%27100%25%27 height=%27100%25%27 filter=%27url(%23n)%27 opacity=%270.075%27/%3E%3C/svg%3E"
+            """
+                background-color: ${palette.bgHex} !important;
+                background-image: url("$grainSvg") !important;
+                background-repeat: repeat !important;
+                box-shadow: inset 0 0 48px ${palette.veilRgba}, inset 0 0 18px ${palette.veilRgba} !important;
             """.trimIndent()
         } else {
             "background-color: ${palette.bgHex} !important; background-image: none !important;"
@@ -304,7 +320,13 @@ object WdeWebReaderStyleHelper {
               border-color: ${palette.borderRgba} !important;
             }
             body :not(i):not(svg):not(path):not(code):not(pre):not(.fa):not(.fas):not(.far):not(.fab):not(.glyphicon):not(.material-icons):not([class*="icon-"]):not([class*="fa-"]) {
-              font-family: '$fontFaceName', Georgia, serif !important;
+              font-family: '$fontFaceName', serif !important;
+            }
+            img {
+              max-width: 100% !important;
+              height: auto !important;
+              display: block !important;
+              margin: 12px auto !important;
             }
             p, p span, #chapter-c, #chapter-c span, #chapter-content, #chapter-content span,
             .chapter-c, .chapter-c span, .chapter-content, .chapter-content span, .chapter-body,

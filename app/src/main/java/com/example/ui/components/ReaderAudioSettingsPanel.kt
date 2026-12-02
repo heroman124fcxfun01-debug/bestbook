@@ -141,6 +141,7 @@ fun ReaderAudioSettingsSheetContent(
     onCancelVieNeuDownload: () -> Unit = {},
     onDeleteVieNeuModels: () -> Unit = {},
     onPreviewVieNeuVoice: (voiceName: String, steps: Int, speed: Float) -> Unit = { _, _, _ -> },
+    onPreviewVieNeuLibraryVoice: (voiceName: String, steps: Int, speed: Float, tag: String) -> Unit = { _, _, _, _ -> },
     onPreviewVieNeuCloneDraft: (steps: Int, speed: Float) -> Unit = { _, _ -> },
     onImportVieNeuCloneAudio: (Uri) -> Unit = {},
     onUpdateVieNeuCloneVoiceName: (String) -> Unit = {},
@@ -263,20 +264,15 @@ fun ReaderAudioSettingsSheetContent(
                     activePreviewTag = activePreviewTag,
                     isSynthesizingAi = isSynthesizingAi,
                     previewTag = "reader_vieneu_preview",
+                    showVoiceCloning = false,
                     onDownloadModels = onDownloadVieNeuModels,
                     onCancelDownload = onCancelVieNeuDownload,
                     onDeleteModels = onDeleteVieNeuModels,
                     onSelectVoice = onSelectVieNeuVoice,
                     onDeleteCustomVoice = onDeleteCustomVieNeuVoice,
                     onPreviewVoice = onPreviewVieNeuVoice,
-                    onPreviewCloneDraft = onPreviewVieNeuCloneDraft,
-                    onImportCloneAudio = onImportVieNeuCloneAudio,
-                    onUpdateCloneVoiceName = onUpdateVieNeuCloneVoiceName,
-                    onCreateClonedVoice = onCreateClonedVieNeuVoice,
-                    onSaveClonedVoice = onSaveClonedVieNeuVoice,
-                    onSelectSteps = onSelectVieNeuSteps,
+                    onPreviewLibraryVoice = onPreviewVieNeuLibraryVoice,
                     onSelectCfg = onSelectVieNeuCfg,
-                    onToggleClarityBoost = onToggleVieNeuClarityBoost,
                     onChangeSpeechRate = onAdvancedRateChanged,
                     onChangeSentencePauseMs = onSentencePauseChanged
                 )
@@ -934,21 +930,14 @@ fun ReaderAudioSettingsSheetContent(
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onDeleteCustomAmbient(customTrack.id) }
-                                            .testTag("ambient_custom_delete_${customTrack.id}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Xóa nhạc nền ${customTrack.displayName}",
-                                            tint = IosRed,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
+                                    TwoTapDeleteIconButton(
+                                        onConfirmedDelete = { onDeleteCustomAmbient(customTrack.id) },
+                                        contentDescription = "Xóa nhạc nền ${customTrack.displayName}",
+                                        key = customTrack.id,
+                                        iconSize = 15.dp,
+                                        borderColor = borderCol,
+                                        modifier = Modifier.testTag("ambient_custom_delete_${customTrack.id}")
+                                    )
                                 }
                             }
                         }

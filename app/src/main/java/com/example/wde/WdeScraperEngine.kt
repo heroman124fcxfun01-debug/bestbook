@@ -45,6 +45,8 @@ import org.json.JSONTokener
 import java.io.File
 import kotlin.coroutines.resume
 
+// ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
+
 private const val TAG = "WdeScraperEngine"
 private const val PREFS_WDE = "wde_scraper_prefs_v1"
 private const val KEY_RECENT_BOOKS = "recent_books_json"

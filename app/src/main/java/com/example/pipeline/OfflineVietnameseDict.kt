@@ -130,7 +130,7 @@ object OfflineVietnameseDict {
      * are effortlessly outperformed by "nhiều", "của", "tôi", "mai", "một".
      */
     private val RARE_TIER3_ONLY: HashSet<String> = hashSetOf(
-        "nhi", "củ", "tô", "ma", "mộ", "y", "ơi", "ôi", "toà", "choai",
+        "nhi", "củ", "tô", "nà", "ma", "mộ", "y", "ơi", "ôi", "toà", "choai",
         "nanh", "năn", "nít", "mơn", "nông", "nong", "manh", "tít", "tanh", "bá", "bê", "đê", "nê", "ti", "xi", "tì", "nhì", "tê", "hơ", "cò"
     )
 

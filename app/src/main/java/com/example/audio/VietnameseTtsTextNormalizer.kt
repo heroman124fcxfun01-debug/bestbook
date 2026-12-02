@@ -1,19 +1,95 @@
 package com.example.audio
 
+import android.content.Context
+import com.example.data.CustomReplaceManager
+import com.example.data.CustomReplaceRule
+import com.example.data.ErrorMemoryManager
+import com.example.data.ErrorMemoryRule
 import java.text.Normalizer
 import java.util.Locale
 
 /**
  * Bộ tiền xử lý và chuẩn hóa văn bản tiếng Việt chuyên dụng cho Android Offline Text-to-Speech.
  *
- * Mục tiêu:
- * 1. Mở rộng các từ viết tắt phổ biến ("TP.HCM", "BS.", "TS.", "tr.", "ch.", "v.v.", ...) thành chữ đầy đủ.
- * 2. Loại bỏ ký tự rác/ký hiệu đặc biệt gây vấp tiếng (*, #, chú thích [1], [2], ...).
- * 3. Biến dấu gạch ngang đối thoại ("—", " - ") thành dấu phẩy để bộ đọc ngắt nhịp tự nhiên.
- * 4. Tách đoạn văn thành các câu ngắn bằng Regex thông minh, KHÔNG cắt nhầm ở số thập phân (3.14)
+ * Mục tiêu (Lớp 2 - Runtime TTS):
+ * 1. Tự động nạp toàn bộ danh sách từ trong "Thư viện thay thế nhanh" và "Thư viện ghi nhớ lỗi"
+ *    áp dụng trực tiếp lúc đọc TTS mà không cần sửa lại tệp sách gốc.
+ * 2. Mở rộng các từ viết tắt phổ biến ("TP.HCM", "BS.", "TS.", "tr.", "ch.", "v.v.", ...) thành chữ đầy đủ.
+ * 3. Loại bỏ ký tự rác/ký hiệu đặc biệt gây vấp tiếng (*, #, chú thích [1], [2], ...).
+ * 4. Biến dấu gạch ngang đối thoại ("—", " - ") thành dấu phẩy để bộ đọc ngắt nhịp tự nhiên.
+ * 5. Tách đoạn văn thành các câu ngắn bằng Regex thông minh, KHÔNG cắt nhầm ở số thập phân (3.14)
  *    hoặc dấu chấm viết tắt (Mr., Dr., ...).
  */
 object VietnameseTtsTextNormalizer {
+
+    private const val RULES_CACHE_TTL_MS = 5_000L
+
+    private val rulesCacheLock = Any()
+
+    @Volatile
+    private var cachedCustomRules: List<CustomReplaceRule> = emptyList()
+
+    @Volatile
+    private var cachedErrorMemoryRules: List<ErrorMemoryRule> = emptyList()
+
+    @Volatile
+    private var cachedRulesLoadedAtMs: Long = 0L
+
+    /**
+     * Xóa bộ đệm quy tắc Lớp 2 ngay khi người dùng thêm/xóa/nhập quy tắc mới trong
+     * "Thư viện thay thế" hoặc "Thư viện ghi nhớ lỗi".
+     */
+    fun invalidateLibraryRulesCache() {
+        synchronized(rulesCacheLock) {
+            cachedRulesLoadedAtMs = 0L
+        }
+    }
+
+    private fun loadUserLibrariesCached(
+        context: Context
+    ): Pair<List<CustomReplaceRule>, List<ErrorMemoryRule>> {
+        val now = System.currentTimeMillis()
+        if (cachedRulesLoadedAtMs > 0L && (now - cachedRulesLoadedAtMs) < RULES_CACHE_TTL_MS) {
+            return cachedCustomRules to cachedErrorMemoryRules
+        }
+        synchronized(rulesCacheLock) {
+            val recheckNow = System.currentTimeMillis()
+            if (cachedRulesLoadedAtMs > 0L && (recheckNow - cachedRulesLoadedAtMs) < RULES_CACHE_TTL_MS) {
+                return cachedCustomRules to cachedErrorMemoryRules
+            }
+            val appCtx = context.applicationContext
+            val loadedCustom = runCatching {
+                CustomReplaceManager(appCtx).getRules()
+            }.getOrDefault(emptyList())
+            val loadedErrorMemory = runCatching {
+                ErrorMemoryManager(appCtx).getRules()
+            }.getOrDefault(emptyList())
+            cachedCustomRules = loadedCustom
+            cachedErrorMemoryRules = loadedErrorMemory
+            cachedRulesLoadedAtMs = recheckNow
+            return loadedCustom to loadedErrorMemory
+        }
+    }
+
+    /**
+     * Hàm thuần Kotlin (Lớp 2): áp dụng trực tiếp danh sách quy tắc từ "Thư viện thay thế nhanh"
+     * và "Thư viện ghi nhớ lỗi" lên văn bản trước khi đưa vào TTS (không thay đổi file sách gốc).
+     */
+    fun applyUserLibrariesForTts(
+        text: String,
+        customRules: List<CustomReplaceRule> = emptyList(),
+        errorMemoryRules: List<ErrorMemoryRule> = emptyList()
+    ): String {
+        if (text.isEmpty() || (customRules.isEmpty() && errorMemoryRules.isEmpty())) return text
+        var working = text
+        if (customRules.isNotEmpty()) {
+            working = CustomReplaceManager.applyRulesToText(working, customRules).first
+        }
+        if (working.isNotEmpty() && errorMemoryRules.isNotEmpty()) {
+            working = ErrorMemoryManager.applyRulesToText(working, errorMemoryRules).cleanedText
+        }
+        return working
+    }
 
     // Các ký tự ẩn không in được và ký tự điều khiển
     private val invisibleCharsRegex = Regex("""[\u200B-\u200F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFD□■]""")
@@ -96,15 +172,39 @@ object VietnameseTtsTextNormalizer {
     private val smartSentenceBoundaryRegex = Regex("""(?<=[.!?…;]["”’»)\]]?)\s+""")
 
     /**
-     * Làm sạch và chuẩn hóa một đoạn văn tiếng Việt để đưa vào Android TTS đọc tự nhiên.
+     * Làm sạch và chuẩn hóa một đoạn văn tiếng Việt để đưa vào Android TTS / VieNeu-TTS đọc tự nhiên.
+     * Khi truyền [context] (hoặc danh sách quy tắc tường minh), tự động nạp và áp dụng toàn bộ
+     * "Thư viện thay thế nhanh" + "Thư viện ghi nhớ lỗi" ở Lớp 2 mà không làm thay đổi tệp sách gốc.
      */
-    fun normalizeForTts(rawText: String): String {
+    fun normalizeForTts(
+        rawText: String,
+        context: Context? = null,
+        customRules: List<CustomReplaceRule>? = null,
+        errorMemoryRules: List<ErrorMemoryRule>? = null
+    ): String {
         if (rawText.isBlank()) return ""
 
         // Bước 1: Chuẩn hóa Unicode NFC và dọn ký tự ẩn / khoảng trắng không ngắt
         var text = Normalizer.normalize(rawText, Normalizer.Form.NFC)
             .replace('\u00A0', ' ')
             .replace(invisibleCharsRegex, "")
+
+        // Bước 1b (Lớp 2): Tự động nạp & áp dụng Thư viện thay thế nhanh + Thư viện ghi nhớ lỗi
+        val (effectiveCustom, effectiveErrorMemory) = when {
+            customRules != null || errorMemoryRules != null -> {
+                (customRules ?: emptyList()) to (errorMemoryRules ?: emptyList())
+            }
+            context != null -> loadUserLibrariesCached(context)
+            else -> emptyList<CustomReplaceRule>() to emptyList<ErrorMemoryRule>()
+        }
+        if (effectiveCustom.isNotEmpty() || effectiveErrorMemory.isNotEmpty()) {
+            text = applyUserLibrariesForTts(
+                text = text,
+                customRules = effectiveCustom,
+                errorMemoryRules = effectiveErrorMemory
+            )
+            if (text.isBlank()) return ""
+        }
 
         // Bước 2: Xóa chú thích trong ngoặc vuông [1], [2], (*) và các ký tự gây vấp (*, #, ...)
         text = text.replace(bracketCitationRegex, "")
@@ -312,9 +412,17 @@ object VietnameseTtsTextNormalizer {
      */
     fun splitIntoSmartSentences(
         rawText: String,
-        maxSentenceLength: Int = 320
+        maxSentenceLength: Int = 320,
+        context: Context? = null,
+        customRules: List<CustomReplaceRule>? = null,
+        errorMemoryRules: List<ErrorMemoryRule>? = null
     ): List<String> {
-        val normalized = normalizeForTts(rawText)
+        val normalized = normalizeForTts(
+            rawText = rawText,
+            context = context,
+            customRules = customRules,
+            errorMemoryRules = errorMemoryRules
+        )
         if (normalized.isEmpty() || normalized.none { it.isLetterOrDigit() }) {
             return emptyList()
         }

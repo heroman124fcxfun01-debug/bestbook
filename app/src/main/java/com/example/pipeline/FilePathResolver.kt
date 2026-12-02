@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -94,12 +95,7 @@ object FilePathResolver {
         }
 
         val mimeType = context.contentResolver.getType(uri).orEmpty().lowercase()
-        val lowerName = displayName.lowercase()
-        val fileType = when {
-            lowerName.endsWith(".epub") || mimeType.contains("epub") -> InputFileType.EPUB
-            lowerName.endsWith(".pdf") || mimeType.contains("pdf") -> InputFileType.PDF
-            else -> return null
-        }
+        val fileType = InputFileType.fromFileNameOrMime(displayName, mimeType) ?: return null
 
         val parentDir = resolvedPath?.let { File(it).parent }
 
@@ -197,6 +193,232 @@ object FilePathResolver {
         }
     }
 
+    /**
+     * Ghi đè trực tiếp tệp gốc trên bộ nhớ điện thoại bằng Android Storage Access Framework
+     * ([DocumentFile] + [android.content.ContentResolver.openOutputStream]), tự động fallback
+     * sang ghi trực tiếp nguyên tử nếu provider không cấp quyền ghi SAF nhưng có đường dẫn ghi được.
+     * Nếu tệp gốc chỉ đọc hoặc là PDF không thể ghi đè cùng tên, trả về [SaveResult.Failure] để gợi ý "Lưu mới".
+     */
+    fun overwriteOriginalViaDocumentFile(
+        context: Context,
+        tempEpubFile: File,
+        sourceUri: Uri,
+        source: SourceFileInfo
+    ): SaveResult {
+        if (!tempEpubFile.exists() || tempEpubFile.length() == 0L) {
+            return SaveResult.Failure("Tệp EPUB sạch không tồn tại hoặc rỗng.")
+        }
+
+        return try {
+            if (source.fileType == InputFileType.EPUB) {
+                val docFile = runCatching { DocumentFile.fromSingleUri(context, sourceUri) }.getOrNull()
+                val safWriteError = tryOverwriteUriBytes(context, tempEpubFile, sourceUri)
+                if (safWriteError == null) {
+                    val outName = docFile?.name?.takeIf { it.isNotBlank() } ?: source.displayName
+                    return SaveResult.Success(
+                        outputFileName = outName,
+                        outputDisplayPath = "${source.displayParentFolder}/$outName",
+                        savedAbsolutePath = source.resolvedFilePath,
+                        savedUriString = sourceUri.toString(),
+                        mode = SaveMode.REPLACE_ORIGINAL
+                    )
+                }
+
+                // Fallback: ghi nguyên tử trực tiếp nếu có quyền ghi thư mục gốc
+                val originalPath = source.resolvedFilePath
+                val parentDir = source.resolvedParentDir
+                if (originalPath != null && parentDir != null) {
+                    val dir = File(parentDir)
+                    val targetFile = File(originalPath)
+                    if (dir.exists() && dir.canWrite()) {
+                        val stagingFile = File(dir, ".tmp_${System.currentTimeMillis()}_${targetFile.name}")
+                        FileInputStream(tempEpubFile).use { input ->
+                            FileOutputStream(stagingFile).use { output ->
+                                input.copyTo(output, bufferSize = 32 * 1024)
+                            }
+                        }
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!stagingFile.renameTo(targetFile)) {
+                            stagingFile.copyTo(targetFile, overwrite = true)
+                            stagingFile.delete()
+                        }
+                        return SaveResult.Success(
+                            outputFileName = targetFile.name,
+                            outputDisplayPath = formatFriendlyPath(targetFile.absolutePath),
+                            savedAbsolutePath = targetFile.absolutePath,
+                            savedUriString = Uri.fromFile(targetFile).toString(),
+                            mode = SaveMode.REPLACE_ORIGINAL
+                        )
+                    }
+                }
+
+                return SaveResult.Failure(
+                    "Không thể ghi đè trực tiếp tệp gốc (${safWriteError.localizedMessage ?: "tệp chỉ đọc"}). Hãy chọn \"Lưu mới\" để lưu bản EPUB sạch sang bộ nhớ."
+                )
+            } else {
+                // Tệp nguồn là PDF -> không bao giờ ghi byte EPUB vào đuôi .pdf gây hỏng tệp.
+                // Nếu thư mục gốc ghi trực tiếp được thì tạo <tên>.epub bên cạnh và xóa PDF cũ;
+                // nếu chỉ có quyền đọc SAF thì báo rõ và gợi ý "Lưu mới".
+                val originalPath = source.resolvedFilePath
+                val parentDir = source.resolvedParentDir
+                if (originalPath != null && parentDir != null) {
+                    val dir = File(parentDir)
+                    if (dir.exists() && dir.canWrite()) {
+                        val targetFile = File(dir, "${source.baseNameWithoutExt}.epub")
+                        val stagingFile = File(dir, ".tmp_${System.currentTimeMillis()}_${targetFile.name}")
+                        FileInputStream(tempEpubFile).use { input ->
+                            FileOutputStream(stagingFile).use { output ->
+                                input.copyTo(output, bufferSize = 32 * 1024)
+                            }
+                        }
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!stagingFile.renameTo(targetFile)) {
+                            stagingFile.copyTo(targetFile, overwrite = true)
+                            stagingFile.delete()
+                        }
+                        val originalPdf = File(originalPath)
+                        if (originalPdf.exists() && originalPdf.absolutePath != targetFile.absolutePath) {
+                            originalPdf.delete()
+                        }
+                        return SaveResult.Success(
+                            outputFileName = targetFile.name,
+                            outputDisplayPath = formatFriendlyPath(targetFile.absolutePath),
+                            savedAbsolutePath = targetFile.absolutePath,
+                            savedUriString = Uri.fromFile(targetFile).toString(),
+                            mode = SaveMode.REPLACE_ORIGINAL
+                        )
+                    }
+                }
+                return SaveResult.Failure(
+                    "Tệp nguồn định dạng .${source.fileType.extension} không thể ghi đè trực tiếp thành EPUB tại chỗ. Hãy chọn \"Lưu mới\" để lưu bản EPUB sạch vào bộ nhớ."
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed overwriting original file via SAF", e)
+            SaveResult.Failure(
+                e.localizedMessage ?: "Không thể ghi đè tệp gốc. Hãy chọn \"Lưu mới\"."
+            )
+        }
+    }
+
+    /**
+     * Lưu bản EPUB sạch sang một URI mới được người dùng chọn qua `CreateDocument("application/epub+zip")`.
+     */
+    fun saveCleanedEpubToCreatedUri(
+        context: Context,
+        tempEpubFile: File,
+        destinationUri: Uri,
+        fallbackFileName: String
+    ): SaveResult {
+        if (!tempEpubFile.exists() || tempEpubFile.length() == 0L) {
+            return SaveResult.Failure("Tệp EPUB sạch không tồn tại hoặc rỗng.")
+        }
+        return try {
+            val writeError = tryOverwriteUriBytes(context, tempEpubFile, destinationUri)
+            if (writeError != null) {
+                return SaveResult.Failure(
+                    writeError.localizedMessage ?: "Không thể ghi tệp mới vào vị trí đã chọn."
+                )
+            }
+            val docFile = runCatching { DocumentFile.fromSingleUri(context, destinationUri) }.getOrNull()
+            val outName = docFile?.name?.takeIf { it.isNotBlank() } ?: fallbackFileName
+            val resolvedAbs = runCatching { resolveAbsolutePath(context, destinationUri) }.getOrNull()
+            val displayPath = if (!resolvedAbs.isNullOrBlank()) {
+                formatFriendlyPath(resolvedAbs)
+            } else {
+                outName
+            }
+            SaveResult.Success(
+                outputFileName = outName,
+                outputDisplayPath = displayPath,
+                savedAbsolutePath = resolvedAbs,
+                savedUriString = destinationUri.toString(),
+                mode = SaveMode.KEEP_ORIGINAL
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed saving cleaned EPUB to created URI", e)
+            SaveResult.Failure(e.localizedMessage ?: "Không thể lưu tệp EPUB mới.")
+        }
+    }
+
+    /**
+     * Lưu bản EPUB sạch vào thư mục SAF ([treeUri]) qua [DocumentFile.fromTreeUri] (dùng cho lưu mới hàng loạt).
+     */
+    fun saveCleanedEpubToTreeViaDocumentFile(
+        context: Context,
+        tempEpubFile: File,
+        treeUri: Uri,
+        desiredFileName: String
+    ): SaveResult {
+        if (!tempEpubFile.exists() || tempEpubFile.length() == 0L) {
+            return SaveResult.Failure("Tệp EPUB sạch không tồn tại hoặc rỗng.")
+        }
+        return try {
+            val treeDir = DocumentFile.fromTreeUri(context, treeUri)
+                ?: return SaveResult.Failure("Không thể truy cập thư mục đã chọn.")
+            val safeDesired = if (desiredFileName.lowercase().endsWith(".epub")) {
+                desiredFileName
+            } else {
+                "$desiredFileName.epub"
+            }
+            val uniqueName = resolveUniqueDocumentName(treeDir, safeDesired)
+            val createdDoc = treeDir.createFile("application/epub+zip", uniqueName)
+                ?: return SaveResult.Failure("Không thể tạo tệp \"$uniqueName\" trong thư mục đã chọn.")
+            val writeError = tryOverwriteUriBytes(context, tempEpubFile, createdDoc.uri)
+            if (writeError != null) {
+                runCatching { createdDoc.delete() }
+                return SaveResult.Failure(
+                    writeError.localizedMessage ?: "Không thể ghi dữ liệu vào thư mục đã chọn."
+                )
+            }
+            val finalName = createdDoc.name?.takeIf { it.isNotBlank() } ?: uniqueName
+            val friendlyDir = resolveTreeUriDisplayPath(treeUri)
+            SaveResult.Success(
+                outputFileName = finalName,
+                outputDisplayPath = "$friendlyDir/$finalName",
+                savedAbsolutePath = null,
+                savedUriString = createdDoc.uri.toString(),
+                mode = SaveMode.KEEP_ORIGINAL
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed saving cleaned EPUB to DocumentTree", e)
+            SaveResult.Failure(e.localizedMessage ?: "Không thể lưu tệp vào thư mục đã chọn.")
+        }
+    }
+
+    private fun resolveUniqueDocumentName(treeDir: DocumentFile, desiredName: String): String {
+        if (treeDir.findFile(desiredName) == null) return desiredName
+        val base = desiredName.removeSuffix(".epub")
+        var counter = 2
+        while (counter < 999) {
+            val candidate = "${base}_$counter.epub"
+            if (treeDir.findFile(candidate) == null) return candidate
+            counter++
+        }
+        return "${base}_${System.currentTimeMillis()}.epub"
+    }
+
+    private fun tryOverwriteUriBytes(context: Context, sourceFile: File, targetUri: Uri): Exception? {
+        var lastError: Exception? = null
+        for (mode in listOf("wt", "w", "rwt")) {
+            try {
+                val outStream = context.contentResolver.openOutputStream(targetUri, mode)
+                if (outStream != null) {
+                    outStream.use { out ->
+                        FileInputStream(sourceFile).use { input ->
+                            input.copyTo(out, bufferSize = 32 * 1024)
+                        }
+                        out.flush()
+                    }
+                    return null
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        return lastError ?: IllegalStateException("Không thể mở luồng ghi cho tệp đích.")
+    }
+
     private fun saveKeepOriginalToCustomFolder(
         context: Context,
         tempEpubFile: File,
@@ -284,10 +506,10 @@ object FilePathResolver {
                     stagingFile.delete()
                 }
 
-                if (source.fileType == InputFileType.PDF) {
-                    val originalPdf = File(originalPath)
-                    if (originalPdf.exists() && originalPdf.absolutePath != targetFile.absolutePath) {
-                        originalPdf.delete()
+                if (source.fileType != InputFileType.EPUB) {
+                    val originalNonEpub = File(originalPath)
+                    if (originalNonEpub.exists() && originalNonEpub.absolutePath != targetFile.absolutePath) {
+                        originalNonEpub.delete()
                     }
                 }
 

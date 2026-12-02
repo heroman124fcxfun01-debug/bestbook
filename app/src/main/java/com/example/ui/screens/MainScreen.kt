@@ -106,6 +106,8 @@ import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.NeoFolderCard
 import com.example.ui.components.NeoPaperStackContainer
+import com.example.ui.components.TwoTapDeleteMenuItem
+import com.example.ui.components.TwoTapDeletePillButton
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
 import com.example.ui.components.neoInkBorderColor
@@ -183,7 +185,7 @@ fun MainScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Cleanbook",
+                        text = "BookTiflo",
                         fontSize = 22.sp,
                         lineHeight = 26.sp,
                         letterSpacing = (-0.4).sp,
@@ -537,19 +539,12 @@ fun MainScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (recentFiles.isNotEmpty()) {
-                            Text(
-                                text = "Xóa tất cả",
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) MaterialTheme.colorScheme.primary else IosBlue,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable(onClick = onClearAllHistory)
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                                    .testTag("clear_all_history_button")
+                            TwoTapDeletePillButton(
+                                label = "Xóa tất cả",
+                                armedLabel = "Bấm lại để xóa",
+                                key = recentFiles.size,
+                                onConfirmedDelete = onClearAllHistory,
+                                modifier = Modifier.testTag("clear_all_history_button")
                             )
                         }
 
@@ -1123,26 +1118,15 @@ private fun HistoryFileCard(
                             }
                         )
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "Xóa khỏi danh sách",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        },
-                        onClick = {
+                    TwoTapDeleteMenuItem(
+                        label = "Xóa khỏi danh sách",
+                        armedLabel = "Bấm lần nữa để xóa",
+                        menuExpanded = menuExpanded,
+                        onConfirmedDelete = {
                             menuExpanded = false
                             onDeleteClick()
-                        }
+                        },
+                        modifier = Modifier.testTag("history_item_delete_menu_item")
                     )
                 }
             }
@@ -1400,23 +1384,15 @@ private fun HistoryQuickActionDialog(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            TextButton(
-                onClick = onDeleteClick,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "Xóa khỏi danh sách",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
+            TwoTapDeletePillButton(
+                label = "Xóa khỏi danh sách",
+                armedLabel = "Bấm lần nữa để xóa",
+                key = item.id,
+                onConfirmedDelete = onDeleteClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("history_quick_dialog_delete_button")
+            )
         }
     }
 }

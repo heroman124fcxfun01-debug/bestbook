@@ -23,6 +23,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+// ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
+
 /**
  * Pure-ONNX inference engine for VieNeu-TTS v3 Nano (48M flow-matching TTS, 24 kHz mono),
  * faithful port of `OnnxV3NanoEngine` in `v3nano.py`.

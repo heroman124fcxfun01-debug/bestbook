@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "EpubCleanAI"
+rootProject.name = "BookTiflo"
 
 include(":app")

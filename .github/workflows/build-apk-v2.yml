@@ -1,4 +1,4 @@
-name: Build Cleanbook APK
+name: Build BookTiflo APK
 
 on:
   push:
@@ -14,26 +14,44 @@ jobs:
       - name: Lấy mã nguồn
         uses: actions/checkout@v4
 
-      - name: Khôi phục debug.keystore từ debug.keystore.base64
-        run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-              echo "Đã giải mã debug.keystore thành công."
-            else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-              echo "Đã tạo debug.keystore dự phòng."
-            fi
-          fi
-
       - name: Cài đặt Java 21 (bắt buộc cho AGP 9.1 & Gradle 9.3)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Tự động tạo và lưu cố định khóa ký app/release.jks
+        run: |
+          if [ ! -f app/release.jks ]; then
+            echo "Chưa có app/release.jks — tiến hành tạo khóa ký cố định mới..."
+            keytool -genkeypair -v \
+              -keystore app/release.jks \
+              -storepass 123456 \
+              -alias key0 \
+              -keypass 123456 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=BookTiflo,OU=Mobile,O=BookTiflo,L=Hanoi,S=Hanoi,C=VN"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f app/release.jks
+            git commit -m "chore: lưu khóa ký cố định app/release.jks [skip ci]"
+            git push
+            echo "Đã tạo và lưu cố định app/release.jks lên repository."
+          else
+            echo "Đã tìm thấy khóa ký cố định app/release.jks — tiếp tục sử dụng để cài đè bản cập nhật."
+          fi
+
+      - name: Chuẩn bị phiên bản khóa ký cho tác vụ assembleRelease
+        run: |
+          cp app/release.jks /tmp/ci-release-upload.jks
+          keytool -changealias \
+            -keystore /tmp/ci-release-upload.jks \
+            -storepass 123456 \
+            -alias key0 \
+            -destalias upload
+          echo "Đã ánh xạ cùng cặp khóa/chứng chỉ từ app/release.jks (alias key0) cho bản phát hành."
 
       - name: Chấp nhận giấy phép Android SDK
         run: |
@@ -83,33 +101,43 @@ jobs:
             echo "Sử dụng bộ phiên âm eng_us.txt tích hợp sẵn tại $TARGET ($(wc -l < "$TARGET") dòng)"
           fi
 
-      - name: Biên dịch file APK gọn nhẹ (arm64-v8a + R8 Shrink)
+      - name: Biên dịch file Release APK ký số cố định (BookTiflo-v2.0.apk)
+        env:
+          KEYSTORE_PATH: /tmp/ci-release-upload.jks
+          STORE_PASSWORD: "123456"
+          KEY_PASSWORD: "123456"
         run: |
-          gradle :app:assembleDebug \
+          gradle :app:assembleRelease \
             --no-daemon \
             --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
-          APK_FILE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
-            echo "Không tìm thấy file APK sau khi biên dịch!"
-            exit 1
+          RELEASE_DIR="app/build/outputs/apk/release"
+          TARGET_APK="$RELEASE_DIR/BookTiflo-v2.0.apk"
+          if [ ! -f "$TARGET_APK" ]; then
+            RAW_APK=$(find "$RELEASE_DIR" -maxdepth 1 -name "*.apk" | head -n 1)
+            if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+              echo "Không tìm thấy file Release APK sau khi biên dịch!"
+              exit 1
+            fi
+            cp "$RAW_APK" "$TARGET_APK"
           fi
-          echo "=== DUNG LƯỢNG APK ==="
-          ls -lh "$APK_FILE"
-          echo "APK_PATH=$APK_FILE" >> "$GITHUB_ENV"
+          rm -f /tmp/ci-release-upload.jks
+          echo "=== DUNG LƯỢNG APK PHÁT HÀNH ==="
+          ls -lh "$TARGET_APK"
+          echo "APK_PATH=$TARGET_APK" >> "$GITHUB_ENV"
 
-      - name: Lưu file APK vào GitHub Actions Artifacts
+      - name: Lưu file BookTiflo-v2.0.apk vào GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Cleanbook-APK-${{ github.run_number }}
+          name: BookTiflo-v2.0-APK-${{ github.run_number }}
           path: ${{ env.APK_PATH }}
           retention-days: 14
 
-      - name: Xuất file APK ra mục Releases
+      - name: Xuất file BookTiflo-v2.0.apk ra mục Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.${{ github.run_number }}
-          name: Cleanbook v2.1.${{ github.run_number }}
+          tag_name: v2.0.${{ github.run_number }}
+          name: BookTiflo v2.0 (Build ${{ github.run_number }})
           files: |
             ${{ env.APK_PATH }}
           fail_on_unmatched_files: true

@@ -1,3 +1,7 @@
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -14,8 +18,12 @@ android {
     applicationId = "com.aistudio.epubcleanai.vnqtxm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 11
-    versionName = "2.0"
+    val appVersionName = "2.0"
+    val timestampVersionCode = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh"))
+      .format(DateTimeFormatter.ofPattern("yyMMddHH"))
+      .toInt()
+    versionCode = timestampVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -166,8 +174,12 @@ dependencies {
   implementation(libs.dropbox.core.sdk)
   implementation(libs.dropbox.android.sdk)
   implementation(libs.androidx.security.crypto)
+  implementation(libs.androidx.documentfile)
+  implementation(libs.junrar)
   implementation(libs.pdfbox.android)
   implementation(libs.onnxruntime.android)
+  implementation(libs.mlkit.translate)
+  implementation(libs.mlkit.language.id)
   // implementation(libs.llama.kotlin.android)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
@@ -186,4 +198,19 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+// Tự động xuất bản sao APK phát hành mang tên BookTiflo-v2.0.apk ngay trong thư mục outputs/apk/release
+val releaseApkDirProvider = layout.buildDirectory.dir("outputs/apk/release")
+val releaseApkOutputName = "BookTiflo-v2.0.apk"
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+  doLast {
+    val releaseDir = releaseApkDirProvider.get().asFile
+    val builtApk = releaseDir.listFiles()?.firstOrNull {
+      it.isFile && it.extension.equals("apk", ignoreCase = true) && it.name != releaseApkOutputName
+    }
+    if (builtApk != null && builtApk.exists()) {
+      builtApk.copyTo(releaseDir.resolve(releaseApkOutputName), overwrite = true)
+    }
+  }
 }

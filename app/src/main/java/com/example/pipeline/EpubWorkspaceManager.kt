@@ -154,7 +154,7 @@ object EpubWorkspaceManager {
                 .charset(Charsets.UTF_8)
                 .prettyPrint(false)
 
-            // Rewire preserved image sources
+            // Rewire preserved image sources (both <img> and <svg><image>)
             doc.select("img[src]").forEach { img ->
                 val rawSrc = img.attr("src")
                 val baseImgName = rawSrc.substringAfterLast('/').substringBefore('?')
@@ -163,6 +163,17 @@ object EpubWorkspaceManager {
                     img.attr("src", mapped)
                 } else {
                     img.remove()
+                }
+            }
+            doc.select("image").forEach { svgImg ->
+                val rawHref = svgImg.attr("xlink:href").ifBlank { svgImg.attr("href") }
+                if (rawHref.isNotBlank()) {
+                    val baseImgName = rawHref.substringAfterLast('/').substringBefore('?')
+                    val mapped = imageMap[baseImgName]
+                    if (mapped != null) {
+                        if (svgImg.hasAttr("xlink:href")) svgImg.attr("xlink:href", mapped)
+                        if (svgImg.hasAttr("href")) svgImg.attr("href", mapped)
+                    }
                 }
             }
 
@@ -222,6 +233,24 @@ object EpubWorkspaceManager {
         sessionDir: File,
         chapters: List<ChapterDescriptor>
     ): PreparedWorkspace {
+        return prepareConvertedBookWorkspace(
+            bookTitle = bookTitle,
+            bookAuthor = "EpubCleanAI",
+            fileType = InputFileType.PDF,
+            sessionDir = sessionDir,
+            chapters = chapters,
+            coverBytes = null
+        )
+    }
+
+    fun prepareConvertedBookWorkspace(
+        bookTitle: String,
+        bookAuthor: String,
+        fileType: InputFileType,
+        sessionDir: File,
+        chapters: List<ChapterDescriptor>,
+        coverBytes: ByteArray? = null
+    ): PreparedWorkspace {
         val stageDir = File(sessionDir, "stage").apply { mkdirs() }
         val stylesDir = File(stageDir, "OEBPS/Styles").apply { mkdirs() }
         val originalTextDir = File(sessionDir, "original_text").apply { mkdirs() }
@@ -234,23 +263,48 @@ object EpubWorkspaceManager {
         File(stylesDir, "style.css").writeText(TextCleaningEngine.UNIFIED_STYLE_CSS, Charsets.UTF_8)
         val tempOutputEpub = File(sessionDir, "cleaned_output.epub")
 
-        val pdfTocInspection = TocGenerator.inspectOriginalToc(
+        val tocInspection = TocGenerator.inspectOriginalToc(
             unpackedDir = null,
             opfFile = null,
-            fileType = InputFileType.PDF,
+            fileType = fileType,
             detectedChapterCount = chapters.size,
             originalFileToStagedName = emptyMap()
         )
+
+        val imagesDir = File(stageDir, "OEBPS/Images")
+        val imageRelativePaths = if (imagesDir.exists()) {
+            imagesDir.listFiles()
+                ?.filter { it.isFile && it.extension.lowercase() in imageExtensions }
+                ?.sortedBy { it.name }
+                ?.map { "Images/${it.name}" }
+                ?: emptyList()
+        } else {
+            emptyList()
+        }
+
+        val resolvedAuthor = bookAuthor.trim().ifBlank { "Không rõ tác giả" }
+        val metaWithCover = if (coverBytes != null && coverBytes.isNotEmpty()) {
+            EpubMetadata(
+                title = bookTitle,
+                creator = resolvedAuthor,
+                identifier = "urn:uuid:${UUID.randomUUID()}",
+                language = "vi",
+                existingCoverBytes = coverBytes
+            )
+        } else {
+            null
+        }
 
         return PreparedWorkspace(
             sessionDirPath = sessionDir.absolutePath,
             stageDirPath = stageDir.absolutePath,
             tempOutputEpubPath = tempOutputEpub.absolutePath,
             bookTitle = bookTitle,
-            bookAuthor = "EpubCleanAI",
+            bookAuthor = resolvedAuthor,
             chapters = chapters,
-            imageRelativePaths = emptyList(),
-            tocInspection = pdfTocInspection,
+            imageRelativePaths = imageRelativePaths,
+            metadata = metaWithCover,
+            tocInspection = tocInspection,
             originalTextDirPath = originalTextDir.absolutePath
         )
     }

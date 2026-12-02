@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">EpubCleanAI</string>
+    <string name="app_name">BookTiflo</string>
     <string name="app_subtitle">Làm sạch định dạng &amp; hiệu đính sách tiếng Việt</string>
 
     <!-- Home Screen -->
@@ -34,7 +34,7 @@
     <string name="processing_step_4">Bước 4 · Hiệu đính tiếng Việt &amp; Đóng gói</string>
 
     <!-- Notification -->
-    <string name="notif_channel_name">Xử lý sách EpubCleanAI</string>
+    <string name="notif_channel_name">Xử lý sách BookTiflo</string>
     <string name="notif_channel_desc">Hiển thị tiến trình làm sạch và hiệu đính sách điện tử khi chạy nền</string>
     <string name="notif_title_running">Đang xử lý: %1$s</string>
     <string name="notif_title_done">Hoàn tất: %1$s</string>

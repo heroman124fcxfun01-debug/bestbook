@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+// ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
+
 /**
  * Central Cloud Sync Orchestrator (`SyncManager`) coordinating:
  * - Active provider selection & secure credential storage ([CloudSyncCredentialStore])

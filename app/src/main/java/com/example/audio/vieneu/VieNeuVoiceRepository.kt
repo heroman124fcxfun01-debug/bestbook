@@ -18,10 +18,15 @@ data class VieNeuVoiceMeta(
     val gender: String,
     val refSeconds: Float,
     val isDefault: Boolean = false,
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val preferredSteps: Int? = null,
+    val denoised: Boolean = false
 ) {
     val isFemale: Boolean
         get() = gender.equals("female", ignoreCase = true)
+
+    val isMale: Boolean
+        get() = gender.equals("male", ignoreCase = true)
 
     val shortTag: String
         get() = when {
@@ -67,7 +72,9 @@ object VieNeuVoiceRepository {
         val name: String,
         val description: String,
         val refSeconds: Float,
-        val createdAt: Long
+        val createdAt: Long,
+        val preferredSteps: Int? = null,
+        val denoised: Boolean = false
     )
 
     fun setDraftVoice(voiceData: VieNeuVoiceData?) {
@@ -94,7 +101,9 @@ object VieNeuVoiceRepository {
                         gender = "custom",
                         refSeconds = rec.refSeconds,
                         isDefault = false,
-                        isCustom = true
+                        isCustom = true,
+                        preferredSteps = rec.preferredSteps,
+                        denoised = rec.denoised
                     )
                 }
 
@@ -205,7 +214,9 @@ object VieNeuVoiceRepository {
         speakerEmb: FloatArray,
         styleTokens: FloatArray,
         refSeconds: Float,
-        sourceFileName: String
+        sourceFileName: String,
+        preferredSteps: Int = 12,
+        denoised: Boolean = true
     ): VieNeuVoiceMeta {
         synchronized(this) {
             val appContext = context.applicationContext
@@ -238,14 +249,18 @@ object VieNeuVoiceRepository {
             }
             binFile.writeBytes(bb.array())
 
+            val safeSteps = preferredSteps.coerceIn(8, 16)
             val durationText = String.format(java.util.Locale.US, "%.1fs", refSeconds)
-            val description = "Giọng tự tạo • $durationText (${sourceFileName.take(28)})"
+            val denoiseTag = if (denoised) "Lọc ồn" else "Âm gốc"
+            val description = "Giọng tự tạo • ${safeSteps} bước • $denoiseTag • $durationText (${sourceFileName.take(24)})"
             val newRecord = CustomVoiceRecord(
                 id = voiceId,
                 name = finalName,
                 description = description,
                 refSeconds = refSeconds,
-                createdAt = System.currentTimeMillis()
+                createdAt = System.currentTimeMillis(),
+                preferredSteps = safeSteps,
+                denoised = denoised
             )
             existing.add(0, newRecord)
             saveCustomRecords(appContext, existing)
@@ -256,7 +271,9 @@ object VieNeuVoiceRepository {
                 gender = "custom",
                 refSeconds = refSeconds,
                 isDefault = false,
-                isCustom = true
+                isCustom = true,
+                preferredSteps = safeSteps,
+                denoised = denoised
             )
             val savedData = VieNeuVoiceData(
                 meta = meta,
@@ -334,7 +351,9 @@ object VieNeuVoiceRepository {
                                 name = name,
                                 description = obj.optString("description", "Giọng tự tạo"),
                                 refSeconds = obj.optDouble("refSeconds", 5.0).toFloat(),
-                                createdAt = obj.optLong("createdAt", 0L)
+                                createdAt = obj.optLong("createdAt", 0L),
+                                preferredSteps = if (obj.has("preferredSteps")) obj.optInt("preferredSteps", 12) else null,
+                                denoised = obj.optBoolean("denoised", false)
                             )
                         )
                     }
@@ -355,6 +374,10 @@ object VieNeuVoiceRepository {
                     put("description", rec.description)
                     put("refSeconds", rec.refSeconds.toDouble())
                     put("createdAt", rec.createdAt)
+                    if (rec.preferredSteps != null) {
+                        put("preferredSteps", rec.preferredSteps)
+                    }
+                    put("denoised", rec.denoised)
                 }
             )
         }
@@ -377,7 +400,9 @@ object VieNeuVoiceRepository {
                 gender = "custom",
                 refSeconds = rec.refSeconds,
                 isDefault = false,
-                isCustom = true
+                isCustom = true,
+                preferredSteps = rec.preferredSteps,
+                denoised = rec.denoised
             ),
             speakerEmb = spk,
             styleTokens = style

@@ -116,6 +116,7 @@ import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.rememberTwoTapDeleteArmed
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
 import com.example.ui.components.neoInkBorderColor
@@ -2019,7 +2020,7 @@ private fun WdeWebReaderStylePopover(
                 ) {
                     WdePaperColorSwatch(
                         color = ReaderBrownPaper,
-                        label = "Nâu",
+                        label = "Cổ điển",
                         labelInk = ReaderBrownInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.BOOK_BROWN,
                         tag = "wde_paper_brown",
@@ -2028,7 +2029,7 @@ private fun WdeWebReaderStylePopover(
                     )
                     WdePaperColorSwatch(
                         color = ReaderCreamPaper,
-                        label = "Vàng",
+                        label = "Vàng ấm",
                         labelInk = ReaderCreamInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.WARM_CREAM,
                         tag = "wde_paper_cream",
@@ -2037,7 +2038,7 @@ private fun WdeWebReaderStylePopover(
                     )
                     WdePaperColorSwatch(
                         color = ReaderWhitePaper,
-                        label = "Trắng",
+                        label = "Ngà sáng",
                         labelInk = ReaderWhiteInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.PURE_WHITE,
                         tag = "wde_paper_white",
@@ -2338,16 +2339,25 @@ private fun WdeScrapedResultsBottomTray(
                 }
             }
 
-            // Button: Reset về 0
+            // Button: Reset về 0 (xác nhận 2 lần bấm)
+            val resetArmedState = rememberTwoTapDeleteArmed(key = chapterCount)
+            val isResetArmed = resetArmedState.value
             NeoBrutalistPressBox(
-                onClick = onResetClick,
+                onClick = {
+                    if (isResetArmed) {
+                        resetArmedState.value = false
+                        onResetClick()
+                    } else {
+                        resetArmedState.value = true
+                    }
+                },
                 enabled = !isBuilding,
                 isPill = true,
                 shadowOffset = 2.dp,
                 pressDepth = 1.5.dp,
                 borderWidth = 1.2.dp,
-                containerColor = trayBg,
-                borderColor = IosRed,
+                containerColor = if (isResetArmed) IosRed else trayBg,
+                borderColor = if (isResetArmed) borderCol else IosRed,
                 shadowColor = shadowCol,
                 modifier = Modifier
                     .height(32.dp)
@@ -2360,15 +2370,15 @@ private fun WdeScrapedResultsBottomTray(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RestartAlt,
-                        contentDescription = "Đặt lại về 0",
-                        tint = IosRed,
+                        contentDescription = if (isResetArmed) "Bấm lần nữa để xác nhận xóa về 0" else "Đặt lại về 0",
+                        tint = if (isResetArmed) Color.White else IosRed,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = "Về 0",
+                        text = if (isResetArmed) "Bấm lại về 0" else "Về 0",
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = IosRed,
+                        color = if (isResetArmed) Color.White else IosRed,
                         maxLines = 1,
                         softWrap = false
                     )

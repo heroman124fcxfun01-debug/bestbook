@@ -47,6 +47,10 @@ llamaKotlinAndroid = "0.1.7"
 playServicesAuth = "21.3.0"
 dropboxSdk = "7.0.0"
 securityCrypto = "1.1.0-alpha06"
+documentfile = "1.0.1"
+junrar = "7.5.5"
+mlkitTranslate = "17.0.3"
+mlkitLanguageId = "17.0.6"
 
 
 [libraries]
@@ -109,6 +113,10 @@ play-services-auth = { group = "com.google.android.gms", name = "play-services-a
 dropbox-core-sdk = { group = "com.dropbox.core", name = "dropbox-core-sdk", version.ref = "dropboxSdk" }
 dropbox-android-sdk = { group = "com.dropbox.core", name = "dropbox-android-sdk", version.ref = "dropboxSdk" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
+junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
+mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref = "mlkitTranslate" }
+mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
 
 
 [plugins]

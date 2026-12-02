@@ -64,3 +64,21 @@
 -dontwarn javax.servlet.**
 -dontwarn org.apache.http.**
 
+# ------------------------------------------------------------------------------
+# 8. Junrar (.cbr comic extraction) & optional SLF4J static binder
+# ------------------------------------------------------------------------------
+-keep class com.github.junrar.** { *; }
+-dontwarn com.github.junrar.**
+-dontwarn org.slf4j.**
+
+# ------------------------------------------------------------------------------
+# 9. Google ML Kit On-Device Translation & Language Identification
+# ------------------------------------------------------------------------------
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
+-dontwarn com.google.android.odml.**
+
+
+

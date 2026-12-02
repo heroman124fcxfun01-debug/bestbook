@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.BuildConfig
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -914,7 +915,7 @@ private fun CompactCustomReplaceSectionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
-                        modifier = Modifier.width(36.dp)
+                        modifier = Modifier.width(60.dp)
                     )
                 }
 
@@ -954,7 +955,7 @@ private fun CompactCustomReplaceSectionCard(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(28.dp),
+                                        .height(32.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
@@ -996,24 +997,19 @@ private fun CompactCustomReplaceSectionCard(
                                             .background(dividerColor)
                                     )
                                     Box(
-                                        modifier = Modifier.width(36.dp),
+                                        modifier = Modifier.width(60.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onDeleteRule(rule.id) }
-                                                .testTag("settings_replace_delete_${rule.id}"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Xóa cặp từ ${rule.findText}",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
+                                        TwoTapDeleteIconButton(
+                                            onConfirmedDelete = { onDeleteRule(rule.id) },
+                                            contentDescription = "Xóa cặp từ ${rule.findText}",
+                                            key = rule.id,
+                                            icon = Icons.Rounded.Close,
+                                            iconSize = 13.dp,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            armedLabel = "Xóa?",
+                                            modifier = Modifier.testTag("settings_replace_delete_${rule.id}")
+                                        )
                                     }
                                 }
                                 HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
@@ -1095,7 +1091,7 @@ private fun CompactAppInfoCard() {
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "EpubCleanAI — Bản nâng cấp 1.5 (Offline)",
+                    text = "BookTiflo — Phiên bản ${BuildConfig.VERSION_NAME} (Offline)",
                     fontSize = 9.sp,
                     lineHeight = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -17,7 +17,11 @@ import kotlin.math.min
 data class ClonedVoiceDraft(
     val voiceData: VieNeuVoiceData,
     val sourceFileName: String,
-    val durationSec: Float
+    val durationSec: Float,
+    val preferredSteps: Int = 12,
+    val denoised: Boolean = true,
+    val denoiseSummary: String = "",
+    val noiseReductionDb: Float = 0f
 )
 
 /**
@@ -110,10 +114,17 @@ object VieNeuVoiceCloner {
         context: Context,
         audioUri: Uri,
         voiceName: String,
+        enableNoiseReduction: Boolean = true,
+        preferredSteps: Int = 12,
         onProgress: (statusText: String, progress: Float) -> Unit
     ): ClonedVoiceDraft = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val config = loadCloneConfig(appContext)
+        val safeSteps = when {
+            preferredSteps <= 8 -> 8
+            preferredSteps <= 12 -> 12
+            else -> 16
+        }
 
         // 1. Ensure the 3 ONNX cloning encoders are downloaded (0.0 -> 0.48)
         if (!VieNeuNanoModelManager.areCloneModelsReady(appContext)) {
@@ -122,9 +133,13 @@ object VieNeuVoiceCloner {
             }
         }
 
-        // 1b. Optionally download neural speech denoiser (denoiser.onnx) for crystal-clear voice samples (0.48 -> 0.58)
-        val denoiserReady = VieNeuNanoModelManager.ensureDenoiserDownloadedOptional(appContext) { status, dlProg ->
-            onProgress(status, (0.48f + dlProg * 0.10f).coerceIn(0.48f, 0.58f))
+        // 1b. Only download/run neural denoiser (denoiser.onnx) when user enables Noise Reduction!
+        val denoiserReady = if (enableNoiseReduction) {
+            VieNeuNanoModelManager.ensureDenoiserDownloadedOptional(appContext) { status, dlProg ->
+                onProgress(status, (0.48f + dlProg * 0.10f).coerceIn(0.48f, 0.58f))
+            }
+        } else {
+            false
         }
 
         // 2. Decode imported audio to mono float32 (up to 30s)
@@ -152,11 +167,11 @@ object VieNeuVoiceCloner {
         }
 
         try {
-            // 2a. Neural speech denoising (Resemble-Enhance ONNX @ 44.1 kHz) when available
+            // 2a. Neural speech denoising (Resemble-Enhance ONNX @ 44.1 kHz) ONLY when Noise Reduction is ON
             var workingSamples = decoded.samples
             var workingSr = decoded.sampleRate
             var usedNeuralDenoiser = false
-            if (denoiserReady) {
+            if (enableNoiseReduction && denoiserReady) {
                 onProgress("Đang khử tạp âm phòng bằng AI (Denoiser 44.1 kHz)...", 0.65f)
                 val denoiserPath = VieNeuNanoModelManager
                     .getModelFile(appContext, VieNeuNanoModelManager.FILE_DENOISER)
@@ -177,89 +192,139 @@ object VieNeuVoiceCloner {
                 }
             }
 
-            // 2b. Pre-clean reference audio (DC/rumble removal, VAD silence trim & pause collapse, RMS norm)
-            onProgress("Đang cân bằng âm lượng & nhịp giọng mẫu...", 0.70f)
-            val cleanedSamples = VieNeuAudioDecoder.precleanReferenceAudio(
-                samples = workingSamples,
-                sampleRate = workingSr
+            // 2b. Pre-clean reference audio (with real 90 Hz HPF + STFT Wiener noise suppression when ON,
+            // or untouched raw audio normalization when OFF)
+            onProgress(
+                if (enableNoiseReduction) {
+                    "Đang lọc ồn phổ tần (Wiener DSP) & cân bằng âm lượng..."
+                } else {
+                    "Đang giữ nguyên âm sắc gốc & cân bằng âm lượng..."
+                },
+                0.70f
             )
+            val precleanRes = VieNeuAudioDecoder.precleanReferenceAudioWithStats(
+                samples = workingSamples,
+                sampleRate = workingSr,
+                enableNoiseReduction = enableNoiseReduction
+            )
+            val cleanedSamples = precleanRes.samples
 
-            // 3. Extract 192-d speaker embedding via CAM++ (speaker_encoder.onnx) on cleaned speech
-            onProgress("Đang trích xuất đặc trưng giọng nói (CAM++)...", 0.76f)
+            // 3. Extract 192-d speaker embedding via CAM++ (speaker_encoder.onnx)
+            // Quality tiers based on selected cloning steps (8 / 12 / 16):
+            // - 8 steps: 1 fast window (4.5s)
+            // - 12 steps: 2-window averaged & L2-normalized embedding (5.5s) for smoother stability
+            // - 16 steps: 3-window averaged & L2-normalized embedding (6.5s) for richest speaker fidelity
+            val speakerWindowCount = when (safeSteps) {
+                8 -> 1
+                12 -> 2
+                else -> 3
+            }
+            val styleWindowSec = when (safeSteps) {
+                8 -> 4.5f
+                12 -> 5.5f
+                else -> 6.5f
+            }
+            val styleWindowCount = if (safeSteps >= 16) 2 else 1
+
+            onProgress("Đang trích xuất đặc trưng giọng nói ($safeSteps bước • ${speakerWindowCount} phân đoạn)...", 0.76f)
             val wav16k = VieNeuAudioDecoder.resample(
                 cleanedSamples,
                 workingSr,
                 VieNeuAudioDecoder.CAMPLUS_SAMPLE_RATE
             )
-            val speakerEmb = runSpeakerEncoder(appContext, env, sessionOpts, wav16k)
+            val speakerWindows16k = VieNeuAudioDecoder.extractTopSpeechWindows(
+                samples = wav16k,
+                sampleRate = VieNeuAudioDecoder.CAMPLUS_SAMPLE_RATE,
+                windowSec = styleWindowSec,
+                maxWindows = speakerWindowCount
+            )
+            val speakerEmb = averageNormalizedVectors(
+                speakerWindows16k.map { win -> runSpeakerEncoder(appContext, env, sessionOpts, win) },
+                SPEAKER_EMB_DIM
+            )
 
-            // 4. Resample cleaned speech to 24 kHz, select densest 5.0s fluent window & run codec_encoder.onnx
-            onProgress("Đang phân tích ngữ điệu & âm sắc (24 kHz)...", 0.84f)
+            // 4. Resample cleaned speech to 24 kHz, extract top speech window(s) & run codec_encoder + reference_encoder
+            onProgress("Đang phân tích ngữ điệu & âm sắc 24 kHz ($safeSteps bước)...", 0.84f)
             val wav24kFull = VieNeuAudioDecoder.resample(
                 cleanedSamples,
                 workingSr,
                 config.sampleRate
             )
-            val wav24k = VieNeuAudioDecoder.extractBestSpeechWindow(
+            val styleWindows24k = VieNeuAudioDecoder.extractTopSpeechWindows(
                 samples = wav24kFull,
                 sampleRate = config.sampleRate,
-                windowSec = REF_SECONDS
+                windowSec = styleWindowSec,
+                maxWindows = styleWindowCount
             )
-            val (muFlat, muFrames) = runCodecEncoder(appContext, env, sessionOpts, wav24k, config.latentDim)
 
-            // 5. Normalize -> group x6 -> crop -> reference_encoder.onnx
-            onProgress("Đang tổng hợp token phong cách giọng đọc...", 0.92f)
-            val normalized = FloatArray(muFlat.size)
-            for (c in 0 until config.latentDim) {
-                val mean = config.latentMean[c]
-                val std = config.latentStd[c].takeIf { abs(it) > 1e-6f } ?: 1f
-                val scale = config.latentScale
-                val base = c * muFrames
-                for (t in 0 until muFrames) {
-                    normalized[base + t] = ((muFlat[base + t] - mean) / std) * scale
-                }
-            }
-
-            val (grouped, groupedFrames) = groupLatent(
-                z = normalized,
-                channels = config.latentDim,
-                frames = muFrames,
-                group = config.group
-            )
-            val maxCropFrames = min(floor(REF_SECONDS * config.flowFps).toInt(), config.refMaxFrames)
+            val styleTokenList = ArrayList<FloatArray>(styleWindows24k.size)
+            val maxCropFrames = min(floor(styleWindowSec * config.flowFps).toInt(), config.refMaxFrames)
             val groupedChannels = config.latentDim * config.group
-            val (refCropped, refFrames) = cropChannelsFirst(
-                data = grouped,
-                channels = groupedChannels,
-                frames = groupedFrames,
-                maxFrames = maxCropFrames
-            )
 
-            val styleTokens = runReferenceEncoder(
-                context = appContext,
-                env = env,
-                opts = sessionOpts,
-                refData = refCropped,
-                refChannels = groupedChannels,
-                refFrames = refFrames
-            )
+            styleWindows24k.forEachIndexed { idx, wav24k ->
+                if (idx == 0) {
+                    onProgress("Đang tổng hợp token phong cách giọng đọc ($safeSteps bước)...", 0.90f)
+                } else {
+                    onProgress("Đang tinh chỉnh chi tiết ngữ điệu nâng cao (16 bước)...", 0.95f)
+                }
+                val (muFlat, muFrames) = runCodecEncoder(appContext, env, sessionOpts, wav24k, config.latentDim)
+                val normalized = FloatArray(muFlat.size)
+                for (c in 0 until config.latentDim) {
+                    val mean = config.latentMean[c]
+                    val std = config.latentStd[c].takeIf { abs(it) > 1e-6f } ?: 1f
+                    val scale = config.latentScale
+                    val base = c * muFrames
+                    for (t in 0 until muFrames) {
+                        normalized[base + t] = ((muFlat[base + t] - mean) / std) * scale
+                    }
+                }
+
+                val (grouped, groupedFrames) = groupLatent(
+                    z = normalized,
+                    channels = config.latentDim,
+                    frames = muFrames,
+                    group = config.group
+                )
+                val (refCropped, refFrames) = cropChannelsFirst(
+                    data = grouped,
+                    channels = groupedChannels,
+                    frames = groupedFrames,
+                    maxFrames = maxCropFrames
+                )
+                styleTokenList.add(
+                    runReferenceEncoder(
+                        context = appContext,
+                        env = env,
+                        opts = sessionOpts,
+                        refData = refCropped,
+                        refChannels = groupedChannels,
+                        refFrames = refFrames
+                    )
+                )
+            }
+            val styleTokens = averageFloatArrays(styleTokenList, STYLE_TOKENS_SIZE)
+
+            val dbLabel = String.format(java.util.Locale.US, "%.1f", precleanRes.estimatedNoiseReductionDb)
+            val denoiseSummary = when {
+                enableNoiseReduction && usedNeuralDenoiser -> "Lọc ồn AI + DSP (-${dbLabel} dB nhiễu)"
+                enableNoiseReduction -> "Lọc ồn phổ tần DSP (-${dbLabel} dB nhiễu)"
+                else -> "Giữ âm thanh gốc (tắt lọc ồn)"
+            }
 
             val cleanName = voiceName.trim().ifBlank {
                 decoded.displayName.substringBeforeLast('.').ifBlank { "Giọng tự tạo" }
             }
             val voiceMeta = VieNeuVoiceMeta(
                 name = cleanName,
-                description = if (usedNeuralDenoiser) {
-                    "Giọng tự tạo (đã lọc nhiễu AI) • ${decoded.displayName}"
-                } else {
-                    "Giọng tự tạo • Nhân bản từ ${decoded.displayName}"
-                },
+                description = "Giọng tự tạo • ${safeSteps} bước • $denoiseSummary",
                 gender = "custom",
                 refSeconds = decoded.durationSec,
                 isDefault = false,
-                isCustom = true
+                isCustom = true,
+                preferredSteps = safeSteps,
+                denoised = enableNoiseReduction
             )
-            onProgress("Hoàn tất tạo giọng! Bấm Nghe thử hoặc Lưu.", 1.0f)
+            onProgress("Hoàn tất tạo giọng ($safeSteps bước • $denoiseSummary)!", 1.0f)
 
             ClonedVoiceDraft(
                 voiceData = VieNeuVoiceData(
@@ -268,11 +333,56 @@ object VieNeuVoiceCloner {
                     styleTokens = styleTokens
                 ),
                 sourceFileName = decoded.displayName,
-                durationSec = decoded.durationSec
+                durationSec = decoded.durationSec,
+                preferredSteps = safeSteps,
+                denoised = enableNoiseReduction,
+                denoiseSummary = denoiseSummary,
+                noiseReductionDb = precleanRes.estimatedNoiseReductionDb
             )
         } finally {
             runCatching { sessionOpts.close() }
         }
+    }
+
+    private fun averageNormalizedVectors(vectors: List<FloatArray>, dim: Int): FloatArray {
+        if (vectors.isEmpty()) return FloatArray(dim)
+        if (vectors.size == 1) return vectors[0].copyOf(dim)
+        val out = FloatArray(dim)
+        var normBeforeAvg = 0.0
+        for (v in vectors) {
+            var n2 = 0.0
+            for (i in 0 until min(dim, v.size)) n2 += v[i].toDouble() * v[i].toDouble()
+            normBeforeAvg += kotlin.math.sqrt(n2)
+            for (i in 0 until min(dim, v.size)) {
+                out[i] += v[i]
+            }
+        }
+        val avgNorm = (normBeforeAvg / vectors.size.toDouble()).coerceAtLeast(1e-6)
+        var outNormSq = 0.0
+        for (i in 0 until dim) {
+            out[i] /= vectors.size.toFloat()
+            outNormSq += out[i].toDouble() * out[i].toDouble()
+        }
+        val outNorm = kotlin.math.sqrt(outNormSq)
+        if (outNorm > 1e-6) {
+            val scale = (avgNorm / outNorm).toFloat()
+            for (i in 0 until dim) out[i] *= scale
+        }
+        return out
+    }
+
+    private fun averageFloatArrays(arrays: List<FloatArray>, size: Int): FloatArray {
+        if (arrays.isEmpty()) return FloatArray(size)
+        if (arrays.size == 1) return arrays[0].copyOf(size)
+        val out = FloatArray(size)
+        val inv = 1f / arrays.size.toFloat()
+        for (arr in arrays) {
+            val limit = min(size, arr.size)
+            for (i in 0 until limit) {
+                out[i] += arr[i] * inv
+            }
+        }
+        return out
     }
 
     private fun runSpeakerEncoder(

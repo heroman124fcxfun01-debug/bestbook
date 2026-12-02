@@ -165,6 +165,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                             "Không tìm thấy dữ liệu giọng \"${item.voiceName}\"."
                                         )
                                 }
+                                val effectiveSteps = (voiceData.meta.preferredSteps ?: steps).coerceIn(6, 16)
+                                val effectiveSway = computeSmoothSway(effectiveSteps)
 
                                 phrases.forEachIndexed { phraseIdx, phrase ->
                                     if (!isActive || cancelFlag.get()) return@launch
@@ -183,9 +185,9 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                         val pcm = readyEngine.synthesizeTextChunkPcm16(
                                             rawChunkText = subChunk,
                                             voice = voiceData,
-                                            steps = steps,
+                                            steps = effectiveSteps,
                                             cfg = cfg,
-                                            sway = sway,
+                                            sway = effectiveSway,
                                             speed = item.speed,
                                             seed = seed,
                                             clarityBoost = clarityBoost,
@@ -332,7 +334,12 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                 val voiceData = VieNeuVoiceRepository.loadVoiceData(appContext, voiceName)
                     ?: throw IllegalStateException("Không tìm thấy dữ liệu giọng \"$voiceName\" trong voices_v3_nano.json.")
 
-                val sway = computeSmoothSway(steps)
+                val effectiveSteps = if (voiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY) {
+                    steps.coerceIn(6, 16)
+                } else {
+                    (voiceData.meta.preferredSteps ?: steps).coerceIn(6, 16)
+                }
+                val sway = computeSmoothSway(effectiveSteps)
                 val sampleRate = readyEngine.sampleRate
                 val pauseSamples = ((sampleRate * sentencePauseMs.coerceIn(100, 900)) / 1000)
                 val silenceBuffer = ShortArray(pauseSamples)
@@ -358,7 +365,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                     val pcm = readyEngine.synthesizeTextChunkPcm16(
                                         rawChunkText = subChunk,
                                         voice = voiceData,
-                                        steps = steps,
+                                        steps = effectiveSteps,
                                         cfg = cfg,
                                         sway = sway,
                                         speed = speed,

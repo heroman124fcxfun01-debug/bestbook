@@ -33,10 +33,14 @@ import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.LibraryChapterMeta
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
+import com.example.data.ReaderTranslationMode
 import com.example.data.ReaderVoiceProfile
 import com.example.data.TtsEngineType
+import com.example.translation.BookTranslationLogic
+import com.example.translation.BookTranslationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -44,6 +48,8 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+
+// ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
 
 private const val AUDIO_CHANNEL_ID = "epub_clean_book_audio_channel"
 private const val AUDIO_NOTIFICATION_ID = 4208
@@ -112,10 +118,13 @@ class BookAudioPlaybackService : Service() {
     private var pendingStartRequest: PendingStartRequest? = null
     private var pendingPreviewRequest: PendingPreviewRequest? = null
 
-    // Theo dõi thông số giọng đã áp dụng để tránh gọi setVoice/setPitch lặp thừa
+    // Theo dõi thông số giọng & chế độ dịch đã áp dụng để chuyển nguồn văn bản tức thì không ngắt quãng thừa
     private var lastAppliedVoiceName = ""
     private var lastAppliedPitch = -1f
     private var lastAppliedRate = -1f
+    private var lastSpokenPrefs: ReaderPreferences? = null
+    private var translationPrepareJob: Job? = null
+    private var translationPrefetchJob: Job? = null
 
     // Hẹn giờ tự tắt nghe sách (Sleep Timer)
     private var sleepTimerEndAtMillis = 0L
@@ -632,6 +641,8 @@ class BookAudioPlaybackService : Service() {
         if (!useVieNeu && (!isTtsReady || engine == null)) return
 
         mainHandler.removeCallbacksAndMessages(null)
+        translationPrepareJob?.cancel()
+        translationPrefetchJob?.cancel()
         stopVoicePreviewInternal(publish = false)
         if (::vieNeuPlayer.isInitialized) {
             vieNeuPlayer.stop()
@@ -641,12 +652,127 @@ class BookAudioPlaybackService : Service() {
         lastPlaybackNotice = null
         isSynthesizingAi = false
 
-        // Tìm đoạn kế tiếp có nội dung đọc được sau khi chuẩn hóa tiếng Việt
+        val translationMode = activePrefs.translationMode
+        val bookId = activeBookId
+        if (translationMode.isActive && bookId != null) {
+            // Chế độ Dịch đè / Dịch song ngữ: lấy bản dịch tiếng Việt từ bộ nhớ đệm (hoặc dịch tức thì trên máy)
+            // và chỉ đọc phần tiếng Việt (bỏ qua đoạn ngoại ngữ gốc trong chế độ song ngữ).
+            activeParagraphGeneration += 1L
+            val generation = activeParagraphGeneration
+            val chapterIdx = activeChapterIndex
+            val paragraphsSnapshot = activeParagraphs
+            isPlaying = true
+            isSynthesizingAi = useVieNeu
+            speakingParagraphIndex = startIndex.coerceIn(0, paragraphsSnapshot.lastIndex)
+            publishState()
+
+            translationPrepareJob = serviceScope.launch {
+                var targetIdx = startIndex.coerceIn(0, paragraphsSnapshot.lastIndex)
+                while (targetIdx < paragraphsSnapshot.size) {
+                    val raw = paragraphsSnapshot[targetIdx].trim()
+                    if (raw.isNotEmpty() && !com.example.data.ReaderMediaToken.isImageParagraph(raw)) {
+                        break
+                    }
+                    targetIdx++
+                }
+                if (targetIdx >= paragraphsSnapshot.size) {
+                    withContext(Dispatchers.Main) {
+                        if (!isPlaying || generation != activeParagraphGeneration) return@withContext
+                        if (chapterIdx + 1 < activeToc.size) {
+                            loadChapterAndSpeak(bookId, chapterIdx + 1, 0)
+                        } else {
+                            pausePlayback()
+                        }
+                    }
+                    return@launch
+                }
+
+                val batchEndIdx = if (useVieNeu) {
+                    (targetIdx + 9).coerceAtMost(paragraphsSnapshot.lastIndex)
+                } else {
+                    targetIdx
+                }
+                val translatedBatch = BookTranslationManager.resolveBatchForTts(
+                    context = applicationContext,
+                    bookId = bookId,
+                    chapterIndex = chapterIdx,
+                    paragraphs = paragraphsSnapshot,
+                    indices = targetIdx..batchEndIdx
+                )
+
+                // Dịch trước các đoạn kế tiếp ở nền để đọc liên tục không bị khựng giữa các lô/đoạn
+                val prefetchStart = batchEndIdx + 1
+                if (prefetchStart < paragraphsSnapshot.size) {
+                    val prefetchEnd = (prefetchStart + 14).coerceAtMost(paragraphsSnapshot.lastIndex)
+                    translationPrefetchJob = serviceScope.launch {
+                        runCatching {
+                            BookTranslationManager.resolveBatchForTts(
+                                context = applicationContext,
+                                bookId = bookId,
+                                chapterIndex = chapterIdx,
+                                paragraphs = paragraphsSnapshot,
+                                indices = prefetchStart..prefetchEnd
+                            )
+                        }
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (!isPlaying || generation != activeParagraphGeneration) return@withContext
+                    startResolvedParagraphPlayback(
+                        startIndex = targetIdx,
+                        startSentenceIndex = startSentenceIndex,
+                        translatedMap = translatedBatch,
+                        vieNeuBatchEndExclusive = if (useVieNeu) (batchEndIdx + 1) else null,
+                        reuseGeneration = generation
+                    )
+                }
+            }
+            return
+        }
+
+        startResolvedParagraphPlayback(
+            startIndex = startIndex,
+            startSentenceIndex = startSentenceIndex,
+            translatedMap = emptyMap(),
+            vieNeuBatchEndExclusive = null,
+            reuseGeneration = null
+        )
+    }
+
+    private fun startResolvedParagraphPlayback(
+        startIndex: Int,
+        startSentenceIndex: Int,
+        translatedMap: Map<Int, String>,
+        vieNeuBatchEndExclusive: Int?,
+        reuseGeneration: Long?
+    ) {
+        if (activeParagraphs.isEmpty()) return
+        val useVieNeu = activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO
+        val engine = ttsEngine
+        if (!useVieNeu && (!isTtsReady || engine == null)) return
+
+        val translationMode = activePrefs.translationMode
+        fun resolveSpokenParagraph(idx: Int): String {
+            return BookTranslationLogic.resolveTtsTextForMode(
+                originalParagraph = activeParagraphs[idx],
+                translatedParagraph = translatedMap[idx],
+                mode = translationMode
+            )
+        }
+
+        // Tìm đoạn kế tiếp có nội dung đọc được sau khi chuẩn hóa tiếng Việt (bỏ qua khối hình ảnh)
         var targetIdx = startIndex.coerceIn(0, activeParagraphs.lastIndex)
         var sentences: List<String> = emptyList()
         while (targetIdx < activeParagraphs.size) {
-            sentences = VietnameseTtsTextNormalizer.splitIntoSmartSentences(activeParagraphs[targetIdx])
-            if (sentences.isNotEmpty()) break
+            val spokenPara = resolveSpokenParagraph(targetIdx)
+            if (spokenPara.isNotEmpty()) {
+                sentences = VietnameseTtsTextNormalizer.splitIntoSmartSentences(
+                    rawText = spokenPara,
+                    context = applicationContext
+                )
+                if (sentences.isNotEmpty()) break
+            }
             targetIdx++
         }
 
@@ -660,6 +786,7 @@ class BookAudioPlaybackService : Service() {
             return
         }
 
+        lastSpokenPrefs = activePrefs
         val safeSentenceStart = startSentenceIndex.coerceIn(0, sentences.lastIndex)
         val remainingSentences = sentences.subList(safeSentenceStart, sentences.size)
         val (targetProfile, speakerName) = resolveVoiceForParagraph(activeParagraphs, targetIdx)
@@ -677,16 +804,21 @@ class BookAudioPlaybackService : Service() {
                 return
             }
 
-            // Chuẩn bị hàng đợi toàn bộ các đoạn còn lại của chương để bộ phát tổng hợp gối đầu
-            // xuyên suốt ranh giới đoạn/câu mà không bị ngắt AudioTrack hay hiện "Đang tạo…" sau mỗi câu.
+            val queueUpperBound = (vieNeuBatchEndExclusive ?: activeParagraphs.size)
+                .coerceIn(targetIdx + 1, activeParagraphs.size)
             val chapterQueue = ArrayList<VieNeuNanoStreamPlayer.ChapterParagraphItem>(
-                (activeParagraphs.size - targetIdx).coerceAtLeast(1)
+                (queueUpperBound - targetIdx).coerceAtLeast(1)
             )
-            for (paraIdx in targetIdx until activeParagraphs.size) {
+            for (paraIdx in targetIdx until queueUpperBound) {
+                val spokenPara = resolveSpokenParagraph(paraIdx)
+                if (spokenPara.isEmpty()) continue
                 val paraSentences = if (paraIdx == targetIdx) {
                     sentences
                 } else {
-                    VietnameseTtsTextNormalizer.splitIntoSmartSentences(activeParagraphs[paraIdx])
+                    VietnameseTtsTextNormalizer.splitIntoSmartSentences(
+                        rawText = spokenPara,
+                        context = applicationContext
+                    )
                 }
                 if (paraSentences.isEmpty()) continue
                 val (paraProfile, paraSpeaker) = if (paraIdx == targetIdx) {
@@ -715,13 +847,19 @@ class BookAudioPlaybackService : Service() {
             }
 
             if (chapterQueue.isEmpty()) {
-                advanceToNextParagraphOrChapter()
+                if (queueUpperBound < activeParagraphs.size) {
+                    speakParagraphAt(queueUpperBound, 0)
+                } else {
+                    advanceToNextParagraphOrChapter()
+                }
                 return
             }
 
             val firstItem = chapterQueue.first()
-            activeParagraphGeneration += 1L
-            val generation = activeParagraphGeneration
+            val generation = reuseGeneration ?: run {
+                activeParagraphGeneration += 1L
+                activeParagraphGeneration
+            }
             speakingParagraphIndex = firstItem.paragraphIndex
             currentParagraphSentences = firstItem.sentences
             speakingSentenceIndex = firstItem.startSentenceIndex
@@ -795,7 +933,10 @@ class BookAudioPlaybackService : Service() {
                 onChapterCompleted = {
                     mainHandler.post {
                         if (!isPlaying || generation != activeParagraphGeneration) return@post
-                        if (sleepTimerEndOfChapter) {
+                        if (queueUpperBound < activeParagraphs.size) {
+                            // Tiếp nối liền mạch lô đoạn đã dịch tiếp theo trong cùng chương
+                            speakParagraphAt(queueUpperBound, 0)
+                        } else if (sleepTimerEndOfChapter) {
                             clearSleepTimerInternal(publish = false)
                             pausePlayback()
                         } else if (activeChapterIndex + 1 < activeToc.size && activeBookId != null) {
@@ -824,8 +965,10 @@ class BookAudioPlaybackService : Service() {
         // =====================================================================
         val sysEngine = engine ?: return
 
-        activeParagraphGeneration += 1L
-        val generation = activeParagraphGeneration
+        val generation = reuseGeneration ?: run {
+            activeParagraphGeneration += 1L
+            activeParagraphGeneration
+        }
         speakingParagraphIndex = targetIdx
         currentParagraphSentences = sentences
         speakingSentenceIndex = safeSentenceStart
@@ -1013,6 +1156,8 @@ class BookAudioPlaybackService : Service() {
 
     private fun pausePlayback() {
         mainHandler.removeCallbacksAndMessages(null)
+        translationPrepareJob?.cancel()
+        translationPrefetchJob?.cancel()
         activeParagraphGeneration += 1L
         isPlaying = false
         isSynthesizingAi = false
@@ -1059,6 +1204,7 @@ class BookAudioPlaybackService : Service() {
     }
 
     private fun reloadSettingsAndRefreshActiveAudio() {
+        val prevSpokenPrefs = lastSpokenPrefs
         activePrefs = libraryManager.getReaderPreferences()
         val bookId = activeBookId
         if (bookId != null) {
@@ -1078,7 +1224,24 @@ class BookAudioPlaybackService : Service() {
                         )
                     }
                     if (isPlaying && speakingParagraphIndex >= 0) {
-                        speakParagraphAt(speakingParagraphIndex, speakingSentenceIndex.coerceAtLeast(0))
+                        val switchedTranslationSource = prevSpokenPrefs != null &&
+                            prevSpokenPrefs.translationMode.isActive != activePrefs.translationMode.isActive
+                        val onlySwitchedBetweenBilingualAndReplace = prevSpokenPrefs != null &&
+                            prevSpokenPrefs.translationMode.isActive &&
+                            activePrefs.translationMode.isActive &&
+                            prevSpokenPrefs.copy(translationMode = activePrefs.translationMode) == activePrefs
+
+                        if (!onlySwitchedBetweenBilingualAndReplace) {
+                            // Nếu vừa bật/tắt dịch giữa lúc nghe -> chuyển nguồn văn bản ngay tại đoạn đang đọc
+                            val targetSentence = if (switchedTranslationSource) {
+                                0
+                            } else {
+                                speakingSentenceIndex.coerceAtLeast(0)
+                            }
+                            speakParagraphAt(speakingParagraphIndex, targetSentence)
+                        } else {
+                            lastSpokenPrefs = activePrefs
+                        }
                     }
                 }
             }

@@ -81,6 +81,7 @@ import com.example.ui.components.FloatingWdeStatusBanner
 import com.example.ui.components.LibraryReaderGeneralSettingsSheet
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.SpacingRepairDialog
+import com.example.ui.components.TwoTapDeletePillButton
 import com.example.ui.screens.BookLibraryScreen
 import com.example.ui.screens.BookReaderScreen
 import com.example.ui.screens.MainScreen
@@ -101,6 +102,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+// ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
 
 const val ROUTE_HOME = "home"
 const val ROUTE_BOOK_LIBRARY = "book_library"
@@ -262,6 +265,7 @@ private fun EpubCleanNavHost(
     val isImportingLibraryBook by libraryViewModel.isImporting.collectAsStateWithLifecycle()
     val libraryImportFlowState by libraryViewModel.importFlowState.collectAsStateWithLifecycle()
     val libraryToastMessage by libraryViewModel.statusMessage.collectAsStateWithLifecycle()
+    val libraryAutoOpenBook by libraryViewModel.autoOpenBookEvent.collectAsStateWithLifecycle()
     val bookReaderState by libraryViewModel.readerState.collectAsStateWithLifecycle()
     val bookReaderPrefs by libraryViewModel.readerPrefs.collectAsStateWithLifecycle()
     val customFonts by libraryViewModel.customFonts.collectAsStateWithLifecycle()
@@ -273,59 +277,6 @@ private fun EpubCleanNavHost(
     val vieNeuCloneState by libraryViewModel.vieNeuCloneState.collectAsStateWithLifecycle()
     val wdeState by WdeScraperEngine.state.collectAsStateWithLifecycle()
     val cloudSyncState by cloudSyncViewModel.uiState.collectAsStateWithLifecycle()
-
-    LaunchedEffect(Unit) {
-        WdeScraperEngine.ensureInitialized(context)
-    }
-
-    LaunchedEffect(Unit) {
-        WdeScraperEngine.libraryUpdatedEvents.collect {
-            libraryViewModel.refreshLibrary()
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        WdeScraperEngine.navigationEvents.collect { event ->
-            when (event) {
-                is WdeNavigationEvent.OpenBrowser -> {
-                    navController.navigate(ROUTE_WDE_BROWSER) {
-                        launchSingleTop = true
-                    }
-                }
-                is WdeNavigationEvent.OpenBook -> {
-                    libraryViewModel.openBookById(event.bookId) {
-                        navController.navigate(ROUTE_BOOK_READER) {
-                            launchSingleTop = true
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(statusToastMessage) {
-        val msg = statusToastMessage
-        if (!msg.isNullOrBlank()) {
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-            viewModel.clearStatusToast()
-        }
-    }
-
-    LaunchedEffect(libraryToastMessage) {
-        val msg = libraryToastMessage
-        if (!msg.isNullOrBlank()) {
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            libraryViewModel.clearStatusMessage()
-        }
-    }
-
-    LaunchedEffect(audioPlaybackState.playbackNotice) {
-        val notice = audioPlaybackState.playbackNotice
-        if (!notice.isNullOrBlank()) {
-            Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
-            com.example.service.AudioPlaybackStateHolder.clearNotice()
-        }
-    }
 
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     LaunchedEffect(currentBackStackEntry?.destination?.route) {
@@ -355,6 +306,32 @@ private fun EpubCleanNavHost(
         }
     }
 
+    LaunchedEffect(statusToastMessage) {
+        val msg = statusToastMessage
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            viewModel.clearStatusToast()
+        }
+    }
+
+    LaunchedEffect(libraryToastMessage) {
+        val msg = libraryToastMessage
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            libraryViewModel.clearStatusMessage()
+        }
+    }
+
+    LaunchedEffect(libraryAutoOpenBook) {
+        val targetBook = libraryAutoOpenBook ?: return@LaunchedEffect
+        libraryViewModel.consumeAutoOpenBookEvent()
+        libraryViewModel.openBookForReading(targetBook) {
+            navController.navigate(ROUTE_BOOK_READER) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     // Re-check MANAGE_EXTERNAL_STORAGE, offline TTS voices & Dropbox OAuth2 PKCE return on ON_RESUME
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -370,56 +347,30 @@ private fun EpubCleanNavHost(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Google Sign-In ActivityResult launcher for Google Drive (`drive.file` non-sensitive scope)
-    val googleDriveSignInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-        onResult = { result ->
-            cloudSyncViewModel.onGoogleSignInActivityResult(result.data)
-        }
-    )
-
     // Request POST_NOTIFICATIONS on Android 13+ for Foreground Service progress & background audio controls
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { /* Service continues safely regardless of notification permission */ }
     )
 
-    LaunchedEffect(audioPlaybackState.isPlaying) {
-        if (audioPlaybackState.isPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val notifGranted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!notifGranted) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
     val legacyStorageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
         onResult = { viewModel.refreshStoragePermission() }
     )
 
-    // Zero-permission Android Photo Picker for changing book cover
-    val coverPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
+    // ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, nền vân giấy, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
+
+    // Offline font importer (.ttf / .otf) for Book Reader general settings
+    val fontImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
             if (uri != null) {
-                viewModel.onCoverImagePicked(uri, forReviewScreen = coverPickerForReview)
+                libraryViewModel.importCustomFont(uri)
             }
         }
     )
 
-    // System Folder Picker (SAF OpenDocumentTree) for re-selecting output save folder
-    val saveFolderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-        onResult = { treeUri ->
-            if (treeUri != null) {
-                viewModel.onSaveFolderPicked(treeUri)
-            }
-        }
-    )
+    // ==================== PHẦN 3: BỘ LỌC LÀM SẠCH 1 LỚP (CleanBook, ghép âm tiết tiếng Việt, thư viện thay thế & ghi nhớ lỗi) ====================
 
     // Upgrade 1.3: SAF Export Error Memory Library (`EpubCleanAI_ErrorLib.json`)
     val exportErrorLibLauncher = rememberLauncherForActivityResult(
@@ -437,16 +388,6 @@ private fun EpubCleanNavHost(
         onResult = { uri ->
             if (uri != null) {
                 viewModel.importErrorMemoryLibrary(uri)
-            }
-        }
-    )
-
-    // Direct offline single/multi-book picker for Book Library (.epub / .pdf)
-    val libraryImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-        onResult = { uris ->
-            if (uris.isNotEmpty()) {
-                libraryViewModel.onLibraryFilesPicked(uris)
             }
         }
     )
@@ -470,22 +411,65 @@ private fun EpubCleanNavHost(
         }
     )
 
-    // Offline font importer (.ttf / .otf) for Book Reader general settings
-    val fontImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+    // Automatic screen transition when CleanBook processing completes in foreground or background
+    LaunchedEffect(snapshot.phase) {
+        val currentRoute = navController.currentDestination?.route
+        if (snapshot.phase == ProcessingPhase.COMPLETED && currentRoute == ROUTE_PROCESSING) {
+            navController.navigate(ROUTE_REVIEW) {
+                popUpTo(ROUTE_PROCESSING) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    // ==================== PHẦN 4: NHẬP & ĐÓNG GÓI SÁCH (Import EPUB, PDF, TXT, MOBI, AZW3, FB2, CBZ, CBR và lưu tệp) ====================
+
+    // Zero-permission Android Photo Picker for changing book cover
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                libraryViewModel.importCustomFont(uri)
+                viewModel.onCoverImagePicked(uri, forReviewScreen = coverPickerForReview)
             }
         }
     )
 
-    // Offline background music importer (.mp3 / .m4a / .wav / .ogg)
-    val ambientImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+    // System Folder Picker (SAF OpenDocumentTree) for re-selecting output save folder
+    val saveFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { treeUri ->
+            if (treeUri != null) {
+                viewModel.onSaveFolderPicked(treeUri)
+            }
+        }
+    )
+
+    // Direct offline single/multi-book picker for Book Library (.epub / .pdf) -> auto-scans immediately
+    val libraryImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                libraryViewModel.onLibraryFilesPicked(uris)
+            }
+        }
+    )
+
+    // SAF "Lưu mới" (1 sách) -> saves cleaned EPUB to chosen file & imports exact URI into Library
+    val librarySaveNewEpubLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/epub+zip"),
         onResult = { uri ->
             if (uri != null) {
-                libraryViewModel.importCustomAmbientTrack(uri)
+                libraryViewModel.saveNewToUriAndImportToLibrary(uri)
+            }
+        }
+    )
+
+    // SAF "Lưu mới" (nhiều sách) -> saves cleaned EPUBs to chosen folder & imports exact URIs into Library
+    val librarySaveBatchTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { treeUri ->
+            if (treeUri != null) {
+                libraryViewModel.saveBatchNewToTreeAndImport(treeUri)
             }
         }
     )
@@ -508,43 +492,6 @@ private fun EpubCleanNavHost(
             }
         }
     )
-
-    // Automatic screen transition when processing completes in foreground or background
-    LaunchedEffect(snapshot.phase, libraryImportFlowState) {
-        val currentRoute = navController.currentDestination?.route
-        if (libraryImportFlowState is LibraryImportFlowState.CleaningInProgress) {
-            when (snapshot.phase) {
-                ProcessingPhase.COMPLETED -> {
-                    val ws = snapshot.workspace
-                    if (ws != null) {
-                        val totalFixes = snapshot.stats.junkLinksRemoved +
-                            snapshot.stats.whitespaceFixes +
-                            snapshot.stats.spellingFixes +
-                            snapshot.stats.mergedParagraphs +
-                            snapshot.stats.headersFootersRemoved +
-                            snapshot.stats.footnotesRemoved +
-                            snapshot.stats.unicodeSanitized +
-                            snapshot.stats.dialoguesFormatted
-                        libraryViewModel.onCleaningCompletedForLibrary(ws, totalFixes)
-                    }
-                }
-                ProcessingPhase.ERROR -> {
-                    libraryViewModel.onCleaningFailedOrCancelled(
-                        snapshot.errorMessage ?: "Quá trình dọn sách gặp lỗi."
-                    )
-                }
-                ProcessingPhase.CANCELLED -> {
-                    libraryViewModel.onCleaningFailedOrCancelled(null)
-                }
-                else -> Unit
-            }
-        } else if (snapshot.phase == ProcessingPhase.COMPLETED && currentRoute == ROUTE_PROCESSING) {
-            navController.navigate(ROUTE_REVIEW) {
-                popUpTo(ROUTE_PROCESSING) { inclusive = true }
-                launchSingleTop = true
-            }
-        }
-    }
 
     fun requestStorageAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -569,6 +516,77 @@ private fun EpubCleanNavHost(
                     "Không tìm thấy ứng dụng đọc EPUB trên thiết bị.",
                     Toast.LENGTH_SHORT
                 ).show()
+            }
+        }
+    }
+
+    // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
+
+    // Offline background music importer (.mp3 / .m4a / .wav / .ogg)
+    val ambientImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                libraryViewModel.importCustomAmbientTrack(uri)
+            }
+        }
+    )
+
+    LaunchedEffect(audioPlaybackState.playbackNotice) {
+        val notice = audioPlaybackState.playbackNotice
+        if (!notice.isNullOrBlank()) {
+            Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+            com.example.service.AudioPlaybackStateHolder.clearNotice()
+        }
+    }
+
+    LaunchedEffect(audioPlaybackState.isPlaying) {
+        if (audioPlaybackState.isPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val notifGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!notifGranted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
+
+    // Google Sign-In ActivityResult launcher for Google Drive (`drive.file` non-sensitive scope)
+    val googleDriveSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { result ->
+            cloudSyncViewModel.onGoogleSignInActivityResult(result.data)
+        }
+    )
+
+    LaunchedEffect(Unit) {
+        WdeScraperEngine.ensureInitialized(context)
+    }
+
+    LaunchedEffect(Unit) {
+        WdeScraperEngine.libraryUpdatedEvents.collect {
+            libraryViewModel.refreshLibrary()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        WdeScraperEngine.navigationEvents.collect { event ->
+            when (event) {
+                is WdeNavigationEvent.OpenBrowser -> {
+                    navController.navigate(ROUTE_WDE_BROWSER) {
+                        launchSingleTop = true
+                    }
+                }
+                is WdeNavigationEvent.OpenBook -> {
+                    libraryViewModel.openBookById(event.bookId) {
+                        navController.navigate(ROUTE_BOOK_READER) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
             }
         }
     }
@@ -604,6 +622,7 @@ private fun EpubCleanNavHost(
                 ) + fadeOut(animationSpec = tween(durationMillis = 180))
             }
         ) {
+        // ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
         composable(ROUTE_HOME) {
             AnimatedContent(
                 targetState = activeMainTab,
@@ -650,6 +669,7 @@ private fun EpubCleanNavHost(
                                     arrayOf(
                                         "application/epub+zip",
                                         "application/pdf",
+                                        "text/plain",
                                         "application/octet-stream",
                                         "*/*"
                                     )
@@ -660,6 +680,7 @@ private fun EpubCleanNavHost(
                                     arrayOf(
                                         "application/epub+zip",
                                         "application/pdf",
+                                        "text/plain",
                                         "application/octet-stream",
                                         "*/*"
                                     )
@@ -698,8 +719,6 @@ private fun EpubCleanNavHost(
                             collections = libraryCollections,
                             isImporting = isImportingLibraryBook,
                             importFlowState = libraryImportFlowState,
-                            cleaningProgressPercent = (snapshot.progressFraction * 100f).toInt().coerceIn(0, 100),
-                            cleaningStatusMessage = snapshot.statusDetail,
                             isCloudSyncConnected = cloudSyncState.activeProvider != CloudProviderType.NONE,
                             onOpenCloudSyncClick = {
                                 cloudSyncViewModel.refreshConnectionStates()
@@ -713,48 +732,59 @@ private fun EpubCleanNavHost(
                                     arrayOf(
                                         "application/epub+zip",
                                         "application/pdf",
+                                        "text/plain",
                                         "application/octet-stream",
                                         "*/*"
                                     )
                                 )
                             },
-                            onConfirmCleanBeforeImport = {
-                                val source = libraryViewModel.startCleaningFlowForPickedFile()
-                                if (source != null) {
-                                    viewModel.startAutoCleanForLibraryImport(source)
+                            onChooseScanClean = {
+                                libraryViewModel.chooseScanAndCleanTextBooks()
+                            },
+                            onChooseSkipScan = {
+                                libraryViewModel.chooseSkipScanTextBooks()
+                            },
+                            onChooseKeepOriginal = {
+                                libraryViewModel.chooseKeepOriginalFormat()
+                            },
+                            onChooseConvertToEpub = {
+                                libraryViewModel.chooseConvertToStandardEpub()
+                            },
+                            onCancelImportScan = {
+                                libraryViewModel.cancelActiveImportScan()
+                            },
+                            onFinishScanDone = {
+                                libraryViewModel.finishImportDirectlyToLibrary()
+                            },
+                            onOpenSaveModeChoice = {
+                                libraryViewModel.openSaveModeDialog()
+                            },
+                            onBackToScanCompleted = {
+                                libraryViewModel.backToScanCompletedDialog()
+                            },
+                            onSaveOverwriteOriginal = {
+                                libraryViewModel.overwriteOriginalAndImportToLibrary()
+                            },
+                            onSaveNewCopyClick = {
+                                when (val st = libraryImportFlowState) {
+                                    is LibraryImportFlowState.SaveModeSelection -> {
+                                        librarySaveNewEpubLauncher.launch(st.stagedItem.source.cleanCopyFileName)
+                                    }
+                                    is LibraryImportFlowState.BatchSaveModeSelection -> {
+                                        librarySaveBatchTreeLauncher.launch(null)
+                                    }
+                                    is LibraryImportFlowState.Error -> {
+                                        if (st.isBatchFallback) {
+                                            librarySaveBatchTreeLauncher.launch(null)
+                                        } else {
+                                            val suggested = st.suggestedSaveNewFileName
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: "sach_sach_clean.epub"
+                                            librarySaveNewEpubLauncher.launch(suggested)
+                                        }
+                                    }
+                                    else -> Unit
                                 }
-                            },
-                            onConfirmDirectImportNoClean = {
-                                libraryViewModel.confirmDirectImportWithoutCleaning()
-                            },
-                            onConfirmBatchClean = {
-                                libraryViewModel.startBatchImportIntoLibrary(
-                                    cleanBeforeImport = true,
-                                    cleaningOptions = cleaningOptions
-                                )
-                            },
-                            onConfirmBatchNoClean = {
-                                libraryViewModel.startBatchImportIntoLibrary(
-                                    cleanBeforeImport = false,
-                                    cleaningOptions = cleaningOptions
-                                )
-                            },
-                            onCancelBatchImport = {
-                                libraryViewModel.cancelBatchImport()
-                            },
-                            onCancelAutoClean = {
-                                viewModel.cancelProcessing()
-                                libraryViewModel.dismissImportFlow()
-                            },
-                            onContinueEditCleanedBook = {
-                                libraryViewModel.dismissImportFlow()
-                                navController.navigate(ROUTE_REVIEW) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onAcceptCleanedBookOk = {
-                                libraryViewModel.dismissImportFlow()
-                                viewModel.resetProcessingSession()
                             },
                             onDismissImportFlow = {
                                 libraryViewModel.dismissImportFlow()
@@ -813,6 +843,8 @@ private fun EpubCleanNavHost(
                             onDeleteVieNeuModels = { libraryViewModel.deleteVieNeuModels() },
                             onImportVieNeuCloneAudio = { uri -> libraryViewModel.onImportVieNeuCloneAudio(uri) },
                             onUpdateVieNeuCloneVoiceName = { name -> libraryViewModel.onUpdateVieNeuCloneVoiceName(name) },
+                            onSelectVieNeuCloneSteps = { steps -> libraryViewModel.onSelectVieNeuCloneSteps(steps) },
+                            onToggleVieNeuCloneDenoise = { enabled -> libraryViewModel.onToggleVieNeuCloneDenoise(enabled) },
                             onCreateClonedVieNeuVoice = { libraryViewModel.createClonedVieNeuVoice() },
                             onSaveClonedVieNeuVoice = { libraryViewModel.saveClonedVieNeuVoice() }
                         )
@@ -854,31 +886,7 @@ private fun EpubCleanNavHost(
             }
         }
 
-        composable(ROUTE_WDE_BROWSER) {
-            WdeBrowserScreen(
-                wdeState = wdeState,
-                readerPrefs = bookReaderPrefs,
-                customFonts = customFonts,
-                onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
-                onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
-                onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
-                onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
-                onCloseBrowser = {
-                    navController.popBackStack()
-                },
-                onMinimizeToBackground = {
-                    navController.popBackStack()
-                },
-                onOpenCompletedBook = { bookId ->
-                    libraryViewModel.openBookById(bookId) {
-                        navController.navigate(ROUTE_BOOK_READER) {
-                            launchSingleTop = true
-                        }
-                    }
-                }
-            )
-        }
-
+        // ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, nền vân giấy, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
         composable(ROUTE_BOOK_READER) {
             BookReaderScreen(
                 readerState = bookReaderState,
@@ -902,9 +910,12 @@ private fun EpubCleanNavHost(
                 onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
                 onSelectScrollDirection = { dir -> libraryViewModel.selectScrollDirection(dir) },
                 onSelectHorizontalPageEffect = { effect -> libraryViewModel.selectHorizontalPageEffect(effect) },
+                onSetPageTurnSpeed = { speed -> libraryViewModel.setPageTurnSpeed(speed) },
+                onResetPageTurnSpeed = { libraryViewModel.resetPageTurnSpeed() },
                 onAdjustPageMargin = { delta -> libraryViewModel.adjustPageMargin(delta) },
                 onAdjustLineHeight = { delta -> libraryViewModel.adjustLineHeightMultiplier(delta) },
                 onAdjustLetterSpacing = { delta -> libraryViewModel.adjustLetterSpacing(delta) },
+                // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
                 onSelectSpeechRate = { rate -> libraryViewModel.selectSpeechRate(rate) },
                 onCycleVoiceProfile = { libraryViewModel.cycleVoiceProfile() },
                 onSelectNarratorVoice = { profile -> libraryViewModel.selectNarratorVoice(profile) },
@@ -942,10 +953,17 @@ private fun EpubCleanNavHost(
                 onImportVieNeuCloneAudio = { uri -> libraryViewModel.onImportVieNeuCloneAudio(uri) },
                 onUpdateVieNeuCloneVoiceName = { name -> libraryViewModel.onUpdateVieNeuCloneVoiceName(name) },
                 onCreateClonedVieNeuVoice = { libraryViewModel.createClonedVieNeuVoice() },
-                onSaveClonedVieNeuVoice = { libraryViewModel.saveClonedVieNeuVoice() }
+                onSaveClonedVieNeuVoice = { libraryViewModel.saveClonedVieNeuVoice() },
+                // ==================== PHẦN 6: DỊCH THUẬT TẠI CHỖ (ML Kit dịch đè, dịch song ngữ & bộ nhớ đệm) ====================
+                onSelectTranslationMode = { mode -> libraryViewModel.selectTranslationMode(mode) },
+                onRequestTranslateRange = { pStart, pEnd, preEnd ->
+                    libraryViewModel.requestTranslationForRange(pStart, pEnd, preEnd)
+                },
+                onRetryTranslation = { libraryViewModel.retryTranslation() }
             )
         }
 
+        // ==================== PHẦN 3: BỘ LỌC LÀM SẠCH 1 LỚP (CleanBook, ghép âm tiết tiếng Việt, thư viện thay thế & ghi nhớ lỗi) ====================
         composable(ROUTE_PROCESSING) {
             ProcessingScreen(
                 snapshot = snapshot,
@@ -1057,6 +1075,32 @@ private fun EpubCleanNavHost(
             )
         }
 
+        // ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
+        composable(ROUTE_WDE_BROWSER) {
+            WdeBrowserScreen(
+                wdeState = wdeState,
+                readerPrefs = bookReaderPrefs,
+                customFonts = customFonts,
+                onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
+                onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
+                onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
+                onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
+                onCloseBrowser = {
+                    navController.popBackStack()
+                },
+                onMinimizeToBackground = {
+                    navController.popBackStack()
+                },
+                onOpenCompletedBook = { bookId ->
+                    libraryViewModel.openBookById(bookId) {
+                        navController.navigate(ROUTE_BOOK_READER) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            )
+        }
+
         composable(ROUTE_CLOUD_SYNC) {
             SyncSettingsScreen(
                 uiState = cloudSyncState,
@@ -1091,6 +1135,8 @@ private fun EpubCleanNavHost(
             )
         }
         }
+
+        // ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
 
         // Invisible full-viewport WebView host keeping Chromium layout, JS & touch targets intact while WDE scrapes in background
         if (wdeState.phase == WdeScrapePhase.RUNNING && currentRoute != ROUTE_WDE_BROWSER) {
@@ -1181,6 +1227,8 @@ private fun EpubCleanNavHost(
             )
         }
 
+        // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
+
         // Persistent floating Now Playing pill when background audio is active outside BookReaderScreen
         AnimatedVisibility(
             visible = audioPlaybackState.hasActiveSession && currentRoute != ROUTE_BOOK_READER && currentRoute != ROUTE_WDE_BROWSER,
@@ -1214,6 +1262,8 @@ private fun EpubCleanNavHost(
             )
         }
 
+        // ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
+
         // Frosted-Glass Floating Bottom Navigation Pill (4 Tabs: Cleanbook | Thư viện | Studio | WDE)
         AnimatedVisibility(
             visible = currentRoute == ROUTE_HOME,
@@ -1227,6 +1277,8 @@ private fun EpubCleanNavHost(
             )
         }
     }
+
+    // ==================== PHẦN 3: BỘ LỌC LÀM SẠCH 1 LỚP (CleanBook, ghép âm tiết tiếng Việt, thư viện thay thế & ghi nhớ lỗi) ====================
 
     // Ultra-Compact Floating Settings Dialog (Light/Dark + Auto-Save + Error Memory + Embedded Custom Replace Table + App Info)
     SettingsDialog(
@@ -1269,6 +1321,8 @@ private fun EpubCleanNavHost(
         )
     }
 
+    // ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, nền vân giấy, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
+
     // Library General Reading & Audio Settings Sheet (2 side-by-side iOS pills)
     if (showLibraryReaderSettingsSheet) {
         LibraryReaderGeneralSettingsSheet(
@@ -1290,6 +1344,8 @@ private fun EpubCleanNavHost(
             onDeleteCustomFont = { fontId -> libraryViewModel.deleteCustomFont(fontId) },
             onSelectScrollDirection = { dir -> libraryViewModel.selectScrollDirection(dir) },
             onSelectHorizontalPageEffect = { effect -> libraryViewModel.selectHorizontalPageEffect(effect) },
+            onSetPageTurnSpeed = { speed -> libraryViewModel.setPageTurnSpeed(speed) },
+            onResetPageTurnSpeed = { libraryViewModel.resetPageTurnSpeed() },
             onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
             onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
             onAdjustPageMargin = { delta -> libraryViewModel.adjustPageMargin(delta) },
@@ -1304,6 +1360,8 @@ private fun EpubCleanNavHost(
             onDismiss = { showLibraryReaderSettingsSheet = false }
         )
     }
+
+    // ==================== PHẦN 4: NHẬP & ĐÓNG GÓI SÁCH (Import EPUB, PDF, TXT, MOBI, AZW3, FB2, CBZ, CBR và lưu tệp) ====================
 
     // Floating iOS Metadata & Cover Editor Dialog immediately on file import
     val currentPending = pendingImport
@@ -1352,6 +1410,8 @@ private fun EpubCleanNavHost(
         )
     }
 
+    // ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
+
     // Hộp thoại hiển thị chi tiết stacktrace nếu lần mở trước gặp lỗi chưa bắt được
     val crashLogText = pendingCrashReport
     if (!crashLogText.isNullOrBlank()) {
@@ -1398,14 +1458,14 @@ private fun EpubCleanNavHost(
                 }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = {
+                TwoTapDeletePillButton(
+                    label = "Đóng & xóa log",
+                    armedLabel = "Bấm lại để xóa",
+                    onConfirmedDelete = {
                         CrashReportStore.clearCrashReport(context)
                         pendingCrashReport = null
                     }
-                ) {
-                    androidx.compose.material3.Text("Đóng & xóa log")
-                }
+                )
             }
         )
     }

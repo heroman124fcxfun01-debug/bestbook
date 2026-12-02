@@ -4,6 +4,9 @@ import com.example.audio.vieneu.VieNeuAudioDecoder
 import com.example.audio.vieneu.VieNeuPhonemizer
 import com.example.audio.vieneu.VieNeuTextNormalizer
 import com.example.audio.vieneu.VieNeuVoiceCloner
+import com.example.audio.vieneu.VieNeuVoiceMeta
+import com.example.ui.components.VieNeuVoiceFilter
+import com.example.ui.components.filterVieNeuVoices
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -383,5 +386,72 @@ class VieNeuNanoUnitTest {
         assertEquals(0, pcm.first().toInt())
         assertEquals(0, pcm.last().toInt())
         assertTrue("PCM should have active energy", pcm.maxOf { abs(it.toInt()) } > 8000)
+    }
+
+    @Test
+    fun testSpectralNoiseReductionOnVsOffAndMultiWindowExtraction() {
+        val sr = 16_000
+        val rng = java.util.Random(42L)
+        // 8s audio: steady low-frequency hum (50 Hz) + broadband white noise + voiced bursts
+        val raw = FloatArray(sr * 8) { i ->
+            val hum = 0.03 * sin(2.0 * PI * 50.0 * i / sr)
+            val noise = (rng.nextDouble() * 2.0 - 1.0) * 0.015
+            val sec = i.toDouble() / sr
+            val speech = if (sec in 1.0..3.0 || sec in 4.0..7.0) {
+                0.28 * sin(2.0 * PI * 280.0 * i / sr) + 0.14 * sin(2.0 * PI * 640.0 * i / sr)
+            } else {
+                0.0
+            }
+            (hum + noise + speech).toFloat()
+        }
+
+        val offResult = VieNeuAudioDecoder.precleanReferenceAudioWithStats(
+            samples = raw,
+            sampleRate = sr,
+            enableNoiseReduction = false
+        )
+        val onResult = VieNeuAudioDecoder.precleanReferenceAudioWithStats(
+            samples = raw,
+            sampleRate = sr,
+            enableNoiseReduction = true
+        )
+
+        assertEquals(0f, offResult.estimatedNoiseReductionDb, 1e-5f)
+        assertTrue(
+            "Expected measurable spectral noise reduction (> 1.0 dB), got ${onResult.estimatedNoiseReductionDb} dB",
+            onResult.estimatedNoiseReductionDb > 1.0f
+        )
+        assertTrue("Denoised signal must remain finite and bounded", onResult.samples.all { it.isFinite() && it in -1f..1f })
+
+        val w1 = VieNeuAudioDecoder.extractTopSpeechWindows(onResult.samples, sr, windowSec = 2.0f, maxWindows = 1)
+        val w3 = VieNeuAudioDecoder.extractTopSpeechWindows(onResult.samples, sr, windowSec = 2.0f, maxWindows = 3)
+        assertEquals(1, w1.size)
+        assertTrue("Expected multi-window extraction to return >= 2 windows on 6s+ cleaned audio, got ${w3.size}", w3.size >= 2)
+    }
+
+    @Test
+    fun testVieNeuVoiceLibrarySearchAndFilter() {
+        val voices = listOf(
+            VieNeuVoiceMeta(name = "Ái Hân", description = "Nữ · Nam · Kể chuyện trầm ấm", gender = "female", refSeconds = 5.0f, isCustom = false),
+            VieNeuVoiceMeta(name = "Adam", description = "Nam · Nam · Đọc truyện tự nhiên", gender = "male", refSeconds = 5.0f, isCustom = false),
+            VieNeuVoiceMeta(name = "Minh Thư", description = "Nữ · Bắc · Tin tức rõ ràng", gender = "female", refSeconds = 5.0f, isCustom = false),
+            VieNeuVoiceMeta(name = "Giọng của tôi", description = "Giọng tự tạo • 16 bước • Lọc ồn", gender = "male", refSeconds = 6.5f, isCustom = true, preferredSteps = 16, denoised = true)
+        )
+
+        // Custom voices sort first in ALL
+        val all = filterVieNeuVoices(voices, "", VieNeuVoiceFilter.ALL)
+        assertEquals("Giọng của tôi", all.first().name)
+
+        // Unaccented Vietnamese query matches accented name
+        val byName = filterVieNeuVoices(voices, "ai han", VieNeuVoiceFilter.ALL)
+        assertEquals(listOf("Ái Hân"), byName.map { it.name })
+
+        // Filter chips
+        assertEquals(listOf("Giọng của tôi"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.CUSTOM).map { it.name })
+        assertEquals(listOf("Ái Hân", "Minh Thư"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.FEMALE).map { it.name })
+        assertEquals(listOf("Giọng của tôi", "Adam"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.MALE).map { it.name })
+        assertEquals(listOf("Minh Thư"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.NORTH).map { it.name })
+        assertEquals(listOf("Ái Hân", "Adam"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.SOUTH).map { it.name })
+        assertEquals(listOf("Ái Hân", "Adam"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.STORY).map { it.name })
     }
 }

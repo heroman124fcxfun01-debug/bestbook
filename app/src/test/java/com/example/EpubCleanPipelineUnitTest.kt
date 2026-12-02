@@ -1631,11 +1631,11 @@ class EpubCleanPipelineUnitTest {
     @Test
     fun readerGeneralSettings_defaultsAndEnumKeys_areConsistent() {
         assertEquals(
-            com.example.data.HorizontalPageEffect.BOOK_FLIP,
+            com.example.data.HorizontalPageEffect.PAGE_CURL,
             com.example.data.HorizontalPageEffect.fromKey("book_flip")
         )
         assertEquals(
-            com.example.data.HorizontalPageEffect.TAP_FADE,
+            com.example.data.HorizontalPageEffect.FADE,
             com.example.data.HorizontalPageEffect.fromKey("tap_fade")
         )
         assertEquals(
@@ -1643,7 +1643,7 @@ class EpubCleanPipelineUnitTest {
             com.example.data.HorizontalPageEffect.fromKey("none")
         )
         assertEquals(
-            com.example.data.HorizontalPageEffect.BOOK_FLIP,
+            com.example.data.HorizontalPageEffect.PAGE_CURL,
             com.example.data.HorizontalPageEffect.fromKey("unknown_key")
         )
 
@@ -1662,7 +1662,7 @@ class EpubCleanPipelineUnitTest {
 
         val defaults = com.example.data.ReaderPreferences()
         assertEquals(com.example.data.LibraryManager.DEFAULT_FONT_ID, defaults.fontId)
-        assertEquals(com.example.data.HorizontalPageEffect.BOOK_FLIP, defaults.horizontalPageEffect)
+        assertEquals(com.example.data.HorizontalPageEffect.PAGE_CURL, defaults.horizontalPageEffect)
         assertTrue(defaults.characterVoicesEnabled)
         assertEquals(com.example.data.TtsEngineType.SYSTEM_TTS, defaults.ttsEngineType)
         assertTrue(defaults.autoPlayAmbientWithAudio)

@@ -115,6 +115,8 @@ fun LibraryReaderGeneralSettingsSheet(
     onDeleteCustomFont: (String) -> Unit,
     onSelectScrollDirection: (ReaderScrollDirection) -> Unit,
     onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit,
+    onSetPageTurnSpeed: (Float) -> Unit = {},
+    onResetPageTurnSpeed: () -> Unit = {},
     onSetFontSize: (Float) -> Unit,
     onAdjustFontSize: (Float) -> Unit,
     onAdjustPageMargin: (Float) -> Unit,
@@ -275,6 +277,8 @@ fun LibraryReaderGeneralSettingsSheet(
                             onDeleteCustomFont = onDeleteCustomFont,
                             onSelectScrollDirection = onSelectScrollDirection,
                             onSelectHorizontalPageEffect = onSelectHorizontalPageEffect,
+                            onSetPageTurnSpeed = onSetPageTurnSpeed,
+                            onResetPageTurnSpeed = onResetPageTurnSpeed,
                             onSetFontSize = onSetFontSize,
                             onAdjustFontSize = onAdjustFontSize,
                             onAdjustPageMargin = onAdjustPageMargin,
@@ -373,6 +377,8 @@ private fun ReadingModeDefaultsTab(
     onDeleteCustomFont: (String) -> Unit,
     onSelectScrollDirection: (ReaderScrollDirection) -> Unit,
     onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit,
+    onSetPageTurnSpeed: (Float) -> Unit,
+    onResetPageTurnSpeed: () -> Unit,
     onSetFontSize: (Float) -> Unit,
     onAdjustFontSize: (Float) -> Unit,
     onAdjustPageMargin: (Float) -> Unit,
@@ -507,21 +513,13 @@ private fun ReadingModeDefaultsTab(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (fontOpt.isCustom) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onDeleteCustomFont(fontOpt.id) }
-                                        .testTag("delete_custom_font_${fontOpt.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Xóa font đã nhập",
-                                        tint = IosRed,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
+                                TwoTapDeleteIconButton(
+                                    onConfirmedDelete = { onDeleteCustomFont(fontOpt.id) },
+                                    contentDescription = "Xóa font đã nhập",
+                                    key = fontOpt.id,
+                                    iconSize = 15.dp,
+                                    modifier = Modifier.testTag("delete_custom_font_${fontOpt.id}")
+                                )
                             }
                             if (isSelected) {
                                 Icon(
@@ -610,7 +608,7 @@ private fun ReadingModeDefaultsTab(
             }
         }
 
-        // 3 chế độ hiệu ứng khi chọn Lướt ngang: Lật sách | Chạm lướt mờ | Không hiệu ứng
+        // 6 hiệu ứng lật trang + Thanh trượt Tốc độ kèm nút Đặt lại
         AnimatedVisibility(
             visible = readerPrefs.scrollDirection == ReaderScrollDirection.HORIZONTAL,
             enter = expandVertically() + fadeIn(),
@@ -620,10 +618,10 @@ private fun ReadingModeDefaultsTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Hiệu ứng lướt ngang mặc định",
+                    text = "Hiệu ứng lật trang (chạm trái/phải 30%)",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = secondaryInk
@@ -676,6 +674,63 @@ private fun ReadingModeDefaultsTab(
                             )
                         }
                     }
+                }
+
+                // Tốc độ lật trang + nút Đặt lại
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(itemBg)
+                        .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Tốc độ: ${String.format(java.util.Locale.US, "%.1fx", readerPrefs.pageTurnSpeed)}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryInk
+                        )
+                        NeoBrutalistPressBox(
+                            onClick = onResetPageTurnSpeed,
+                            isPill = true,
+                            shadowOffset = 1.5.dp,
+                            pressDepth = 1.dp,
+                            borderWidth = 1.2.dp,
+                            containerColor = cardBg,
+                            borderColor = borderCol,
+                            shadowColor = neoHardShadowColor(),
+                            modifier = Modifier.testTag("settings_reset_page_speed_button")
+                        ) {
+                            Text(
+                                text = "Đặt lại",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentBlue,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Slider(
+                        value = readerPrefs.pageTurnSpeed,
+                        onValueChange = onSetPageTurnSpeed,
+                        valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
+                        colors = SliderDefaults.colors(
+                            thumbColor = accentBlue,
+                            activeTrackColor = accentBlue,
+                            inactiveTrackColor = cardBg
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .testTag("settings_page_speed_slider")
+                    )
                 }
             }
         }
@@ -1174,21 +1229,13 @@ private fun AudioListeningDefaultsTab(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .clickable { onDeleteCustomAmbient(customTrack.id) }
-                                .testTag("general_custom_ambient_delete_${customTrack.id}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Xóa nhạc nền ${customTrack.displayName}",
-                                tint = IosRed,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
+                        TwoTapDeleteIconButton(
+                            onConfirmedDelete = { onDeleteCustomAmbient(customTrack.id) },
+                            contentDescription = "Xóa nhạc nền ${customTrack.displayName}",
+                            key = customTrack.id,
+                            iconSize = 15.dp,
+                            modifier = Modifier.testTag("general_custom_ambient_delete_${customTrack.id}")
+                        )
                     }
                 }
                 if (idx < customAmbientTracks.lastIndex) {

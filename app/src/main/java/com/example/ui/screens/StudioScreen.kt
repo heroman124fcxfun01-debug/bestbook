@@ -133,6 +133,8 @@ fun StudioScreen(
     onDeleteVieNeuModels: () -> Unit = {},
     onImportVieNeuCloneAudio: (Uri) -> Unit = {},
     onUpdateVieNeuCloneVoiceName: (String) -> Unit = {},
+    onSelectVieNeuCloneSteps: (Int) -> Unit = {},
+    onToggleVieNeuCloneDenoise: (Boolean) -> Unit = {},
     onCreateClonedVieNeuVoice: () -> Unit = {},
     onSaveClonedVieNeuVoice: () -> Unit = {}
 ) {
@@ -214,6 +216,7 @@ fun StudioScreen(
                     activePreviewTag = audioPlaybackState.activePreviewTag,
                     isSynthesizingAi = audioPlaybackState.isSynthesizingAi,
                     previewTag = "studio_vieneu_preview",
+                    showVoiceCloning = true,
                     onDownloadModels = onDownloadVieNeuModels,
                     onCancelDownload = onCancelVieNeuDownload,
                     onDeleteModels = onDeleteVieNeuModels,
@@ -228,6 +231,15 @@ fun StudioScreen(
                             previewTag = "studio_vieneu_preview"
                         )
                     },
+                    onPreviewLibraryVoice = { voiceName, steps, speed, tag ->
+                        BookAudioPlaybackService.previewVieNeuVoice(
+                            context = context,
+                            voiceName = voiceName,
+                            steps = steps,
+                            speed = speed,
+                            previewTag = tag
+                        )
+                    },
                     onPreviewCloneDraft = { steps, speed ->
                         BookAudioPlaybackService.previewVieNeuVoice(
                             context = context,
@@ -239,6 +251,8 @@ fun StudioScreen(
                     },
                     onImportCloneAudio = onImportVieNeuCloneAudio,
                     onUpdateCloneVoiceName = onUpdateVieNeuCloneVoiceName,
+                    onSelectCloneSteps = onSelectVieNeuCloneSteps,
+                    onToggleCloneDenoise = onToggleVieNeuCloneDenoise,
                     onCreateClonedVoice = onCreateClonedVieNeuVoice,
                     onSaveClonedVoice = onSaveClonedVieNeuVoice,
                     onSelectSteps = onSelectVieNeuSteps,
@@ -780,27 +794,20 @@ fun StudioScreen(
                                     )
                                 }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            if (isThisPreviewing) {
-                                                isPreviewingStudioAmbient = false
-                                                BookAudioPlaybackService.setAmbientPreview(context, false)
-                                            }
-                                            onDeleteCustomAmbient(customTrack.id)
+                                com.example.ui.components.TwoTapDeleteIconButton(
+                                    onConfirmedDelete = {
+                                        if (isThisPreviewing) {
+                                            isPreviewingStudioAmbient = false
+                                            BookAudioPlaybackService.setAmbientPreview(context, false)
                                         }
-                                        .testTag("studio_custom_ambient_delete_${customTrack.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Xóa nhạc nền ${customTrack.displayName}",
-                                        tint = IosRed,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                        onDeleteCustomAmbient(customTrack.id)
+                                    },
+                                    contentDescription = "Xóa nhạc nền ${customTrack.displayName}",
+                                    key = customTrack.id,
+                                    iconSize = 16.dp,
+                                    borderColor = borderCol,
+                                    modifier = Modifier.testTag("studio_custom_ambient_delete_${customTrack.id}")
+                                )
                             }
                         }
                     }

@@ -22,25 +22,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -68,13 +65,13 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuNanoModelManager
 import com.example.audio.vieneu.VieNeuVoiceMeta
-import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
 import com.example.data.TtsEngineType
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
+import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 import java.util.Locale
 import kotlin.math.abs
@@ -173,11 +170,15 @@ fun TtsEngineModeSelector(
 }
 
 /**
- * Khối cài đặt đầy đủ cho VieNeu-TTS v3 Nano:
- * - Tải 4 tệp ONNX tổng hợp giọng nói từ HuggingFace
- * - Chọn giọng đọc (giọng tự tạo + 11 giọng preset) & nghe thử
- * - Nhân bản giọng đọc mới (Import âm thanh -> Tạo -> Nghe thử -> Lưu)
- * - Chọn bước Euler, tốc độ đọc & nhịp nghỉ câu
+ * Khối cài đặt cho VieNeu-TTS v3 Nano:
+ * - Khi [showVoiceCloning] = `true` (trong tab **Studio**):
+ *   + Quản lý tải/xóa (2 chạm) 4 tệp mô hình ONNX
+ *   + Thư viện giọng VieNeu nổi khối 3D (có Tìm kiếm + Lọc + Nghe thử + Xóa 2 chạm)
+ *   + Nhân bản giọng đọc mới (Import -> mở khóa sáng Bước 8/12/16 & Lọc ồn AI+DSP -> Tạo -> Nghe thử -> Lưu -> tự khóa tối lại)
+ *   + Độ thanh thoát (CFG), Tốc độ đọc, Ngắt nghỉ giữa câu
+ * - Khi [showVoiceCloning] = `false` (trong **Cài đặt nghe sách**):
+ *   + Bỏ hoàn toàn phần Import / Nhân bản giọng & phần quản lý bước/lọc ồn
+ *   + Chỉ giữ gọn: Chọn giọng (Thư viện nổi khối 3D có Tìm kiếm & Lọc), Độ thanh thoát, Tốc độ đọc, Độ ngắt nghỉ.
  */
 @Composable
 fun VieNeuNanoSettingsSection(
@@ -188,18 +189,22 @@ fun VieNeuNanoSettingsSection(
     activePreviewTag: String?,
     isSynthesizingAi: Boolean,
     previewTag: String,
+    showVoiceCloning: Boolean = true,
     onDownloadModels: () -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteModels: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onDeleteCustomVoice: (String) -> Unit = {},
     onPreviewVoice: (voiceName: String, steps: Int, speed: Float) -> Unit,
+    onPreviewLibraryVoice: ((voiceName: String, steps: Int, speed: Float, tag: String) -> Unit)? = null,
     onPreviewCloneDraft: (steps: Int, speed: Float) -> Unit = { _, _ -> },
     onImportCloneAudio: (Uri) -> Unit = {},
     onUpdateCloneVoiceName: (String) -> Unit = {},
+    onSelectCloneSteps: (Int) -> Unit = {},
+    onToggleCloneDenoise: (Boolean) -> Unit = {},
     onCreateClonedVoice: () -> Unit = {},
     onSaveClonedVoice: () -> Unit = {},
-    onSelectSteps: (Int) -> Unit,
+    onSelectSteps: (Int) -> Unit = {},
     onSelectCfg: (Float) -> Unit = {},
     onToggleClarityBoost: (Boolean) -> Unit = {},
     onChangeSpeechRate: (Float) -> Unit,
@@ -213,7 +218,7 @@ fun VieNeuNanoSettingsSection(
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    var voiceDropdownExpanded by remember { mutableStateOf(false) }
+    var showVoiceLibraryDialog by remember { mutableStateOf(false) }
     val selectedVoiceMeta = voices.firstOrNull { it.name == readerPrefs.vieNeuVoiceName }
     val isPreviewingThis = activePreviewTag == previewTag
     val clonePreviewTag = "${previewTag}_clone_draft"
@@ -275,7 +280,11 @@ fun VieNeuNanoSettingsSection(
                     color = primaryInk
                 )
                 Text(
-                    text = "48M tham số • ONNX CPU 24 kHz • Hỗ trợ nhân bản giọng",
+                    text = if (showVoiceCloning) {
+                        "48M tham số • ONNX CPU 24 kHz • Hỗ trợ nhân bản giọng"
+                    } else {
+                        "Chọn giọng đọc, độ thanh thoát, tốc độ & ngắt nghỉ"
+                    },
                     fontSize = 10.sp,
                     color = secondaryInk
                 )
@@ -283,435 +292,356 @@ fun VieNeuNanoSettingsSection(
         }
 
         // 1. Khối trạng thái & tải 4 tệp mô hình ONNX
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(itemBg)
-                .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            when (modelState) {
-                is VieNeuModelDownloadState.Ready -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+        // Trong Studio luôn hiện để quản lý/xóa; trong Cài đặt nghe sách chỉ hiện khi chưa tải xong.
+        if (showVoiceCloning || !isReady) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(itemBg)
+                    .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when (modelState) {
+                    is VieNeuModelDownloadState.Ready -> {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Mô hình sẵn sàng",
-                                tint = IosGreen,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = "Sẵn sàng đọc Offline (4/4 tệp ONNX)",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryInk
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Mô hình sẵn sàng",
+                                    tint = IosGreen,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Column {
+                                    Text(
+                                        text = "Sẵn sàng đọc Offline (4/4 tệp ONNX)",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryInk
+                                    )
+                                    Text(
+                                        text = "Dung lượng lưu máy: ${VieNeuNanoModelManager.formatBytes(modelState.totalSizeBytes)}",
+                                        fontSize = 10.sp,
+                                        color = secondaryInk
+                                    )
+                                }
+                            }
+
+                            TwoTapDeletePillButton(
+                                label = "Xóa",
+                                armedLabel = "Bấm lại xóa",
+                                contentDescription = "Xóa mô hình VieNeu",
+                                onConfirmedDelete = onDeleteModels,
+                                shadowColor = shadowCol,
+                                modifier = Modifier.testTag("vieneu_delete_models_button")
+                            )
+                        }
+                    }
+
+                    is VieNeuModelDownloadState.Downloading -> {
+                        val pct = (modelState.overallProgress * 100f).roundToInt().coerceIn(0, 100)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Dung lượng lưu máy: ${VieNeuNanoModelManager.formatBytes(modelState.totalSizeBytes)}",
+                                    text = "Đang tải tệp ${modelState.fileIndex}/${modelState.totalFiles}: ${modelState.currentFileName}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val sizeLabel = if (modelState.fileTotalBytes > 0L) {
+                                    "${VieNeuNanoModelManager.formatBytes(modelState.fileBytesDownloaded)} / ${VieNeuNanoModelManager.formatBytes(modelState.fileTotalBytes)} • $pct%"
+                                } else {
+                                    "${VieNeuNanoModelManager.formatBytes(modelState.fileBytesDownloaded)} • $pct%"
+                                }
+                                Text(
+                                    text = sizeLabel,
                                     fontSize = 10.sp,
                                     color = secondaryInk
                                 )
                             }
-                        }
-
-                        NeoBrutalistPressBox(
-                            onClick = onDeleteModels,
-                            isPill = true,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.dp,
-                            borderWidth = 1.2.dp,
-                            containerColor = IosRed.copy(alpha = 0.12f),
-                            borderColor = IosRed,
-                            shadowColor = shadowCol,
-                            modifier = Modifier.testTag("vieneu_delete_models_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            NeoBrutalistPressBox(
+                                onClick = onCancelDownload,
+                                isPill = true,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.dp,
+                                borderWidth = 1.2.dp,
+                                containerColor = IosRed.copy(alpha = 0.14f),
+                                borderColor = IosRed,
+                                shadowColor = shadowCol,
+                                modifier = Modifier.testTag("vieneu_cancel_download_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Xóa mô hình",
-                                    tint = IosRed,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Xóa",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IosRed
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Hủy tải",
+                                        tint = IosRed,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Hủy",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IosRed
+                                    )
+                                }
                             }
                         }
-                    }
-                }
 
-                is VieNeuModelDownloadState.Downloading -> {
-                    val pct = (modelState.overallProgress * 100f).roundToInt().coerceIn(0, 100)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Đang tải tệp ${modelState.fileIndex}/${modelState.totalFiles}: ${modelState.currentFileName}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val sizeLabel = if (modelState.fileTotalBytes > 0L) {
-                                "${VieNeuNanoModelManager.formatBytes(modelState.fileBytesDownloaded)} / ${VieNeuNanoModelManager.formatBytes(modelState.fileTotalBytes)} • $pct%"
-                            } else {
-                                "${VieNeuNanoModelManager.formatBytes(modelState.fileBytesDownloaded)} • $pct%"
-                            }
-                            Text(
-                                text = sizeLabel,
-                                fontSize = 10.sp,
-                                color = secondaryInk
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        NeoBrutalistPressBox(
-                            onClick = onCancelDownload,
-                            isPill = true,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.dp,
-                            borderWidth = 1.2.dp,
-                            containerColor = IosRed.copy(alpha = 0.14f),
-                            borderColor = IosRed,
-                            shadowColor = shadowCol,
-                            modifier = Modifier.testTag("vieneu_cancel_download_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Hủy tải",
-                                    tint = IosRed,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "Hủy",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IosRed
-                                )
-                            }
-                        }
-                    }
-
-                    LinearProgressIndicator(
-                        progress = { modelState.overallProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = IosBlue,
-                        trackColor = borderCol.copy(alpha = 0.25f)
-                    )
-                }
-
-                is VieNeuModelDownloadState.Error -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = "Lỗi tải mô hình",
-                            tint = IosRed,
-                            modifier = Modifier.size(18.dp)
+                        LinearProgressIndicator(
+                            progress = { modelState.overallProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = IosBlue,
+                            trackColor = borderCol.copy(alpha = 0.25f)
                         )
+                    }
+
+                    is VieNeuModelDownloadState.Error -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = "Lỗi tải mô hình",
+                                tint = IosRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = modelState.message,
+                                fontSize = 10.5.sp,
+                                color = IosRed,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        NeoBrutalistPressBox(
+                            onClick = onDownloadModels,
+                            isPill = false,
+                            cornerRadius = 10.dp,
+                            shadowOffset = 2.dp,
+                            pressDepth = 2.dp,
+                            borderWidth = 1.5.dp,
+                            containerColor = IosBlue,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vieneu_retry_download_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudDownload,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Thử tải tiếp (${modelState.downloadedCount}/${modelState.totalCount} tệp xong)",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    is VieNeuModelDownloadState.NotDownloaded -> {
                         Text(
-                            text = modelState.message,
+                            text = if (modelState.downloadedCount > 0) {
+                                "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp ONNX. Tải tiếp để đọc sách 100% ngoại tuyến."
+                            } else {
+                                "Cần tải 1 lần 4 tệp trọng số ONNX từ HuggingFace (${VieNeuNanoModelManager.HF_REPO_ID}) để đọc sách không cần mạng."
+                            },
                             fontSize = 10.5.sp,
-                            color = IosRed,
-                            modifier = Modifier.weight(1f)
+                            lineHeight = 14.sp,
+                            color = secondaryInk
                         )
-                    }
-                    NeoBrutalistPressBox(
-                        onClick = onDownloadModels,
-                        isPill = false,
-                        cornerRadius = 10.dp,
-                        shadowOffset = 2.dp,
-                        pressDepth = 2.dp,
-                        borderWidth = 1.5.dp,
-                        containerColor = IosBlue,
-                        borderColor = borderCol,
-                        shadowColor = shadowCol,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vieneu_retry_download_button")
-                    ) {
-                        Row(
+                        NeoBrutalistPressBox(
+                            onClick = onDownloadModels,
+                            isPill = false,
+                            cornerRadius = 10.dp,
+                            shadowOffset = 2.dp,
+                            pressDepth = 2.dp,
+                            borderWidth = 1.5.dp,
+                            containerColor = IosBlue,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("vieneu_download_models_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudDownload,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Thử tải tiếp (${modelState.downloadedCount}/${modelState.totalCount} tệp xong)",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-
-                is VieNeuModelDownloadState.NotDownloaded -> {
-                    Text(
-                        text = if (modelState.downloadedCount > 0) {
-                            "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp ONNX. Tải tiếp để đọc sách 100% ngoại tuyến."
-                        } else {
-                            "Cần tải 1 lần 4 tệp trọng số ONNX từ HuggingFace (${VieNeuNanoModelManager.HF_REPO_ID}) để đọc sách không cần mạng."
-                        },
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp,
-                        color = secondaryInk
-                    )
-                    NeoBrutalistPressBox(
-                        onClick = onDownloadModels,
-                        isPill = false,
-                        cornerRadius = 10.dp,
-                        shadowOffset = 2.dp,
-                        pressDepth = 2.dp,
-                        borderWidth = 1.5.dp,
-                        containerColor = IosBlue,
-                        borderColor = borderCol,
-                        shadowColor = shadowCol,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vieneu_download_models_button")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudDownload,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (modelState.downloadedCount > 0) {
-                                    "Tải tiếp mô hình VieNeu v3 Nano"
-                                } else {
-                                    "Tải mô hình VieNeu v3 Nano"
-                                },
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudDownload,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (modelState.downloadedCount > 0) {
+                                        "Tải tiếp mô hình VieNeu v3 Nano"
+                                    } else {
+                                        "Tải mô hình VieNeu v3 Nano"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 2. Chọn giọng đọc (Giọng tự tạo + 11 giọng preset) + Nghe thử
+        // 2. Chọn giọng đọc (mở Thư viện giọng VieNeu nổi khối 3D có Tìm kiếm & Lọc) + Nghe thử
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "Giọng đọc VieNeu v3 Nano",
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = primaryInk
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Thư viện giọng VieNeu",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk
+                )
+                Text(
+                    text = "${voices.size} giọng • Bấm để tìm & lọc",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = IosBlue
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    NeoBrutalistPressBox(
-                        onClick = { voiceDropdownExpanded = true },
-                        isPill = false,
-                        cornerRadius = 12.dp,
-                        shadowOffset = 2.dp,
-                        pressDepth = 2.dp,
-                        borderWidth = 1.5.dp,
-                        containerColor = itemBg,
-                        borderColor = borderCol,
-                        shadowColor = shadowCol,
-                        contentAlignment = Alignment.CenterStart,
+                NeoBrutalistPressBox(
+                    onClick = { showVoiceLibraryDialog = true },
+                    isPill = false,
+                    cornerRadius = 12.dp,
+                    shadowOffset = 2.dp,
+                    pressDepth = 2.dp,
+                    borderWidth = 1.5.dp,
+                    containerColor = itemBg,
+                    borderColor = borderCol,
+                    shadowColor = shadowCol,
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vieneu_voice_dropdown_button")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("vieneu_voice_dropdown_button")
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = readerPrefs.vieNeuVoiceName,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (selectedVoiceMeta?.isCustom == true) {
                                     Text(
-                                        text = readerPrefs.vieNeuVoiceName,
-                                        fontSize = 12.sp,
+                                        text = "Tự tạo",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(IosGreen)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                                if (selectedVoiceMeta?.preferredSteps != null) {
+                                    Text(
+                                        text = "${selectedVoiceMeta.preferredSteps}b",
+                                        fontSize = 9.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = primaryInk,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(borderCol.copy(alpha = 0.12f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
-                                    if (selectedVoiceMeta?.isCustom == true) {
-                                        Text(
-                                            text = "Tự tạo",
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color.White,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(IosGreen)
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
                                 }
-                                Text(
-                                    text = selectedVoiceMeta?.description ?: "Giọng tiếng Việt tự nhiên",
-                                    fontSize = 10.sp,
-                                    color = secondaryInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Chọn giọng VieNeu Nano",
-                                tint = IosBlue,
-                                modifier = Modifier.size(18.dp)
+                            Text(
+                                text = selectedVoiceMeta?.description ?: "Giọng tiếng Việt tự nhiên",
+                                fontSize = 10.sp,
+                                color = secondaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    Neo3DDropdownMenu(
-                        expanded = voiceDropdownExpanded,
-                        onDismissRequest = { voiceDropdownExpanded = false },
-                        containerColor = itemBg
-                    ) {
-                        voices.forEach { voice ->
-                            val isSelected = voice.name == readerPrefs.vieNeuVoiceName
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Text(
-                                                    text = voice.name,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                    color = if (isSelected) IosBlue else primaryInk,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
-                                                )
-                                                if (voice.isCustom) {
-                                                    Text(
-                                                        text = "Clone",
-                                                        fontSize = 8.5.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = Color.White,
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(5.dp))
-                                                            .background(IosGreen)
-                                                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = voice.description,
-                                                fontSize = 10.sp,
-                                                color = secondaryInk,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (voice.isCustom) {
-                                            IconButton(
-                                                onClick = {
-                                                    onDeleteCustomVoice(voice.name)
-                                                },
-                                                modifier = Modifier
-                                                    .size(28.dp)
-                                                    .testTag("vieneu_delete_custom_voice_${voice.name}")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "Xóa giọng tự tạo ${voice.name}",
-                                                    tint = IosRed,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = IosBlue,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    onSelectVoice(voice.name)
-                                    voiceDropdownExpanded = false
-                                }
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Mở thư viện giọng VieNeu",
+                            tint = IosBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
 
                 // Nút nghe thử / dừng giọng AI đang chọn
                 NeoBrutalistPressBox(
                     onClick = {
+                        val effectiveSteps = selectedVoiceMeta?.preferredSteps ?: readerPrefs.vieNeuSteps
                         onPreviewVoice(
                             readerPrefs.vieNeuVoiceName,
-                            readerPrefs.vieNeuSteps,
+                            effectiveSteps,
                             effectiveSpeed
                         )
                     },
@@ -759,332 +689,441 @@ fun VieNeuNanoSettingsSection(
             }
         }
 
-        // 2.5 KHỐI NHÂN BẢN GIỌNG ĐỌC TỪ TỆP ÂM THANH (IMPORT -> TẠO -> NGHE THỬ -> LƯU)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(itemBg)
-                .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
-                .padding(10.dp)
-                .testTag("vieneu_voice_clone_card"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Nhân bản giọng đọc mới (Voice Clone)",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = primaryInk
-                )
-                Text(
-                    text = "Import âm thanh mẫu (5–30s), bấm Tạo rồi Nghe thử và Lưu để đọc sách.",
-                    fontSize = 10.sp,
-                    lineHeight = 13.5.sp,
-                    color = secondaryInk
-                )
-            }
+        // 2.5 KHỐI NHÂN BẢN GIỌNG ĐỌC MỚI — CHỈ HIỂN THỊ TRONG STUDIO (bỏ khỏi Cài đặt nghe sách!)
+        if (showVoiceCloning) {
+            val tuningUnlocked = cloneState.isTuningUnlocked
 
-            // Nút IMPORT ở trên cùng
-            NeoBrutalistPressBox(
-                onClick = {
-                    if (!cloneState.isCloning) {
-                        cloneAudioPicker.launch(arrayOf("audio/*"))
-                    }
-                },
-                isPill = false,
-                cornerRadius = 11.dp,
-                shadowOffset = 2.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = if (cloneState.importedUri != null) IosBlue.copy(alpha = 0.13f) else cardBg,
-                borderColor = if (cloneState.importedUri != null) IosBlue else borderCol,
-                shadowColor = shadowCol,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("vieneu_clone_import_button")
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(itemBg)
+                    .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
+                    .padding(10.dp)
+                    .testTag("vieneu_voice_clone_card"),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (cloneState.importedUri != null) Icons.Rounded.AudioFile else Icons.Rounded.FileUpload,
-                        contentDescription = "Import tệp âm thanh giọng mẫu",
-                        tint = IosBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (cloneState.importedFileName != null) {
-                            "Đã chọn: ${cloneState.importedFileName}"
-                        } else {
-                            "Import âm thanh giọng mẫu"
-                        },
+                        text = "Nhân bản giọng đọc mới (Voice Clone)",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (cloneState.importedUri != null) IosBlue else primaryInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = primaryInk
+                    )
+                    Text(
+                        text = "Import âm thanh mẫu (5–30s) để mở khóa chọn bước (8/12/16) & lọc ồn, sau đó bấm Tạo → Nghe thử → Lưu.",
+                        fontSize = 10.sp,
+                        lineHeight = 13.5.sp,
+                        color = secondaryInk
                     )
                 }
-            }
 
-            // Ô đặt tên giọng đọc mới (hiện ngay khi đã import tệp âm thanh)
-            if (cloneState.importedUri != null) {
-                OutlinedTextField(
-                    value = cloneState.customVoiceName,
-                    onValueChange = onUpdateCloneVoiceName,
-                    enabled = !cloneState.isCloning,
-                    singleLine = true,
-                    label = {
-                        Text(
-                            text = "Tên giọng đọc mới",
-                            fontSize = 11.sp
-                        )
+                // Nút IMPORT ở trên cùng
+                NeoBrutalistPressBox(
+                    onClick = {
+                        if (!cloneState.isCloning) {
+                            cloneAudioPicker.launch(arrayOf("audio/*"))
+                        }
                     },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = IosBlue,
-                        unfocusedBorderColor = borderCol.copy(alpha = 0.6f),
-                        focusedLabelColor = IosBlue,
-                        unfocusedLabelColor = secondaryInk
-                    ),
+                    isPill = false,
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.dp,
+                    pressDepth = 2.dp,
+                    borderWidth = 1.5.dp,
+                    containerColor = if (cloneState.importedUri != null) IosBlue.copy(alpha = 0.13f) else cardBg,
+                    borderColor = if (cloneState.importedUri != null) IosBlue else borderCol,
+                    shadowColor = shadowCol,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("vieneu_clone_name_input")
-                )
-            }
-
-            // Thanh tiến trình khi đang Tạo giọng
-            if (cloneState.isCloning) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = cloneState.cloneStatusText ?: "Đang trích xuất đặc trưng giọng đọc...",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = IosBlue,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    LinearProgressIndicator(
-                        progress = { cloneState.cloneProgress.coerceIn(0f, 1f) },
+                        .testTag("vieneu_clone_import_button")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = IosBlue,
-                        trackColor = borderCol.copy(alpha = 0.2f)
-                    )
-                }
-            } else if (!cloneState.errorMessage.isNullOrBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = null,
-                        tint = IosRed,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = cloneState.errorMessage,
-                        fontSize = 10.sp,
-                        color = IosRed,
-                        lineHeight = 13.5.sp
-                    )
-                }
-            } else if (cloneState.draftReady && !cloneState.cloneStatusText.isNullOrBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = IosGreen,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = cloneState.cloneStatusText,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = IosGreen
-                    )
-                }
-            }
-
-            // Hàng 3 nút phía dưới: [ Tạo ]  [ Nghe thử ]  [ Lưu ]
-            // Nghe thử & Lưu chỉ SÁNG lên và cho phép bấm sau khi bấm Tạo hoàn tất (draftReady == true)!
-            val canCreate = cloneState.importedUri != null && !cloneState.isCloning
-            val postCreateActionsLit = cloneState.draftReady && !cloneState.isCloning
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                // 1. Nút TẠO
-                CloneActionTileButton(
-                    label = if (cloneState.isCloning) "Đang tạo" else "Tạo",
-                    icon = Icons.Rounded.AutoFixHigh,
-                    contentDescription = "Tạo giọng đọc nhân bản",
-                    enabled = canCreate,
-                    isLit = canCreate,
-                    isLoading = cloneState.isCloning,
-                    activeColor = IosBlue,
-                    inactiveBg = cardBg,
-                    borderCol = borderCol,
-                    shadowCol = shadowCol,
-                    inactiveInk = secondaryInk,
-                    onClick = onCreateClonedVoice,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("vieneu_clone_create_button")
-                )
-
-                // 2. Nút NGHE THỬ (chỉ sáng lên sau khi Tạo xong!)
-                CloneActionTileButton(
-                    label = if (isPreviewingCloneDraft) "Dừng" else "Nghe thử",
-                    icon = if (isPreviewingCloneDraft) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPreviewingCloneDraft) "Dừng nghe thử giọng vừa tạo" else "Nghe thử giọng vừa tạo",
-                    enabled = postCreateActionsLit,
-                    isLit = postCreateActionsLit,
-                    isLoading = isPreviewingCloneDraft && isSynthesizingAi,
-                    activeColor = if (isPreviewingCloneDraft) IosRed else IosBlue,
-                    inactiveBg = cardBg,
-                    borderCol = borderCol,
-                    shadowCol = shadowCol,
-                    inactiveInk = secondaryInk,
-                    onClick = {
-                        onPreviewCloneDraft(readerPrefs.vieNeuSteps, effectiveSpeed)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("vieneu_clone_preview_button")
-                )
-
-                // 3. Nút LƯU (chỉ sáng lên sau khi Tạo xong!)
-                CloneActionTileButton(
-                    label = "Lưu",
-                    icon = Icons.Rounded.Save,
-                    contentDescription = "Lưu giọng đọc mới",
-                    enabled = postCreateActionsLit,
-                    isLit = postCreateActionsLit,
-                    isLoading = false,
-                    activeColor = IosGreen,
-                    inactiveBg = cardBg,
-                    borderCol = borderCol,
-                    shadowCol = shadowCol,
-                    inactiveInk = secondaryInk,
-                    onClick = onSaveClonedVoice,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("vieneu_clone_save_button")
-                )
-            }
-        }
-
-        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
-
-        // 3. Số bước Euler ODE (Tốc độ sinh giọng CPU vs Độ mượt)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = IosBlue,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Chất lượng sinh giọng (Bước Euler)",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk
-                    )
-                }
-                Text(
-                    text = "${readerPrefs.vieNeuSteps} bước",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = IosBlue
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val options = listOf(
-                    6 to "Nhanh",
-                    8 to "Cân bằng",
-                    12 to "Mượt",
-                    16 to "Chuẩn"
-                )
-                options.forEach { (stepVal, label) ->
-                    val selected = readerPrefs.vieNeuSteps == stepVal
-                    NeoBrutalistPressBox(
-                        onClick = { onSelectSteps(stepVal) },
-                        isPill = false,
-                        cornerRadius = 10.dp,
-                        shadowOffset = 2.dp,
-                        pressDepth = 1.dp,
-                        borderWidth = 1.2.dp,
-                        containerColor = if (selected) IosBlue else itemBg,
-                        borderColor = borderCol,
-                        shadowColor = shadowCol,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("vieneu_steps_$stepVal")
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "$stepVal",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (selected) Color.White else primaryInk
-                            )
-                            Text(
-                                text = label,
-                                fontSize = 9.sp,
-                                color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
-                                maxLines = 1
-                            )
-                        }
+                        Icon(
+                            imageVector = if (cloneState.importedUri != null) Icons.Rounded.AudioFile else Icons.Rounded.FileUpload,
+                            contentDescription = "Import tệp âm thanh giọng mẫu",
+                            tint = IosBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text(
+                            text = if (cloneState.importedFileName != null) {
+                                "Đã chọn: ${cloneState.importedFileName}"
+                            } else {
+                                "Import âm thanh giọng mẫu"
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (cloneState.importedUri != null) IosBlue else primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
+
+                // Ô đặt tên giọng đọc mới (hiện ngay khi đã import tệp âm thanh)
+                if (cloneState.importedUri != null) {
+                    OutlinedTextField(
+                        value = cloneState.customVoiceName,
+                        onValueChange = onUpdateCloneVoiceName,
+                        enabled = !cloneState.isCloning,
+                        singleLine = true,
+                        label = {
+                            Text(
+                                text = "Tên giọng đọc mới",
+                                fontSize = 11.sp
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryInk
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = IosBlue,
+                            unfocusedBorderColor = borderCol.copy(alpha = 0.6f),
+                            focusedLabelColor = IosBlue,
+                            unfocusedLabelColor = secondaryInk
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vieneu_clone_name_input")
+                    )
+                }
+
+                // KHỐI TINH CHỈNH TẠO GIỌNG: CHỈ SÁNG KHI ĐÃ IMPORT ÂM THANH — TỐI LẠI SAU KHI LƯU!
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (tuningUnlocked) 1f else 0.38f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(cardBg)
+                        .border(
+                            width = 1.2.dp,
+                            color = if (tuningUnlocked) IosBlue.copy(alpha = 0.6f) else borderCol.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(11.dp)
+                        )
+                        .padding(9.dp)
+                        .testTag("vieneu_clone_tuning_box"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (tuningUnlocked) Icons.Rounded.GraphicEq else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = if (tuningUnlocked) IosBlue else secondaryInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Chất lượng tạo giọng (Bước 8 / 12 / 16)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (tuningUnlocked) primaryInk else secondaryInk
+                            )
+                        }
+                        Text(
+                            text = if (tuningUnlocked) "${cloneState.cloneSteps} bước" else "Chờ import",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (tuningUnlocked) IosBlue else secondaryInk
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val stepOptions = listOf(
+                            Triple(8, "Nhanh", "1 đoạn · nhẹ"),
+                            Triple(12, "Mượt", "2 đoạn · cân bằng"),
+                            Triple(16, "Chi tiết", "3 đoạn · nét nhất")
+                        )
+                        stepOptions.forEach { (stepVal, title, sub) ->
+                            val selected = cloneState.cloneSteps == stepVal
+                            if (tuningUnlocked) {
+                                NeoBrutalistPressBox(
+                                    onClick = { onSelectCloneSteps(stepVal) },
+                                    isPill = false,
+                                    cornerRadius = 10.dp,
+                                    shadowOffset = 2.dp,
+                                    pressDepth = 1.dp,
+                                    borderWidth = 1.2.dp,
+                                    containerColor = if (selected) IosBlue else itemBg,
+                                    borderColor = borderCol,
+                                    shadowColor = shadowCol,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("vieneu_clone_steps_$stepVal")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp, horizontal = 3.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "$stepVal bước",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (selected) Color.White else primaryInk
+                                        )
+                                        Text(
+                                            text = title,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) Color.White.copy(alpha = 0.92f) else IosBlue,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = sub,
+                                            fontSize = 8.5.sp,
+                                            color = if (selected) Color.White.copy(alpha = 0.80f) else secondaryInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            } else {
+                                // Khóa tối khi chưa import hoặc sau khi Lưu xong
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(itemBg)
+                                        .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .padding(vertical = 6.dp, horizontal = 3.dp)
+                                        .testTag("vieneu_clone_steps_$stepVal"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "$stepVal bước",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = secondaryInk
+                                        )
+                                        Text(
+                                            text = title,
+                                            fontSize = 9.sp,
+                                            color = secondaryInk,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Công tắc Lọc tạp âm & khử ồn giọng mẫu (AI Denoiser + STFT Wiener DSP + HPF 90 Hz)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(itemBg)
+                            .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = tuningUnlocked) {
+                                onToggleCloneDenoise(!cloneState.cloneDenoiseEnabled)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                            .testTag("vieneu_clone_denoise_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Lọc tạp âm & khử ồn giọng mẫu",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (tuningUnlocked) primaryInk else secondaryInk
+                            )
+                            Text(
+                                text = when {
+                                    !tuningUnlocked -> "Sẽ sáng lên sau khi Import tệp giọng mẫu"
+                                    cloneState.cloneDenoiseEnabled -> "Đang bật: AI Denoiser + Wiener DSP + Cắt ù 90 Hz"
+                                    else -> "Đang tắt: Giữ nguyên tệp âm thanh gốc"
+                                },
+                                fontSize = 9.5.sp,
+                                color = if (tuningUnlocked && cloneState.cloneDenoiseEnabled) IosGreen else secondaryInk,
+                                lineHeight = 13.sp
+                            )
+                        }
+                        Switch(
+                            checked = cloneState.cloneDenoiseEnabled,
+                            onCheckedChange = { if (tuningUnlocked) onToggleCloneDenoise(it) },
+                            enabled = tuningUnlocked,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = IosGreen,
+                                disabledCheckedThumbColor = Color.White,
+                                disabledCheckedTrackColor = secondaryInk.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.testTag("vieneu_clone_denoise_switch")
+                        )
+                    }
+                }
+
+                // Cảnh báo nhẹ nếu người dùng đổi bước/lọc ồn sau khi đã Tạo xong
+                if (cloneState.needsRecreateForNewSettings && !cloneState.isCloning) {
+                    Text(
+                        text = "Bạn vừa đổi thiết lập (${cloneState.cloneSteps} bước • ${if (cloneState.cloneDenoiseEnabled) "Lọc ồn" else "Âm gốc"}). Bấm Tạo lại để áp dụng hoàn toàn vào đặc trưng giọng!",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = IosOrange,
+                        lineHeight = 13.sp
+                    )
+                }
+
+                // Thanh tiến trình khi đang Tạo giọng
+                if (cloneState.isCloning) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = cloneState.cloneStatusText ?: "Đang trích xuất đặc trưng giọng đọc...",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IosBlue,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LinearProgressIndicator(
+                            progress = { cloneState.cloneProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = IosBlue,
+                            trackColor = borderCol.copy(alpha = 0.2f)
+                        )
+                    }
+                } else if (!cloneState.errorMessage.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = IosRed,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = cloneState.errorMessage,
+                            fontSize = 10.sp,
+                            color = IosRed,
+                            lineHeight = 13.5.sp
+                        )
+                    }
+                } else if (cloneState.draftReady && !cloneState.cloneStatusText.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = IosGreen,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = cloneState.cloneStatusText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IosGreen,
+                            lineHeight = 13.5.sp
+                        )
+                    }
+                }
+
+                // Hàng 3 nút phía dưới: [ Tạo ]  [ Nghe thử ]  [ Lưu ]
+                val canCreate = cloneState.importedUri != null && !cloneState.isCloning
+                val postCreateActionsLit = cloneState.draftReady && !cloneState.isCloning
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    // 1. Nút TẠO / TẠO LẠI
+                    CloneActionTileButton(
+                        label = when {
+                            cloneState.isCloning -> "Đang tạo"
+                            cloneState.needsRecreateForNewSettings -> "Tạo lại"
+                            else -> "Tạo"
+                        },
+                        icon = Icons.Rounded.AutoFixHigh,
+                        contentDescription = "Tạo giọng đọc nhân bản",
+                        enabled = canCreate,
+                        isLit = canCreate,
+                        isLoading = cloneState.isCloning,
+                        activeColor = if (cloneState.needsRecreateForNewSettings) IosOrange else IosBlue,
+                        inactiveBg = cardBg,
+                        borderCol = borderCol,
+                        shadowCol = shadowCol,
+                        inactiveInk = secondaryInk,
+                        onClick = onCreateClonedVoice,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vieneu_clone_create_button")
+                    )
+
+                    // 2. Nút NGHE THỬ (dùng đúng số bước 8/12/16 đang chọn!)
+                    CloneActionTileButton(
+                        label = if (isPreviewingCloneDraft) "Dừng" else "Nghe thử",
+                        icon = if (isPreviewingCloneDraft) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPreviewingCloneDraft) "Dừng nghe thử giọng vừa tạo" else "Nghe thử giọng vừa tạo",
+                        enabled = postCreateActionsLit,
+                        isLit = postCreateActionsLit,
+                        isLoading = isPreviewingCloneDraft && isSynthesizingAi,
+                        activeColor = if (isPreviewingCloneDraft) IosRed else IosBlue,
+                        inactiveBg = cardBg,
+                        borderCol = borderCol,
+                        shadowCol = shadowCol,
+                        inactiveInk = secondaryInk,
+                        onClick = {
+                            onPreviewCloneDraft(cloneState.cloneSteps, effectiveSpeed)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vieneu_clone_preview_button")
+                    )
+
+                    // 3. Nút LƯU (lưu giọng & khóa tối lại phần chỉnh bước/lọc ồn!)
+                    CloneActionTileButton(
+                        label = "Lưu",
+                        icon = Icons.Rounded.Save,
+                        contentDescription = "Lưu giọng đọc mới",
+                        enabled = postCreateActionsLit,
+                        isLit = postCreateActionsLit,
+                        isLoading = false,
+                        activeColor = IosGreen,
+                        inactiveBg = cardBg,
+                        borderCol = borderCol,
+                        shadowCol = shadowCol,
+                        inactiveInk = secondaryInk,
+                        onClick = onSaveClonedVoice,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vieneu_clone_save_button")
+                    )
+                }
             }
-            Text(
-                text = "Mặc định 12 bước cho giọng trong và mượt. Chọn 8 bước nếu máy cấu hình nhẹ.",
-                fontSize = 9.5.sp,
-                color = secondaryInk
-            )
         }
 
         HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
 
-        // 3b. Độ thanh thoát giọng đọc (CFG) & Bộ lọc trong giọng (Clarity EQ 24 kHz)
+        // 3. Độ thanh thoát giọng đọc (CFG)
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1163,48 +1202,11 @@ fun VieNeuNanoSettingsSection(
                     }
                 }
             }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(itemBg)
-                    .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .clickable { onToggleClarityBoost(!readerPrefs.vieNeuClarityBoost) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .testTag("vieneu_clarity_eq_row"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = "Lọc trong giọng (Clarity EQ)",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk
-                    )
-                    Text(
-                        text = "Khử âm đục 260 Hz & tăng độ thoáng âm sắc 24 kHz",
-                        fontSize = 9.5.sp,
-                        color = secondaryInk,
-                        lineHeight = 13.sp
-                    )
-                }
-                Switch(
-                    checked = readerPrefs.vieNeuClarityBoost,
-                    onCheckedChange = onToggleClarityBoost,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = IosBlue
-                    ),
-                    modifier = Modifier.testTag("vieneu_clarity_eq_switch")
-                )
-            }
         }
 
         HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
 
-        // 4. Tốc độ đọc & Nhịp nghỉ giữa các câu
+        // 4. Tốc độ đọc & Độ ngắt nghỉ giữa các câu
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1237,7 +1239,7 @@ fun VieNeuNanoSettingsSection(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Ngắt nghỉ giữa câu", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryInk)
+                Text("Độ ngắt nghỉ giữa câu", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryInk)
                 Text(
                     text = "${readerPrefs.sentencePauseMs} ms",
                     fontSize = 11.sp,
@@ -1263,6 +1265,31 @@ fun VieNeuNanoSettingsSection(
                     .testTag("vieneu_pause_slider")
             )
         }
+    }
+
+    // Cửa sổ nổi khối 3D bo tròn: Thư viện giọng VieNeu (có tìm kiếm + lọc + nghe thử + xóa 2 lần chạm)
+    if (showVoiceLibraryDialog) {
+        VieNeuVoiceLibraryDialog(
+            voices = voices,
+            selectedVoiceName = readerPrefs.vieNeuVoiceName,
+            onSelectVoice = { voiceName ->
+                onSelectVoice(voiceName)
+                showVoiceLibraryDialog = false
+            },
+            onDismiss = { showVoiceLibraryDialog = false },
+            activePreviewTag = activePreviewTag,
+            isSynthesizingAi = isSynthesizingAi,
+            onPreviewVoice = if (isReady) { voice ->
+                val stepsForVoice = voice.preferredSteps ?: readerPrefs.vieNeuSteps
+                val tag = "library_preview_${voice.name}"
+                if (onPreviewLibraryVoice != null) {
+                    onPreviewLibraryVoice(voice.name, stepsForVoice, effectiveSpeed, tag)
+                } else {
+                    onPreviewVoice(voice.name, stepsForVoice, effectiveSpeed)
+                }
+            } else null,
+            onDeleteCustomVoice = onDeleteCustomVoice
+        )
     }
 }
 
@@ -1327,7 +1354,7 @@ private fun CloneActionTileButton(
             }
         }
     } else {
-        // Trạng thái mờ / tắt (chưa sáng) cho đến khi bấm Tạo xong
+        // Trạng thái mờ / tắt (chưa sáng)
         Box(
             modifier = modifier
                 .alpha(0.42f)

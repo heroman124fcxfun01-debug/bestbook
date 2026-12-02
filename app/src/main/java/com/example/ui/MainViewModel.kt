@@ -233,15 +233,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addCustomReplaceRule(findText: String, replaceText: String) {
         if (findText.isEmpty()) return
         _customReplaceRules.value = customReplaceManager.addRule(findText, replaceText)
+        com.example.audio.VietnameseTtsTextNormalizer.invalidateLibraryRulesCache()
     }
 
     fun deleteCustomReplaceRule(id: String) {
         _customReplaceRules.value = customReplaceManager.removeRule(id)
+        com.example.audio.VietnameseTtsTextNormalizer.invalidateLibraryRulesCache()
     }
 
     fun setErrorMemoryAutoApply(enabled: Boolean) {
         errorMemoryManager.setAutoApplyEnabled(enabled)
         _errorMemoryAutoApply.value = enabled
+        com.example.audio.VietnameseTtsTextNormalizer.invalidateLibraryRulesCache()
     }
 
     fun clearStatusToast() {
@@ -274,6 +277,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _errorMemoryRuleCount.value = outcome.totalRulesCount
+            if (outcome.newRulesAdded > 0) {
+                com.example.audio.VietnameseTtsTextNormalizer.invalidateLibraryRulesCache()
+            }
             _statusToastMessage.value = if (outcome.newRulesAdded > 0) {
                 "Đã ghi nhớ thêm ${outcome.newRulesAdded} lỗi mới (Tổng: ${outcome.totalRulesCount} lỗi)"
             } else {
@@ -305,6 +311,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _errorMemoryRuleCount.value = result.totalRulesCount
+            if (result.importedNewCount > 0) {
+                com.example.audio.VietnameseTtsTextNormalizer.invalidateLibraryRulesCache()
+            }
             _statusToastMessage.value = when {
                 result.importedNewCount > 0 && result.skippedDuplicateCount > 0 ->
                     "Đã nhập thêm ${result.importedNewCount} lỗi mới (bỏ qua ${result.skippedDuplicateCount} trùng lặp)"
@@ -336,7 +345,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _homeErrorBanner.value = null
         val inspected = FilePathResolver.inspectSourceFile(appContext, uri)
         if (inspected == null) {
-            _homeErrorBanner.value = "Vui lòng chọn tệp định dạng .epub hoặc .pdf hợp lệ."
+            _homeErrorBanner.value = "Vui lòng chọn tệp sách chữ (.epub, .pdf, .txt, .mobi, .azw3, .fb2)."
+            return
+        }
+        if (inspected.fileType.isComic) {
+            _homeErrorBanner.value = "Truyện tranh (.cbz, .cbr) không chạy quét làm sạch chữ. Hãy nhập trực tiếp ở tab Thư viện."
             return
         }
 
@@ -470,10 +483,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _homeErrorBanner.value = null
         val validSources = uris.mapNotNull { uri ->
-            FilePathResolver.inspectSourceFile(appContext, uri)
+            FilePathResolver.inspectSourceFile(appContext, uri)?.takeIf { it.fileType.isTextBook }
         }
         if (validSources.isEmpty()) {
-            _homeErrorBanner.value = "Vui lòng chọn ít nhất một tệp .epub hoặc .pdf hợp lệ."
+            _homeErrorBanner.value = "Vui lòng chọn ít nhất một tệp sách chữ (.epub, .pdf, .txt, .mobi, .azw3, .fb2)."
             return
         }
 

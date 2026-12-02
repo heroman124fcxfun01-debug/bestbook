@@ -1,8 +1,52 @@
 package com.example.pipeline
 
-enum class InputFileType(val label: String) {
-    EPUB("EPUB"),
-    PDF("PDF")
+enum class InputFileType(
+    val label: String,
+    val extension: String,
+    val isComic: Boolean = false
+) {
+    EPUB("EPUB", "epub"),
+    PDF("PDF", "pdf"),
+    TXT("TXT", "txt"),
+    MOBI("MOBI", "mobi"),
+    AZW3("AZW3", "azw3"),
+    FB2("FB2", "fb2"),
+    CBZ("CBZ", "cbz", isComic = true),
+    CBR("CBR", "cbr", isComic = true);
+
+    val isTextBook: Boolean
+        get() = !isComic
+
+    val isNativeEpub: Boolean
+        get() = this == EPUB
+
+    companion object {
+        val SUPPORTED_EXTENSIONS_LABEL = ".epub, .pdf, .txt, .mobi, .azw3, .fb2, .cbz, .cbr"
+
+        fun fromFileNameOrMime(fileName: String?, mimeType: String? = null): InputFileType? {
+            val lowerName = fileName.orEmpty().trim().lowercase()
+            val lowerMime = mimeType.orEmpty().trim().lowercase()
+            return when {
+                lowerName.endsWith(".epub") -> EPUB
+                lowerName.endsWith(".pdf") -> PDF
+                lowerName.endsWith(".txt") -> TXT
+                lowerName.endsWith(".mobi") || lowerName.endsWith(".prc") -> MOBI
+                lowerName.endsWith(".azw3") || lowerName.endsWith(".kf8") -> AZW3
+                lowerName.endsWith(".fb2") || lowerName.endsWith(".fb2.zip") -> FB2
+                lowerName.endsWith(".cbz") -> CBZ
+                lowerName.endsWith(".cbr") -> CBR
+                lowerMime.contains("epub") -> EPUB
+                lowerMime == "application/pdf" || lowerMime.contains("pdf") -> PDF
+                lowerMime == "text/plain" -> TXT
+                lowerMime.contains("mobipocket") -> MOBI
+                lowerMime.contains("amazon.ebook") || lowerMime.contains("azw3") -> AZW3
+                lowerMime.contains("fictionbook") || lowerMime.contains("fb2") -> FB2
+                lowerMime.contains("comicbook+zip") || lowerMime.contains("x-cbz") -> CBZ
+                lowerMime.contains("comicbook-rar") || lowerMime.contains("x-cbr") -> CBR
+                else -> null
+            }
+        }
+    }
 }
 
 enum class SaveMode(val code: String) {

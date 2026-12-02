@@ -55,9 +55,42 @@ img {
   max-width: 100%;
   height: auto;
   display: block;
-  margin: 1em auto;
+  margin: 12px auto;
+}
+
+figure {
+  margin: 12px auto;
+  text-align: center;
+  page-break-inside: avoid;
+}
+
+figcaption {
+  font-size: 0.88em;
+  opacity: 0.78;
+  margin-top: 6px;
+  text-align: center;
 }
 """
+
+    /**
+     * Generates a strict EPUB/WebView CSS override block that forces every text node to render
+     * with the user's selected Vietnamese-complete typeface, eliminating mixed-stroke fallback.
+     */
+    fun buildFontOverrideCss(fontName: String, isSansSerif: Boolean = false): String {
+        val safeName = fontName.replace("\"", "").replace("'", "").trim().ifEmpty { "Literata" }
+        val fallback = if (isSansSerif) "sans-serif" else "serif"
+        return """
+            * {
+              font-family: "$safeName", $fallback !important;
+            }
+            img {
+              max-width: 100% !important;
+              height: auto !important;
+              display: block !important;
+              margin: 12px auto !important;
+            }
+        """.trimIndent()
+    }
 
     private val urlRegex = Regex(
         pattern = """(?i)(?:https?://[^\s<>"]+|www\.[^\s<>"]+|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|vn|net|org|info|xyz|top|site|online|vip|me|io|cc|tv|edu|gov|blog|club|pro)(?:\.[a-z]{2})?(?:/[^\s<>"]*)?)"""

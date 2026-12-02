@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.BitmapFactory
+import com.example.BuildConfig
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -208,7 +210,7 @@ fun LibraryInfoStatsDialog(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Lưu trữ 100% ngoại tuyến trên thiết bị",
+                        text = "BookTiflo — Phiên bản ${BuildConfig.VERSION_NAME} · Ngoại tuyến 100%",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -229,9 +231,20 @@ fun LibraryInfoStatsDialog(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val comicCount = books.count { it.isComic }
+                    val otherTextCount = (books.size - epubCount - pdfCount - comicCount).coerceAtLeast(0)
                     LibraryStatRow("Tổng số sách", "${books.size} cuốn")
-                    LibraryStatRow("Định dạng EPUB / PDF", "$epubCount EPUB · $pdfCount PDF")
-                    LibraryStatRow("Tổng số chương đã tách", "$totalChapters chương")
+                    LibraryStatRow(
+                        "Định dạng sách chữ",
+                        buildString {
+                            append("$epubCount EPUB · $pdfCount PDF")
+                            if (otherTextCount > 0) append(" · $otherTextCount khác")
+                        }
+                    )
+                    if (comicCount > 0) {
+                        LibraryStatRow("Truyện tranh (CBZ/CBR)", "$comicCount bộ")
+                    }
+                    LibraryStatRow("Tổng số chương / trang", "$totalChapters mục")
                     LibraryStatRow("Bộ sưu tập", "$collectionsCount bộ")
                 }
             }
@@ -578,25 +591,26 @@ fun PickCollectionForBookDialog(
 }
 
 /**
- * iOS Floating Dialog sequence for Book Library Import:
- * 1. AskCleanConfirmation: "Bạn có muốn dọn sách không?" (Không | Có)
- * 2. CleaningInProgress / ImportingDirect / FinalizingCleanImport: Spinning loader + live progress
- * 3. CleanCompleted: Green checkmark + "Sửa tiếp" | "OK"
- * 4. Error: Friendly error message
+ * Neo-3D Floating Dialog sequence for Unified 1-Layer Book Library Import:
+ * 1. ScanningInProgress: Live auto-scan progress bar (0%..100%) + "Hủy quét"
+ * 2. ScanCompletedChoice / BatchCompletedChoice: Green checkmark + "Lưu lại" | "Xong"
+ * 3. SaveModeSelection / BatchSaveModeSelection: "Lưu in đè tệp cũ" | "Lưu mới" + "Quay lại"
+ * 4. SavingAndImporting: Spinning progress while writing SAF storage & syncing 100% into Library
+ * 5. Error: Friendly message + "Lưu mới" recovery option when original file is read-only
  */
 @Composable
 fun LibraryImportFlowDialogs(
     flowState: LibraryImportFlowState,
-    cleaningProgressPercent: Int,
-    cleaningStatusMessage: String,
-    onConfirmClean: () -> Unit,
-    onConfirmNoClean: () -> Unit,
-    onConfirmBatchClean: () -> Unit = {},
-    onConfirmBatchNoClean: () -> Unit = {},
-    onCancelBatch: () -> Unit = {},
-    onCancelClean: () -> Unit,
-    onContinueEdit: () -> Unit,
-    onFinishOk: () -> Unit,
+    onChooseScanClean: () -> Unit = {},
+    onChooseSkipScan: () -> Unit = {},
+    onChooseKeepOriginal: () -> Unit = {},
+    onChooseConvertToEpub: () -> Unit = {},
+    onCancelScan: () -> Unit,
+    onFinishScanDone: () -> Unit,
+    onOpenSaveMode: () -> Unit,
+    onBackToCompleted: () -> Unit,
+    onSaveOverwriteOriginal: () -> Unit,
+    onSaveNewCopy: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -605,7 +619,18 @@ fun LibraryImportFlowDialogs(
     when (flowState) {
         is LibraryImportFlowState.Idle -> Unit
 
-        is LibraryImportFlowState.AskCleanConfirmation -> {
+        is LibraryImportFlowState.TextBookScanChoice -> {
+            val items = flowState.items
+            val titleLabel = if (items.size == 1) {
+                items.first().source.displayName
+            } else {
+                "${items.size} tệp sách chữ đã chọn"
+            }
+            val formatsBadge = items
+                .map { it.source.fileType.label }
+                .distinct()
+                .joinToString(" · ")
+
             IosFloatingDialog(onDismissRequest = onDismiss) {
                 Column(
                     modifier = Modifier
@@ -616,106 +641,21 @@ fun LibraryImportFlowDialogs(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
                             .background(accentBlue.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AutoFixHigh,
-                            contentDescription = null,
-                            tint = accentBlue,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    Text(
-                        text = "Bạn có muốn dọn sách không?",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Text(
-                        text = flowState.source.displayName,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentBlue,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Text(
-                        text = "Chọn \"Có\" để tự động dọn link rác, chuẩn hóa phông, khoảng trắng và chính tả trước khi lưu vào Thư viện sách.",
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Ios3DSurfacePillButton(
-                            text = "Không",
-                            height = 42.dp,
-                            recessed = true,
-                            onClick = onConfirmNoClean,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("library_import_no_clean_button")
-                        )
-
-                        Box(modifier = Modifier.weight(1f)) {
-                            IosPrimaryButton(
-                                text = "Có",
-                                height = 42.dp,
-                                onClick = onConfirmClean,
-                                modifier = Modifier.testTag("library_import_yes_clean_button")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        is LibraryImportFlowState.AskBatchCleanConfirmation -> {
-            val count = flowState.items.size
-            val previewNames = remember(flowState.items) {
-                val top = flowState.items.take(3).joinToString(", ") { it.second.displayName }
-                if (count > 3) "$top và ${count - 3} cuốn khác" else top
-            }
-            IosFloatingDialog(onDismissRequest = onDismiss) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(accentBlue.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoFixHigh,
-                            contentDescription = null,
+                            contentDescription = "Chọn cách nhập sách",
                             tint = accentBlue,
                             modifier = Modifier.size(24.dp)
                         )
                     }
 
                     Text(
-                        text = "Quét & nhập $count cuốn sách?",
+                        text = "Nhập sách vào Thư viện",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -723,7 +663,99 @@ fun LibraryImportFlowDialogs(
                     )
 
                     Text(
-                        text = previewNames,
+                        text = "$titleLabel ($formatsBadge)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentBlue,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (flowState.importedComicCount > 0) {
+                        Text(
+                            text = "Đã nạp thẳng ${flowState.importedComicCount} truyện tranh vào trình đọc ảnh.",
+                            fontSize = 11.5.sp,
+                            color = IosGreen,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Text(
+                        text = "Chọn \"Quét làm sạch\" để sửa lỗi tách chữ, chính tả và dọn rác, hoặc \"Không quét\" để nhập nhanh.",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    IosPrimaryButton(
+                        text = "Quét làm sạch",
+                        height = 48.dp,
+                        onClick = onChooseScanClean,
+                        modifier = Modifier.testTag("library_import_scan_clean_button")
+                    )
+
+                    Ios3DSurfacePillButton(
+                        text = "Không quét",
+                        height = 48.dp,
+                        onClick = onChooseSkipScan,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("library_import_skip_scan_button")
+                    )
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("library_import_choice_cancel_button")
+                    ) {
+                        Text(
+                            text = "Hủy",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        is LibraryImportFlowState.NonEpubFormatChoice -> {
+            val items = flowState.items
+            val nonEpubLabels = items
+                .filter { !it.source.fileType.isNativeEpub }
+                .map { it.source.fileType.label }
+                .distinct()
+                .joinToString(", ")
+            val hasPdf = items.any { it.source.fileType == com.example.pipeline.InputFileType.PDF }
+            val titleLabel = if (items.size == 1) {
+                items.first().source.displayName
+            } else {
+                "${items.size} tệp ($nonEpubLabels)"
+            }
+
+            IosFloatingDialog(onDismissRequest = onDismiss) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Chọn định dạng khi nhập",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = titleLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = accentBlue,
@@ -733,47 +765,70 @@ fun LibraryImportFlowDialogs(
                     )
 
                     Text(
-                        text = "Chọn \"Có, dọn tự động\" để làm sạch toàn bộ $count cuốn trước khi lưu vào Thư viện, hoặc \"Không\" để nhập trực tiếp.",
+                        text = if (hasPdf) {
+                            "Giữ nguyên định dạng gốc (giữ nguyên trang gốc đối với PDF) hoặc chuyển sang EPUB tiêu chuẩn không qua bộ lọc sửa chữ."
+                        } else {
+                            "Giữ nguyên định dạng gốc ($nonEpubLabels) để đọc trực tiếp hoặc chuyển sang EPUB tiêu chuẩn không qua bộ lọc sửa chữ."
+                        },
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    IosPrimaryButton(
+                        text = "Giữ nguyên file đọc",
+                        height = 48.dp,
+                        onClick = onChooseKeepOriginal,
+                        modifier = Modifier.testTag("library_import_keep_original_button")
+                    )
+
+                    Ios3DSurfacePillButton(
+                        text = "Chuyển thành EPUB",
+                        height = 48.dp,
+                        onClick = onChooseConvertToEpub,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("library_import_convert_epub_button")
+                    )
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("library_import_format_cancel_button")
                     ) {
-                        Ios3DSurfacePillButton(
-                            text = "Không",
-                            height = 42.dp,
-                            recessed = true,
-                            onClick = onConfirmBatchNoClean,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("library_batch_no_clean_button")
+                        Text(
+                            text = "Hủy",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-
-                        Box(modifier = Modifier.weight(1.3f)) {
-                            IosPrimaryButton(
-                                text = "Có, dọn tự động",
-                                height = 42.dp,
-                                onClick = onConfirmBatchClean,
-                                modifier = Modifier.testTag("library_batch_yes_clean_button")
-                            )
-                        }
                     }
                 }
             }
         }
 
-        is LibraryImportFlowState.BatchProcessing -> {
-            val overallProgress = ((flowState.currentIndex.toFloat() + flowState.currentBookProgress) /
-                flowState.totalCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-            val overallPercent = (overallProgress * 100f).toInt().coerceIn(0, 100)
+        is LibraryImportFlowState.ScanningInProgress -> {
+            val isBatch = flowState.totalCount > 1
+            val overallProgress = if (isBatch) {
+                ((flowState.currentIndex.toFloat() + flowState.progressFraction) /
+                    flowState.totalCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            } else {
+                flowState.progressFraction.coerceIn(0f, 1f)
+            }
+            val displayPercent = (overallProgress * 100f).toInt().coerceIn(0, 100)
+            val headerTitle = when {
+                flowState.isFormatConversionOnly && isBatch ->
+                    "Đang chuyển sang EPUB ${flowState.currentIndex + 1}/${flowState.totalCount}"
+                flowState.isFormatConversionOnly ->
+                    "Đang chuyển đổi sang EPUB…"
+                isBatch ->
+                    "Đang tự động quét sách ${flowState.currentIndex + 1}/${flowState.totalCount}"
+                else ->
+                    "Đang tự động quét & làm sạch…"
+            }
 
             IosFloatingDialog(onDismissRequest = {}) {
                 Column(
@@ -786,17 +841,13 @@ fun LibraryImportFlowDialogs(
                     CircularProgressIndicator(
                         modifier = Modifier
                             .size(38.dp)
-                            .testTag("library_batch_spinner"),
+                            .testTag("library_auto_clean_spinner"),
                         strokeWidth = 3.2.dp,
                         color = accentBlue
                     )
 
                     Text(
-                        text = if (flowState.isCleaning) {
-                            "Đang dọn sách ${flowState.currentIndex + 1}/${flowState.totalCount}"
-                        } else {
-                            "Đang nhập sách ${flowState.currentIndex + 1}/${flowState.totalCount}"
-                        },
+                        text = headerTitle,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -804,7 +855,7 @@ fun LibraryImportFlowDialogs(
                     )
 
                     Text(
-                        text = flowState.currentBookName,
+                        text = flowState.bookName,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = accentBlue,
@@ -838,7 +889,7 @@ fun LibraryImportFlowDialogs(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "$overallPercent%",
+                            text = "$displayPercent%",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = accentBlue
@@ -846,12 +897,14 @@ fun LibraryImportFlowDialogs(
                     }
 
                     TextButton(
-                        onClick = onCancelBatch,
-                        modifier = Modifier.testTag("library_batch_cancel_button")
+                        onClick = onCancelScan,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("library_cancel_auto_clean_button")
                     ) {
                         Text(
-                            text = "Hủy quét hàng loạt",
-                            fontSize = 12.sp,
+                            text = if (flowState.isFormatConversionOnly) "Hủy" else "Hủy quét",
+                            fontSize = 13.sp,
                             color = IosRed,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -860,8 +913,9 @@ fun LibraryImportFlowDialogs(
             }
         }
 
-        is LibraryImportFlowState.BatchCompleted -> {
-            IosFloatingDialog(onDismissRequest = onFinishOk) {
+        is LibraryImportFlowState.ScanCompletedChoice -> {
+            val item = flowState.stagedItem
+            IosFloatingDialog(onDismissRequest = onDismiss) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -878,200 +932,14 @@ fun LibraryImportFlowDialogs(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
+                            contentDescription = "Quét hoàn tất",
                             tint = IosGreen,
                             modifier = Modifier.size(28.dp)
                         )
                     }
 
                     Text(
-                        text = when {
-                            flowState.wasCancelled -> "Đã dừng quét hàng loạt"
-                            flowState.wasCleaned -> "Đã dọn & thêm sách xong!"
-                            else -> "Đã nhập sách vào Thư viện!"
-                        },
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-
-                    val summaryText = buildString {
-                        append("Thành công ${flowState.successCount}/${flowState.totalCount} cuốn sách")
-                        if (flowState.wasCleaned && flowState.totalFixes > 0) {
-                            append(" · Đã tự động sửa ${flowState.totalFixes} lỗi")
-                        }
-                        if (flowState.failedCount > 0) {
-                            append(" · ${flowState.failedCount} tệp lỗi")
-                        }
-                    }
-
-                    Text(
-                        text = summaryText,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    IosPrimaryButton(
-                        text = "OK",
-                        height = 42.dp,
-                        onClick = onFinishOk,
-                        modifier = Modifier.testTag("library_batch_ok_button")
-                    )
-                }
-            }
-        }
-
-        is LibraryImportFlowState.ImportingDirect -> {
-            IosFloatingDialog(onDismissRequest = {}) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(34.dp),
-                        strokeWidth = 3.dp,
-                        color = accentBlue
-                    )
-                    Text(
-                        text = "Đang thêm sách vào thư viện…",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = flowState.fileName,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        is LibraryImportFlowState.CleaningInProgress,
-        is LibraryImportFlowState.FinalizingCleanImport -> {
-            val isFinalizing = flowState is LibraryImportFlowState.FinalizingCleanImport
-            val displayPercent = if (isFinalizing) 100 else cleaningProgressPercent
-            val displayTitle = if (isFinalizing) {
-                "Đang lưu vào Thư viện sách…"
-            } else {
-                "Đang tự động dọn sách…"
-            }
-            val displaySubtitle = if (isFinalizing) {
-                (flowState as LibraryImportFlowState.FinalizingCleanImport).bookTitle
-            } else {
-                cleaningStatusMessage.ifBlank { "Đang phân tích và làm sạch nội dung…" }
-            }
-
-            IosFloatingDialog(onDismissRequest = {}) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("library_auto_clean_spinner"),
-                        strokeWidth = 3.2.dp,
-                        color = accentBlue
-                    )
-
-                    Text(
-                        text = displayTitle,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-
-                    LinearProgressIndicator(
-                        progress = { (displayPercent / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = accentBlue,
-                        trackColor = accentBlue.copy(alpha = 0.16f)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = displaySubtitle,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "$displayPercent%",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = accentBlue
-                        )
-                    }
-
-                    if (!isFinalizing) {
-                        TextButton(
-                            onClick = onCancelClean,
-                            modifier = Modifier.testTag("library_cancel_auto_clean_button")
-                        ) {
-                            Text(
-                                text = "Hủy quét",
-                                fontSize = 12.sp,
-                                color = IosRed,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        is LibraryImportFlowState.CleanCompleted -> {
-            IosFloatingDialog(onDismissRequest = onFinishOk) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(if (isDark) IosGreen.copy(alpha = 0.18f) else IosGreenSoft),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = IosGreen,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    Text(
-                        text = "Đã dọn sách xong!",
+                        text = "Quét & làm sạch hoàn tất!",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1079,24 +947,28 @@ fun LibraryImportFlowDialogs(
                     )
 
                     Text(
-                        text = flowState.book.title,
+                        text = item.workspace.bookTitle,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = accentBlue,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
                     )
 
                     Text(
-                        text = if (flowState.totalFixes > 0) {
-                            "Đã tự động sửa ${flowState.totalFixes} lỗi và thêm sẵn vào Thư viện sách."
-                        } else {
-                            "Nội dung đã chuẩn sạch và được thêm sẵn vào Thư viện sách."
-                        },
+                        text = item.statsSummary,
                         fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        lineHeight = 17.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = "Chọn \"Xong\" để thêm thẳng vào Thư viện, hoặc \"Lưu lại\" để xuất tệp sạch ra bộ nhớ máy rồi đồng bộ.",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         textAlign = TextAlign.Center
                     )
 
@@ -1108,23 +980,242 @@ fun LibraryImportFlowDialogs(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Ios3DSurfacePillButton(
-                            text = "Sửa tiếp",
-                            height = 42.dp,
-                            onClick = onContinueEdit,
+                            text = "Lưu lại",
+                            height = 48.dp,
+                            onClick = onOpenSaveMode,
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("library_clean_continue_edit_button")
+                                .testTag("library_scan_save_button")
                         )
 
                         Box(modifier = Modifier.weight(1f)) {
                             IosPrimaryButton(
-                                text = "OK",
-                                height = 42.dp,
-                                onClick = onFinishOk,
-                                modifier = Modifier.testTag("library_clean_ok_button")
+                                text = "Xong",
+                                height = 48.dp,
+                                onClick = onFinishScanDone,
+                                modifier = Modifier.testTag("library_scan_done_button")
                             )
                         }
                     }
+                }
+            }
+        }
+
+        is LibraryImportFlowState.BatchCompletedChoice -> {
+            val cleanedCount = flowState.stagedItems.size
+            val summaryText = buildString {
+                append("Đã quét sạch $cleanedCount/${flowState.totalCount} cuốn sách")
+                if (flowState.totalFixes > 0) {
+                    append(" · Tự động sửa ${flowState.totalFixes} lỗi")
+                }
+                if (flowState.failedCount > 0) {
+                    append(" · ${flowState.failedCount} tệp lỗi")
+                }
+            }
+
+            IosFloatingDialog(onDismissRequest = onDismiss) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (isDark) IosGreen.copy(alpha = 0.18f) else IosGreenSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Quét hoàn tất",
+                            tint = IosGreen,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    Text(
+                        text = if (flowState.wasCancelled) {
+                            "Đã dừng quét hàng loạt"
+                        } else {
+                            "Quét & làm sạch hoàn tất!"
+                        },
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = summaryText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = "Chọn \"Xong\" để thêm thẳng vào Thư viện, hoặc \"Lưu lại\" để lưu tệp sạch ra bộ nhớ điện thoại rồi đồng bộ.",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Ios3DSurfacePillButton(
+                            text = "Lưu lại",
+                            height = 48.dp,
+                            onClick = onOpenSaveMode,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("library_scan_save_button")
+                        )
+
+                        Box(modifier = Modifier.weight(1f)) {
+                            IosPrimaryButton(
+                                text = "Xong",
+                                height = 48.dp,
+                                onClick = onFinishScanDone,
+                                modifier = Modifier.testTag("library_scan_done_button")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        is LibraryImportFlowState.SaveModeSelection,
+        is LibraryImportFlowState.BatchSaveModeSelection -> {
+            val subtitleText = if (flowState is LibraryImportFlowState.SaveModeSelection) {
+                flowState.stagedItem.source.displayName
+            } else {
+                "${(flowState as LibraryImportFlowState.BatchSaveModeSelection).stagedItems.size} cuốn sách đã làm sạch"
+            }
+
+            IosFloatingDialog(onDismissRequest = onBackToCompleted) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(accentBlue.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Save,
+                            contentDescription = "Chọn cách lưu tệp",
+                            tint = accentBlue,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "Chọn cách lưu tệp sạch",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = subtitleText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentBlue,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = "Sau khi lưu ra bộ nhớ điện thoại, ứng dụng sẽ tự động nhập chính tệp vừa lưu vào Thư viện để đồng bộ 100%.",
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    IosPrimaryButton(
+                        text = "Lưu in đè tệp cũ",
+                        height = 48.dp,
+                        onClick = onSaveOverwriteOriginal,
+                        modifier = Modifier.testTag("library_save_overwrite_button")
+                    )
+
+                    Ios3DSurfacePillButton(
+                        text = "Lưu mới",
+                        height = 48.dp,
+                        onClick = onSaveNewCopy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("library_save_new_button")
+                    )
+
+                    TextButton(
+                        onClick = onBackToCompleted,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("library_save_mode_back_button")
+                    ) {
+                        Text(
+                            text = "Quay lại",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        is LibraryImportFlowState.SavingAndImporting -> {
+            IosFloatingDialog(onDismissRequest = {}) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("library_saving_spinner"),
+                        strokeWidth = 3.2.dp,
+                        color = accentBlue
+                    )
+                    Text(
+                        text = flowState.title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = flowState.statusDetail,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
@@ -1139,10 +1230,15 @@ fun LibraryImportFlowDialogs(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Không thể xử lý tệp",
+                        text = if (flowState.canFallbackToSaveNew) {
+                            "Không thể ghi đè tệp gốc"
+                        } else {
+                            "Không thể xử lý tệp"
+                        },
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = IosRed
+                        color = IosRed,
+                        textAlign = TextAlign.Center
                     )
                     Text(
                         text = flowState.message,
@@ -1151,11 +1247,31 @@ fun LibraryImportFlowDialogs(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    IosPrimaryButton(
-                        text = "Đóng",
-                        height = 40.dp,
-                        onClick = onDismiss
-                    )
+                    if (flowState.canFallbackToSaveNew) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        IosPrimaryButton(
+                            text = "Lưu mới",
+                            height = 48.dp,
+                            onClick = onSaveNewCopy,
+                            modifier = Modifier.testTag("library_error_fallback_save_new_button")
+                        )
+                        Ios3DSurfacePillButton(
+                            text = "Đóng",
+                            height = 48.dp,
+                            recessed = true,
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("library_error_dismiss_button")
+                        )
+                    } else {
+                        IosPrimaryButton(
+                            text = "Đóng",
+                            height = 48.dp,
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("library_error_dismiss_button")
+                        )
+                    }
                 }
             }
         }

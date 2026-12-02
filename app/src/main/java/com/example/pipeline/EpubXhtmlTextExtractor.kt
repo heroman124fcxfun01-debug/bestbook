@@ -138,6 +138,136 @@ object EpubXhtmlTextExtractor {
     }
 
     /**
+     * Extracts readable paragraphs AND embedded images (`<img>`, `<svg><image>`, `<figure>`)
+     * in exact DOM reading order. Each resolved image is encoded using [com.example.data.ReaderMediaToken].
+     */
+    fun extractParagraphsWithImages(
+        doc: Document,
+        resolveImagePath: (rawSrc: String) -> String?
+    ): List<String> {
+        val body = doc.body()
+        val result = mutableListOf<String>()
+        val emittedImageNodes = HashSet<Element>()
+        val consumedCaptions = HashSet<Element>()
+
+        fun emitImageElement(imgEl: Element, explicitCaption: String? = null) {
+            if (!emittedImageNodes.add(imgEl)) return
+            val rawSrc = when (imgEl.normalName()) {
+                "img" -> imgEl.attr("src").trim()
+                "image" -> imgEl.attr("xlink:href").ifBlank { imgEl.attr("href") }.trim()
+                else -> ""
+            }
+            if (rawSrc.isBlank() || rawSrc.startsWith("data:", ignoreCase = true)) return
+            val resolved = resolveImagePath(rawSrc) ?: return
+            val caption = normalizeExtractedString(
+                explicitCaption?.takeIf { it.isNotBlank() }
+                    ?: imgEl.attr("alt").ifBlank { imgEl.attr("title") },
+                preserveNewlines = false
+            )
+            result.add(com.example.data.ReaderMediaToken.formatImageToken(resolved, caption))
+        }
+
+        fun emitElementPreservingInlineImages(el: Element) {
+            val inlineBuffer = StringBuilder()
+            fun flushTextBuffer() {
+                val clean = normalizeExtractedString(inlineBuffer.toString(), preserveNewlines = false)
+                if (clean.isNotEmpty()) {
+                    result.add(clean)
+                }
+                inlineBuffer.clear()
+            }
+
+            fun walkInline(node: Node) {
+                when (node) {
+                    is TextNode -> inlineBuffer.append(node.wholeText)
+                    is Element -> {
+                        val tag = node.normalName()
+                        when (tag) {
+                            "script", "style" -> Unit
+                            "img" -> {
+                                flushTextBuffer()
+                                emitImageElement(node)
+                            }
+                            "svg" -> {
+                                val svgImg = node.selectFirst("image")
+                                if (svgImg != null) {
+                                    flushTextBuffer()
+                                    emitImageElement(svgImg)
+                                }
+                            }
+                            "br" -> {
+                                if (inlineBuffer.isNotEmpty() && inlineBuffer.last() != '\n') {
+                                    inlineBuffer.append('\n')
+                                }
+                            }
+                            else -> {
+                                for (child in node.childNodes()) {
+                                    walkInline(child)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            walkInline(el)
+            flushTextBuffer()
+        }
+
+        val blockSelector = "h1, h2, h3, h4, h5, h6, p, blockquote, li, div, figure, img, svg"
+        val nestedBlockSelector = "p, h1, h2, h3, h4, h5, h6, div, blockquote, li, ul, ol, table, figure"
+
+        for (el in body.select(blockSelector)) {
+            val tag = el.normalName()
+            if (el in consumedCaptions) continue
+
+            if (tag == "figure") {
+                val figcaptionEl = el.selectFirst("figcaption")
+                val captionText = figcaptionEl?.let { extractElementText(it) }
+                if (figcaptionEl != null) {
+                    consumedCaptions.add(figcaptionEl)
+                    consumedCaptions.addAll(figcaptionEl.allElements)
+                }
+                val imgs = el.select("img, image")
+                if (imgs.isNotEmpty()) {
+                    imgs.forEachIndexed { idx, imgEl ->
+                        emitImageElement(imgEl, if (idx == imgs.lastIndex) captionText else null)
+                    }
+                }
+                continue
+            }
+
+            if (tag == "img") {
+                emitImageElement(el)
+                continue
+            }
+
+            if (tag == "svg") {
+                el.select("image").forEach { svgImg -> emitImageElement(svgImg) }
+                continue
+            }
+
+            if (tag in setOf("div", "blockquote", "li") && el.select(nestedBlockSelector).any { it !== el }) {
+                continue
+            }
+
+            if (el.select("img, svg image").isNotEmpty()) {
+                emitElementPreservingInlineImages(el)
+            } else {
+                val text = extractElementText(el)
+                if (text.isNotEmpty()) {
+                    result.add(text)
+                }
+            }
+        }
+
+        if (result.isEmpty()) {
+            return extractParagraphs(doc)
+        }
+        return result
+    }
+
+    /**
      * Updates the text of an XHTML [element] while preserving existing inline HTML tags
      * (`<span>`, `<a>`, `<b>`, `<i>`, `<em>`, `<strong>`, `<font>`) and their CSS classes/styles
      * whenever the edit only changes whitespace / invisible characters / Unicode normalization.

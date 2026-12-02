@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -630,25 +631,51 @@ fun ManualTocOverlayDialog(
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
+                                    val tocDeleteArmed = rememberTwoTapDeleteArmed(key = item.id)
+                                    val isTocDeleteArmed = tocDeleteArmed.value
                                     NeoBrutalistPressBox(
-                                        onClick = { onDeleteItem(item.id) },
+                                        onClick = {
+                                            if (isTocDeleteArmed) {
+                                                tocDeleteArmed.value = false
+                                                onDeleteItem(item.id)
+                                            } else {
+                                                tocDeleteArmed.value = true
+                                            }
+                                        },
                                         cornerRadius = 8.dp,
                                         shadowOffset = 2.dp,
                                         pressDepth = 1.5.dp,
                                         borderWidth = 1.5.dp,
-                                        containerColor = Color(0xFFFEE2E2),
+                                        containerColor = if (isTocDeleteArmed) Color(0xFFDC2626) else Color(0xFFFEE2E2),
                                         borderColor = SepiaInk,
                                         shadowColor = SepiaInk,
                                         modifier = Modifier
-                                            .size(30.dp)
+                                            .height(30.dp)
+                                            .widthIn(min = 30.dp)
                                             .testTag("toc_delete_${item.id}")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Xóa mục lục",
-                                            tint = Color(0xFFDC2626),
-                                            modifier = Modifier.size(15.dp)
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = if (isTocDeleteArmed) 7.dp else 0.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = if (isTocDeleteArmed) "Bấm lần nữa để xóa mục lục" else "Xóa mục lục",
+                                                tint = if (isTocDeleteArmed) Color.White else Color(0xFFDC2626),
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            if (isTocDeleteArmed) {
+                                                Text(
+                                                    text = "Xóa?",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

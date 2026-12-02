@@ -389,46 +389,98 @@ object VieNeuAudioDecoder {
         return out
     }
 
+    data class PrecleanAudioResult(
+        val samples: FloatArray,
+        val noiseReductionApplied: Boolean,
+        val estimatedNoiseReductionDb: Float
+    )
+
     /**
-     * Pre-cleans a user-imported voice cloning reference clip (matching & enhancing
-     * `v3nano.py` `_preclean_reference_audio`):
-     * 1. Removes DC offset & applies an 80 Hz high-pass filter to eliminate mic rumble/hum.
-     * 2. Uses adaptive 20 ms RMS Voice Activity Detection (VAD) to trim leading/trailing
-     *    silence and collapse overly long internal pauses (> 260 ms -> 100 ms with crossfade),
-     *    preventing `reference_encoder` style tokens from encoding choppy word-by-word pauses.
-     * 3. Normalizes active-speech RMS loudness to studio preset levels (~0.11 RMS, peak <= 0.92).
+     * Backward-compatible entry point (noise reduction enabled by default).
      */
     fun precleanReferenceAudio(samples: FloatArray, sampleRate: Int): FloatArray {
-        if (samples.size < 256 || sampleRate <= 0) return samples.copyOf()
+        return precleanReferenceAudioWithStats(samples, sampleRate, enableNoiseReduction = true).samples
+    }
+
+    /**
+     * Pre-cleans a user-imported voice cloning reference clip:
+     * - When [enableNoiseReduction] is `true`:
+     *   1. Removes DC offset.
+     *   2. Applies a 2nd-order 90 Hz Butterworth high-pass filter to eliminate AC hum (50/60 Hz),
+     *      plosive thumps, and mic rumble.
+     *   3. Applies STFT adaptive Wiener spectral noise suppression (512-pt Hann, 50% overlap-add)
+     *      that estimates the stationary noise floor per frequency bin from the quietest frames and
+     *      cleanly attenuates fan noise, hiss, and room ambiance while preserving vocal formants.
+     *   4. Uses 20 ms RMS VAD to trim dead silence & collapse overly long internal pauses (>260 ms -> 100 ms).
+     *   5. Normalizes active speech RMS loudness (~0.11 RMS, peak <= 0.92).
+     * - When [enableNoiseReduction] is `false`:
+     *   Only removes DC offset, gently trims dead outer edges, and normalizes loudness — keeping the
+     *   original recording's raw spectral character untouched.
+     */
+    fun precleanReferenceAudioWithStats(
+        samples: FloatArray,
+        sampleRate: Int,
+        enableNoiseReduction: Boolean
+    ): PrecleanAudioResult {
+        if (samples.size < 256 || sampleRate <= 0) {
+            return PrecleanAudioResult(samples.copyOf(), false, 0f)
+        }
 
         // 1. DC offset removal
         var dcSum = 0.0
         for (s in samples) dcSum += s
         val dcMean = (dcSum / samples.size).toFloat()
 
-        // 2. First-order 80 Hz high-pass filter: y[n] = alpha * (y[n-1] + x[n] - x[n-1])
-        val hpAlpha = (1.0 / (1.0 + 2.0 * PI * 80.0 / sampleRate.toDouble())).toFloat()
-        val filtered = FloatArray(samples.size)
-        var prevX = samples[0] - dcMean
-        var prevY = 0f
-        filtered[0] = 0f
+        val work = FloatArray(samples.size) { i -> samples[i] - dcMean }
+        var peakBefore = 0f
+        for (v in work) {
+            val a = kotlin.math.abs(v)
+            if (a > peakBefore) peakBefore = a
+        }
+        if (peakBefore < 1e-5f) {
+            return PrecleanAudioResult(samples.copyOf(), false, 0f)
+        }
+
+        if (!enableNoiseReduction) {
+            // Raw mode: only gentle outer dead-silence trim + RMS normalization (NO denoising / EQ)
+            val trimmed = trimOuterDeadSilence(work, sampleRate)
+            val normalized = normalizeRmsAndPeak(trimmed, sampleRate)
+            return PrecleanAudioResult(
+                samples = normalized,
+                noiseReductionApplied = false,
+                estimatedNoiseReductionDb = 0f
+            )
+        }
+
+        // 2. 2nd-order 90 Hz Butterworth high-pass filter (cuts 50/60 Hz mains hum & low rumble cleanly)
+        val hpFiltered = applyButterworthHighPass90Hz(work, sampleRate)
+
+        // 3. STFT adaptive Wiener spectral subtraction denoiser
+        val noiseFloorBefore = estimateLowPercentileRms(hpFiltered, sampleRate)
+        val denoised = applySpectralWienerDenoise(hpFiltered, sampleRate)
+        val noiseFloorAfter = estimateLowPercentileRms(denoised, sampleRate)
+        val measuredReductionDb = if (noiseFloorBefore > 1e-6f && noiseFloorAfter > 1e-7f) {
+            (20.0 * kotlin.math.log10((noiseFloorBefore / noiseFloorAfter).toDouble()))
+                .toFloat()
+                .coerceIn(0f, 30f)
+        } else {
+            0f
+        }
+
         var peak = 0f
-        for (i in 1 until samples.size) {
-            val x = samples[i] - dcMean
-            val y = hpAlpha * (prevY + x - prevX)
-            filtered[i] = y
-            prevX = x
-            prevY = y
-            val a = kotlin.math.abs(y)
+        for (v in denoised) {
+            val a = kotlin.math.abs(v)
             if (a > peak) peak = a
         }
-        if (peak < 1e-5f) return samples.copyOf()
+        if (peak < 1e-5f) {
+            return PrecleanAudioResult(normalizeRmsAndPeak(hpFiltered, sampleRate), true, measuredReductionDb)
+        }
 
-        // 3. 20 ms frame RMS VAD
+        // 4. 20 ms frame RMS VAD + internal long-pause collapse
         val frameSize = max(160, (sampleRate * 20) / 1000)
-        val numFrames = filtered.size / frameSize
+        val numFrames = denoised.size / frameSize
         if (numFrames < 4) {
-            return normalizeRmsAndPeak(filtered, sampleRate)
+            return PrecleanAudioResult(normalizeRmsAndPeak(denoised, sampleRate), true, measuredReductionDb)
         }
 
         val frameRms = FloatArray(numFrames)
@@ -436,7 +488,7 @@ object VieNeuAudioDecoder {
             val base = f * frameSize
             var sumSq = 0.0
             for (i in 0 until frameSize) {
-                val v = filtered[base + i].toDouble()
+                val v = denoised[base + i].toDouble()
                 sumSq += v * v
             }
             frameRms[f] = kotlin.math.sqrt(sumSq / frameSize).toFloat()
@@ -460,7 +512,7 @@ object VieNeuAudioDecoder {
         val firstActive = active.indexOfFirst { it }
         val lastActive = active.indexOfLast { it }
         if (firstActive < 0 || lastActive <= firstActive) {
-            return normalizeRmsAndPeak(filtered, sampleRate)
+            return PrecleanAudioResult(normalizeRmsAndPeak(denoised, sampleRate), true, measuredReductionDb)
         }
 
         // Keep 2 frames (40 ms) margin at start and end
@@ -473,7 +525,6 @@ object VieNeuAudioDecoder {
         val keepTailSilence = 3
         val crossfadeSamples = min(frameSize / 2, max(16, (sampleRate * 10) / 1000))
 
-        // Build list of contiguous sample segments to stitch
         val segments = ArrayList<IntRange>()
         var segStartFrame = trimStartFrame
         var f = trimStartFrame
@@ -486,7 +537,7 @@ object VieNeuAudioDecoder {
                     val segEndFrame = min(trimEndFrame, silStart + keepHeadSilence - 1)
                     if (segEndFrame >= segStartFrame) {
                         val s0 = segStartFrame * frameSize
-                        val s1 = min(filtered.size, (segEndFrame + 1) * frameSize)
+                        val s1 = min(denoised.size, (segEndFrame + 1) * frameSize)
                         segments.add(s0 until s1)
                     }
                     segStartFrame = max(trimStartFrame, f - keepTailSilence)
@@ -496,23 +547,324 @@ object VieNeuAudioDecoder {
             }
         }
         val finalStart = segStartFrame * frameSize
-        val finalEnd = min(filtered.size, (trimEndFrame + 1) * frameSize)
+        val finalEnd = min(denoised.size, (trimEndFrame + 1) * frameSize)
         if (finalEnd > finalStart) {
             segments.add(finalStart until finalEnd)
         }
 
         val totalCleanedSamples = segments.sumOf { it.last - it.first + 1 }
         val minKeepSamples = (sampleRate * 0.8f).toInt()
-        val cleaned = if (totalCleanedSamples < minKeepSamples && filtered.size >= sampleRate) {
-            // Safety fallback: only edge-trim without aggressive internal collapse
+        val cleaned = if (totalCleanedSamples < minKeepSamples && denoised.size >= sampleRate) {
             val s0 = trimStartFrame * frameSize
-            val s1 = min(filtered.size, (trimEndFrame + 1) * frameSize)
-            filtered.copyOfRange(s0, max(s0 + 1, s1))
+            val s1 = min(denoised.size, (trimEndFrame + 1) * frameSize)
+            denoised.copyOfRange(s0, max(s0 + 1, s1))
         } else {
-            stitchSegmentsWithCrossfade(filtered, segments, crossfadeSamples)
+            stitchSegmentsWithCrossfade(denoised, segments, crossfadeSamples)
         }
 
-        return normalizeRmsAndPeak(cleaned, sampleRate)
+        return PrecleanAudioResult(
+            samples = normalizeRmsAndPeak(cleaned, sampleRate),
+            noiseReductionApplied = true,
+            estimatedNoiseReductionDb = measuredReductionDb
+        )
+    }
+
+    private fun trimOuterDeadSilence(samples: FloatArray, sampleRate: Int): FloatArray {
+        val frameSize = max(160, (sampleRate * 20) / 1000)
+        val numFrames = samples.size / frameSize
+        if (numFrames < 4) return samples.copyOf()
+        var peak = 0f
+        for (v in samples) {
+            val a = kotlin.math.abs(v)
+            if (a > peak) peak = a
+        }
+        val thr = max(0.0025f, peak * 0.015f)
+        var first = 0
+        while (first < numFrames) {
+            val base = first * frameSize
+            var sumSq = 0.0
+            for (i in 0 until frameSize) {
+                val s = samples[base + i].toDouble()
+                sumSq += s * s
+            }
+            if (kotlin.math.sqrt(sumSq / frameSize) >= thr) break
+            first++
+        }
+        var last = numFrames - 1
+        while (last > first) {
+            val base = last * frameSize
+            var sumSq = 0.0
+            for (i in 0 until frameSize) {
+                val s = samples[base + i].toDouble()
+                sumSq += s * s
+            }
+            if (kotlin.math.sqrt(sumSq / frameSize) >= thr) break
+            last--
+        }
+        val start = max(0, (first - 2) * frameSize)
+        val end = min(samples.size, (last + 3) * frameSize)
+        return if (end - start >= (sampleRate * 0.6f).toInt()) {
+            samples.copyOfRange(start, end)
+        } else {
+            samples.copyOf()
+        }
+    }
+
+    /**
+     * 2nd-order Butterworth high-pass filter at 90 Hz (Q = 0.7071) to eliminate AC hum,
+     * wind rumble, and desk vibrations without thinning vocal fundamentals.
+     */
+    private fun applyButterworthHighPass90Hz(input: FloatArray, sampleRate: Int): FloatArray {
+        val out = FloatArray(input.size)
+        val f0 = 90.0
+        val q = 0.70710678
+        val w0 = 2.0 * PI * f0 / sampleRate.toDouble()
+        val cosW0 = cos(w0)
+        val alpha = sin(w0) / (2.0 * q)
+        val a0 = 1.0 + alpha
+        val b0 = ((1.0 + cosW0) * 0.5) / a0
+        val b1 = -(1.0 + cosW0) / a0
+        val b2 = ((1.0 + cosW0) * 0.5) / a0
+        val a1 = (-2.0 * cosW0) / a0
+        val a2 = (1.0 - alpha) / a0
+
+        var z1 = 0.0
+        var z2 = 0.0
+        for (i in input.indices) {
+            val x = input[i].toDouble()
+            val y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            out[i] = y.toFloat()
+        }
+        return out
+    }
+
+    /**
+     * Pure-Kotlin STFT adaptive Wiener spectral noise reducer (512-pt Hann window, 256-sample hop).
+     * Estimates stationary background noise spectrum per bin from the quietest 15% of frames
+     * and applies temporally smoothed Wiener gain with spectral floor protection to avoid musical noise.
+     */
+    internal fun applySpectralWienerDenoise(input: FloatArray, sampleRate: Int): FloatArray {
+        val nFft = 512
+        val hop = 256
+        val nBins = nFft / 2 + 1
+        if (input.size < nFft * 3) return input.copyOf()
+
+        val nFrames = 1 + (input.size - nFft) / hop
+        if (nFrames < 6) return input.copyOf()
+
+        val hann = DoubleArray(nFft) { n -> 0.5 - 0.5 * cos(2.0 * PI * n.toDouble() / nFft.toDouble()) }
+        val framePowers = Array(nFrames) { DoubleArray(nBins) }
+        val frameRe = Array(nFrames) { DoubleArray(nFft) }
+        val frameIm = Array(nFrames) { DoubleArray(nFft) }
+        val frameEnergy = DoubleArray(nFrames)
+
+        // Pass 1: Forward STFT
+        for (t in 0 until nFrames) {
+            val base = t * hop
+            val re = frameRe[t]
+            val im = frameIm[t]
+            for (k in 0 until nFft) {
+                re[k] = input[base + k].toDouble() * hann[k]
+                im[k] = 0.0
+            }
+            fftRadix2(re, im)
+            var totalE = 0.0
+            val pwr = framePowers[t]
+            for (b in 0 until nBins) {
+                val p = re[b] * re[b] + im[b] * im[b]
+                pwr[b] = p
+                totalE += p
+            }
+            frameEnergy[t] = totalE
+        }
+
+        // Estimate stationary noise power spectrum from the quietest 18% of frames (minimum 3 frames)
+        val sortedIdx = (0 until nFrames).sortedBy { frameEnergy[it] }
+        val noiseFrameCount = max(3, (nFrames * 0.18f).toInt().coerceAtMost(nFrames / 2))
+        val noisePsd = DoubleArray(nBins)
+        for (i in 0 until noiseFrameCount) {
+            val pwr = framePowers[sortedIdx[i]]
+            for (b in 0 until nBins) {
+                noisePsd[b] += pwr[b]
+            }
+        }
+        val invNoiseCount = 1.0 / noiseFrameCount.toDouble()
+        for (b in 0 until nBins) {
+            noisePsd[b] *= invNoiseCount
+        }
+
+        // Pass 2: Decision-directed Wiener gain with smooth temporal tracking & inverse STFT
+        val out = DoubleArray(input.size)
+        val winSum = DoubleArray(input.size)
+        val prevGain = DoubleArray(nBins) { 1.0 }
+        val binHz = sampleRate.toDouble() / nFft.toDouble()
+        val eps = 1e-12
+
+        for (t in 0 until nFrames) {
+            val re = frameRe[t]
+            val im = frameIm[t]
+            val pwr = framePowers[t]
+
+            for (b in 0 until nBins) {
+                val freq = b * binHz
+                // Slightly stronger oversubtraction on low rumble/hum (<220 Hz) and high hiss (>4800 Hz)
+                val oversub = when {
+                    freq < 220.0 -> 1.85
+                    freq > 4800.0 -> 1.75
+                    else -> 1.45
+                }
+                val gFloor = if (freq > 4800.0) 0.10 else 0.15
+                val postSnr = pwr[b] / (noisePsd[b] + eps)
+                val instGain = if (postSnr > oversub) {
+                    val cleanRatio = (postSnr - oversub) / postSnr
+                    cleanRatio.coerceIn(gFloor, 1.0)
+                } else {
+                    gFloor
+                }
+                // Temporal smoothing eliminates "musical noise" warble
+                val smoothedGain = (0.35 * prevGain[b] + 0.65 * instGain).coerceIn(gFloor, 1.0)
+                prevGain[b] = smoothedGain
+
+                re[b] *= smoothedGain
+                im[b] *= smoothedGain
+            }
+            // Restore conjugate symmetry for real inverse FFT
+            for (b in 1 until nFft / 2) {
+                re[nFft - b] = re[b]
+                im[nFft - b] = -im[b]
+            }
+            // Inverse FFT via conjugate forward FFT: IFFT(X) = conj(FFT(conj(X))) / N
+            for (k in 0 until nFft) im[k] = -im[k]
+            fftRadix2(re, im)
+            val invN = 1.0 / nFft.toDouble()
+            val base = t * hop
+            for (k in 0 until nFft) {
+                val w = hann[k]
+                out[base + k] += (re[k] * invN) * w
+                winSum[base + k] += w * w
+            }
+        }
+
+        val result = FloatArray(input.size)
+        for (i in input.indices) {
+            val w = winSum[i]
+            val v = if (w > 1e-6) (out[i] / w).toFloat() else input[i]
+            result[i] = when {
+                v.isNaN() || v.isInfinite() -> 0f
+                v > 1f -> 1f
+                v < -1f -> -1f
+                else -> v
+            }
+        }
+        return result
+    }
+
+    private fun estimateLowPercentileRms(samples: FloatArray, sampleRate: Int): Float {
+        val frameSize = max(160, (sampleRate * 20) / 1000)
+        val nFrames = samples.size / frameSize
+        if (nFrames < 3) return 0f
+        val rmsArr = FloatArray(nFrames)
+        for (f in 0 until nFrames) {
+            val base = f * frameSize
+            var sumSq = 0.0
+            for (i in 0 until frameSize) {
+                val s = samples[base + i].toDouble()
+                sumSq += s * s
+            }
+            rmsArr[f] = kotlin.math.sqrt(sumSq / frameSize).toFloat()
+        }
+        rmsArr.sort()
+        return rmsArr[(nFrames * 0.15f).toInt().coerceIn(0, nFrames - 1)]
+    }
+
+    /**
+     * Selects up to [maxWindows] distinct speech-dense windows of length [windowSec] from a
+     * pre-cleaned clip so higher quality step modes (12 / 16 steps) can ensemble speaker & style
+     * representations across multiple vocal phrases rather than a single short slice.
+     */
+    fun extractTopSpeechWindows(
+        samples: FloatArray,
+        sampleRate: Int,
+        windowSec: Float = 5.0f,
+        maxWindows: Int = 1
+    ): List<FloatArray> {
+        val count = maxWindows.coerceIn(1, 3)
+        val targetSamples = max(1, (sampleRate * windowSec).toInt())
+        if (samples.size <= targetSamples || count == 1) {
+            return listOf(extractBestSpeechWindow(samples, sampleRate, windowSec))
+        }
+
+        val frameSize = max(160, (sampleRate * 20) / 1000)
+        val totalFrames = samples.size / frameSize
+        val windowFrames = max(1, targetSamples / frameSize)
+        if (totalFrames <= windowFrames) {
+            return listOf(applyEdgeFade(samples.copyOf(targetSamples), sampleRate))
+        }
+
+        val frameRms = FloatArray(totalFrames)
+        var maxRms = 0f
+        for (f in 0 until totalFrames) {
+            val base = f * frameSize
+            var sumSq = 0.0
+            for (i in 0 until frameSize) {
+                val v = samples[base + i].toDouble()
+                sumSq += v * v
+            }
+            val r = kotlin.math.sqrt(sumSq / frameSize).toFloat()
+            frameRms[f] = r
+            if (r > maxRms) maxRms = r
+        }
+        val activeThr = max(0.015f, maxRms * 0.14f)
+        val stepFrames = max(1, (0.25f * sampleRate / frameSize).toInt())
+        val maxStartF = totalFrames - windowFrames
+
+        val candidates = ArrayList<Pair<Int, Double>>()
+        var startF = 0
+        while (startF <= maxStartF) {
+            var activeCount = 0
+            var energySum = 0.0
+            var energySqSum = 0.0
+            var maxSilenceRun = 0
+            var curSilenceRun = 0
+            for (k in 0 until windowFrames) {
+                val r = frameRms[startF + k].toDouble()
+                if (r >= activeThr) {
+                    activeCount++
+                    energySum += r
+                    energySqSum += r * r
+                    curSilenceRun = 0
+                } else {
+                    curSilenceRun++
+                    if (curSilenceRun > maxSilenceRun) maxSilenceRun = curSilenceRun
+                }
+            }
+            val activeRatio = activeCount.toDouble() / windowFrames.toDouble()
+            val meanE = if (activeCount > 0) energySum / activeCount else 0.0
+            val varE = if (activeCount > 0) max(0.0, energySqSum / activeCount - meanE * meanE) else 1.0
+            val cv = if (meanE > 1e-6) kotlin.math.sqrt(varE) / meanE else 2.0
+            val pausePenalty = (maxSilenceRun.toDouble() / windowFrames.toDouble()) * 0.8
+            val score = activeRatio * 2.0 + (0.35 / (1.0 + cv)) - pausePenalty
+            candidates.add(startF to score)
+            startF += stepFrames
+        }
+
+        candidates.sortByDescending { it.second }
+        val minSeparationFrames = max(1, (windowFrames * 0.55f).toInt())
+        val chosenStarts = ArrayList<Int>(count)
+        for ((candStart, _) in candidates) {
+            if (chosenStarts.none { kotlin.math.abs(it - candStart) < minSeparationFrames }) {
+                chosenStarts.add(candStart)
+                if (chosenStarts.size >= count) break
+            }
+        }
+        if (chosenStarts.isEmpty()) chosenStarts.add(0)
+
+        return chosenStarts.map { sf ->
+            val startSample = (sf * frameSize).coerceIn(0, samples.size - targetSamples)
+            applyEdgeFade(samples.copyOfRange(startSample, startSample + targetSamples), sampleRate)
+        }
     }
 
     /**

@@ -271,19 +271,13 @@ fun CustomReplaceDialog(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                IconButton(
-                                    onClick = { onDeleteRule(rule.id) },
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .testTag("custom_replace_delete_${rule.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Xóa cặp từ",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                TwoTapDeleteIconButton(
+                                    onConfirmedDelete = { onDeleteRule(rule.id) },
+                                    contentDescription = "Xóa cặp từ ${rule.findText}",
+                                    key = rule.id,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.testTag("custom_replace_delete_${rule.id}")
+                                )
                             }
                         }
                     }

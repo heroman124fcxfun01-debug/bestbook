@@ -22,6 +22,7 @@ import com.example.data.LibraryManager
 import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
 import com.example.data.ReaderScrollDirection
+import com.example.data.ReaderTranslationMode
 import com.example.data.ReaderVoiceProfile
 import com.example.data.TtsEngineType
 import com.example.pipeline.CleaningOptions
@@ -30,10 +31,13 @@ import com.example.pipeline.EpubMetadataEditor
 import com.example.pipeline.FilePathResolver
 import com.example.pipeline.PreparedWorkspace
 import com.example.pipeline.ProcessingPhase
+import com.example.pipeline.SaveResult
 import com.example.pipeline.SourceFileInfo
 import com.example.service.AudioPlaybackStateHolder
 import com.example.service.BookAudioPlaybackService
 import com.example.service.BookAudioPlaybackState
+import com.example.translation.BookTranslationManager
+import com.example.translation.ReaderTranslationStatus
 import com.example.ui.theme.ReaderFontRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +58,8 @@ data class ActiveBookReaderState(
     val currentChapterIndex: Int = 0,
     val currentChapterTitle: String = "",
     val paragraphs: List<String> = emptyList(),
+    val comicPagePaths: List<String> = emptyList(),
+    val nativePdfFilePath: String? = null,
     val targetParagraphIndex: Int = 0,
     val chapterLoadNonce: Long = 0L,
     val isLoadingChapter: Boolean = false,
@@ -61,48 +67,115 @@ data class ActiveBookReaderState(
     val isScanningCharacters: Boolean = false,
     val scannedCharacters: List<DetectedCharacter> = emptyList(),
     val showCharacterVoicePicker: Boolean = false,
-    val characterVoiceAssignments: Map<String, ReaderVoiceProfile> = emptyMap()
+    val characterVoiceAssignments: Map<String, ReaderVoiceProfile> = emptyMap(),
+    val translatedParagraphs: Map<Int, String> = emptyMap(),
+    val translationStatus: ReaderTranslationStatus = ReaderTranslationStatus.Idle,
+    val detectedSourceLanguageName: String? = null
 )
 
 data class VieNeuCloneUiState(
     val importedUri: Uri? = null,
     val importedFileName: String? = null,
     val customVoiceName: String = "",
+    val cloneSteps: Int = 12,
+    val cloneDenoiseEnabled: Boolean = true,
     val isCloning: Boolean = false,
     val cloneProgress: Float = 0f,
     val cloneStatusText: String? = null,
     val draftReady: Boolean = false,
     val draftDurationSec: Float = 0f,
+    val draftSteps: Int = 12,
+    val draftDenoised: Boolean = true,
+    val draftDenoiseSummary: String? = null,
     val errorMessage: String? = null
+) {
+    /** True while an imported audio clip is loaded and ready for tuning/cloning (controls are lit). */
+    val isTuningUnlocked: Boolean
+        get() = importedUri != null && !isCloning
+
+    /** True if user adjusted steps or noise reduction after creating the draft, prompting re-create. */
+    val needsRecreateForNewSettings: Boolean
+        get() = draftReady && (cloneSteps != draftSteps || cloneDenoiseEnabled != draftDenoised)
+}
+
+data class StagedCleanBookItem(
+    val sourceUri: Uri,
+    val source: SourceFileInfo,
+    val workspace: PreparedWorkspace,
+    val finalEpubPath: String,
+    val totalFixes: Int,
+    val statsSummary: String
+)
+
+data class PendingImportFile(
+    val uri: Uri,
+    val source: SourceFileInfo
 )
 
 sealed interface LibraryImportFlowState {
     data object Idle : LibraryImportFlowState
-    data class AskCleanConfirmation(val uri: Uri, val source: SourceFileInfo) : LibraryImportFlowState
-    data class AskBatchCleanConfirmation(val items: List<Pair<Uri, SourceFileInfo>>) : LibraryImportFlowState
-    data class ImportingDirect(val fileName: String) : LibraryImportFlowState
-    data class CleaningInProgress(val source: SourceFileInfo) : LibraryImportFlowState
-    data class FinalizingCleanImport(val bookTitle: String) : LibraryImportFlowState
-    data class CleanCompleted(val book: LibraryBook, val totalFixes: Int) : LibraryImportFlowState
-    data class BatchProcessing(
-        val currentIndex: Int,
-        val totalCount: Int,
-        val currentBookName: String,
-        val currentBookProgress: Float,
-        val statusDetail: String,
-        val isCleaning: Boolean,
-        val successCount: Int,
-        val failedCount: Int
+
+    /**
+     * Step 1 for text books (.epub, .pdf, .txt, .mobi, .azw3, .fb2):
+     * Concise 2-option prompt: "Quét làm sạch" vs "Không quét".
+     */
+    data class TextBookScanChoice(
+        val items: List<PendingImportFile>,
+        val importedComicCount: Int = 0
     ) : LibraryImportFlowState
-    data class BatchCompleted(
+
+    /**
+     * Step 2 when user chose "Không quét" and selected non-EPUB format(s)
+     * (.pdf, .txt, .mobi, .azw3, .fb2):
+     * 2 buttons: "Giữ nguyên file đọc" vs "Chuyển thành EPUB".
+     */
+    data class NonEpubFormatChoice(
+        val items: List<PendingImportFile>
+    ) : LibraryImportFlowState
+
+    data class ScanningInProgress(
+        val bookName: String,
+        val progressFraction: Float,
+        val statusDetail: String,
+        val currentIndex: Int = 0,
+        val totalCount: Int = 1,
+        val isFormatConversionOnly: Boolean = false
+    ) : LibraryImportFlowState
+
+    data class ScanCompletedChoice(
+        val stagedItem: StagedCleanBookItem
+    ) : LibraryImportFlowState
+
+    data class SaveModeSelection(
+        val stagedItem: StagedCleanBookItem
+    ) : LibraryImportFlowState
+
+    data class BatchCompletedChoice(
+        val stagedItems: List<StagedCleanBookItem>,
         val totalCount: Int,
-        val successCount: Int,
         val failedCount: Int,
         val totalFixes: Int,
-        val wasCleaned: Boolean,
         val wasCancelled: Boolean
     ) : LibraryImportFlowState
-    data class Error(val message: String) : LibraryImportFlowState
+
+    data class BatchSaveModeSelection(
+        val stagedItems: List<StagedCleanBookItem>,
+        val totalCount: Int,
+        val failedCount: Int,
+        val totalFixes: Int
+    ) : LibraryImportFlowState
+
+    data class SavingAndImporting(
+        val title: String,
+        val statusDetail: String
+    ) : LibraryImportFlowState
+
+    data class Error(
+        val message: String,
+        val canFallbackToSaveNew: Boolean = false,
+        val suggestedSaveNewFileName: String? = null,
+        val isBatchFallback: Boolean = false
+    ) : LibraryImportFlowState
 }
 
 class BookLibraryViewModel(application: Application) : AndroidViewModel(application) {
@@ -123,6 +196,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _autoOpenBookEvent = MutableStateFlow<LibraryBook?>(null)
+    val autoOpenBookEvent: StateFlow<LibraryBook?> = _autoOpenBookEvent.asStateFlow()
 
     private val _readerPrefs = MutableStateFlow(libraryManager.getReaderPreferences())
     val readerPrefs: StateFlow<ReaderPreferences> = _readerPrefs.asStateFlow()
@@ -149,24 +225,36 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private val _vieNeuCloneState = MutableStateFlow(VieNeuCloneUiState())
     val vieNeuCloneState: StateFlow<VieNeuCloneUiState> = _vieNeuCloneState.asStateFlow()
 
-    private var batchImportJob: Job? = null
+    private var importScanJob: Job? = null
     private var voiceCloneJob: Job? = null
+    private var translationJob: Job? = null
+    private var lastTranslatePriorityRange: IntRange = 0..8
+    private var lastTranslatePrefetchEnd: Int = 24
+    private var activeStagedItems: List<StagedCleanBookItem> = emptyList()
 
     init {
         refreshLibrary()
         refreshVieNeuAssetsAndStatus()
-    }
-
-    fun refreshVieNeuAssetsAndStatus() {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val app = getApplication<Application>()
-                VieNeuNanoModelManager.refreshStatus(app)
-                val catalog = VieNeuVoiceRepository.loadVoiceCatalog(app)
-                _vieNeuVoices.value = catalog
+        viewModelScope.launch {
+            BookTranslationManager.translationUpdates.collect { event ->
+                _readerState.update { state ->
+                    if (state.book?.id == event.bookId &&
+                        state.currentChapterIndex == event.chapterIndex &&
+                        state.translatedParagraphs[event.paragraphIndex] != event.translatedText
+                    ) {
+                        state.copy(
+                            translatedParagraphs = state.translatedParagraphs + (event.paragraphIndex to event.translatedText),
+                            detectedSourceLanguageName = event.sourceLanguageName
+                        )
+                    } else {
+                        state
+                    }
+                }
             }
         }
     }
+
+    // ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
 
     fun refreshLibrary() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -189,281 +277,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         _statusMessage.value = null
     }
 
-    // -------------------------------------------------------------------------
-    // Import Flow: Pick File -> Ask Clean (Có / Không) -> Auto-Clean -> Sửa tiếp / OK
-    // -------------------------------------------------------------------------
-
-    fun onLibraryFilePicked(uri: Uri) {
-        if (_isImporting.value) return
-        val inspected = FilePathResolver.inspectSourceFile(getApplication(), uri)
-        if (inspected == null) {
-            _statusMessage.value = "Chỉ hỗ trợ nhập tệp .epub hoặc .pdf vào Thư viện sách."
-            return
-        }
-        _importFlowState.value = LibraryImportFlowState.AskCleanConfirmation(
-            uri = uri,
-            source = inspected
-        )
-    }
-
-    /**
-     * Multi-book entry point from Book Library (`OpenMultipleDocuments`):
-     * - 1 book -> preserves single-book workflow (Ask Clean -> Sửa tiếp / OK)
-     * - 2+ books -> opens batch confirmation (Có, dọn tự động | Không, nhập trực tiếp)
-     */
-    fun onLibraryFilesPicked(uris: List<Uri>) {
-        if (_isImporting.value || uris.isEmpty()) return
-        val valid = uris.mapNotNull { uri ->
-            FilePathResolver.inspectSourceFile(getApplication(), uri)?.let { source ->
-                uri to source
-            }
-        }
-        if (valid.isEmpty()) {
-            _statusMessage.value = "Chỉ hỗ trợ nhập tệp .epub hoặc .pdf vào Thư viện sách."
-            return
-        }
-        if (valid.size == 1) {
-            _importFlowState.value = LibraryImportFlowState.AskCleanConfirmation(
-                uri = valid.first().first,
-                source = valid.first().second
-            )
-        } else {
-            _importFlowState.value = LibraryImportFlowState.AskBatchCleanConfirmation(valid)
-        }
-    }
-
-    fun startBatchImportIntoLibrary(
-        cleanBeforeImport: Boolean,
-        cleaningOptions: CleaningOptions
-    ) {
-        val current = _importFlowState.value as? LibraryImportFlowState.AskBatchCleanConfirmation ?: return
-        val items = current.items
-        val total = items.size
-        _isImporting.value = true
-
-        batchImportJob?.cancel()
-        batchImportJob = viewModelScope.launch {
-            var successCount = 0
-            var failedCount = 0
-            var totalFixesAccum = 0
-            var cancelled = false
-            val appCtx = getApplication<Application>()
-
-            try {
-                for ((idx, pair) in items.withIndex()) {
-                    coroutineContext.ensureActive()
-                    val (uri, source) = pair
-                    _importFlowState.value = LibraryImportFlowState.BatchProcessing(
-                        currentIndex = idx,
-                        totalCount = total,
-                        currentBookName = source.displayName,
-                        currentBookProgress = 0.05f,
-                        statusDetail = if (cleanBeforeImport) {
-                            "Đang dọn sách ${idx + 1}/$total…"
-                        } else {
-                            "Đang nhập sách ${idx + 1}/$total…"
-                        },
-                        isCleaning = cleanBeforeImport,
-                        successCount = successCount,
-                        failedCount = failedCount
-                    )
-
-                    if (!cleanBeforeImport) {
-                        val res = libraryManager.importBookFromUri(appCtx, uri)
-                        if (res.isSuccess) {
-                            successCount++
-                            val (loadedBooks, loadedCollections) = withContext(Dispatchers.IO) {
-                                libraryManager.loadLibraryIndex()
-                            }
-                            _books.value = loadedBooks
-                            _collections.value = loadedCollections
-                        } else {
-                            failedCount++
-                        }
-                    } else {
-                        var sessionDirToClean: File? = null
-                        try {
-                            val pipeline = EpubCleanPipeline(appCtx)
-                            val meta = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    EpubMetadataEditor.readMetadataFromSource(appCtx, source)
-                                }.getOrNull()
-                            }
-                            coroutineContext.ensureActive()
-
-                            val snap = pipeline.run(
-                                source = source,
-                                metadata = meta,
-                                options = cleaningOptions,
-                                onUpdate = { update ->
-                                    _importFlowState.value = LibraryImportFlowState.BatchProcessing(
-                                        currentIndex = idx,
-                                        totalCount = total,
-                                        currentBookName = source.displayName,
-                                        currentBookProgress = update.progressFraction.coerceIn(0.05f, 0.88f),
-                                        statusDetail = update.statusDetail.ifBlank { "Đang làm sạch tự động…" },
-                                        isCleaning = true,
-                                        successCount = successCount,
-                                        failedCount = failedCount
-                                    )
-                                }
-                            )
-                            coroutineContext.ensureActive()
-
-                            val workspace = snap.workspace
-                            if (snap.phase != ProcessingPhase.COMPLETED || workspace == null) {
-                                failedCount++
-                                continue
-                            }
-                            sessionDirToClean = File(workspace.sessionDirPath)
-
-                            _importFlowState.value = LibraryImportFlowState.BatchProcessing(
-                                currentIndex = idx,
-                                totalCount = total,
-                                currentBookName = source.displayName,
-                                currentBookProgress = 0.94f,
-                                statusDetail = "Đang lưu vào Thư viện sách…",
-                                isCleaning = true,
-                                successCount = successCount,
-                                failedCount = failedCount
-                            )
-
-                            val finalTempEpub = pipeline.rebuildEpubWithSelectedDiffs(
-                                workspace = workspace,
-                                diffs = snap.diffs,
-                                regenerateToc = snap.regenerateToc
-                            )
-
-                            val importRes = libraryManager.importCleanedEpubFromFile(
-                                context = appCtx,
-                                cleanedEpubFile = finalTempEpub,
-                                fallbackTitle = workspace.bookTitle
-                            )
-                            if (importRes.isSuccess) {
-                                successCount++
-                                totalFixesAccum += snap.stats.junkLinksRemoved +
-                                    snap.stats.whitespaceFixes +
-                                    snap.diffs.count { it.accepted } +
-                                    snap.stats.mergedParagraphs +
-                                    snap.stats.headersFootersRemoved +
-                                    snap.stats.footnotesRemoved +
-                                    snap.stats.unicodeSanitized +
-                                    snap.stats.dialoguesFormatted
-
-                                val (loadedBooks, loadedCollections) = withContext(Dispatchers.IO) {
-                                    libraryManager.loadLibraryIndex()
-                                }
-                                _books.value = loadedBooks
-                                _collections.value = loadedCollections
-                            } else {
-                                failedCount++
-                            }
-                        } catch (ce: CancellationException) {
-                            cancelled = true
-                            throw ce
-                        } catch (_: Exception) {
-                            failedCount++
-                        } finally {
-                            if (sessionDirToClean != null) {
-                                withContext(Dispatchers.IO) {
-                                    runCatching { sessionDirToClean.deleteRecursively() }
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (_: CancellationException) {
-                cancelled = true
-            } finally {
-                _isImporting.value = false
-                _importFlowState.value = LibraryImportFlowState.BatchCompleted(
-                    totalCount = total,
-                    successCount = successCount,
-                    failedCount = failedCount,
-                    totalFixes = totalFixesAccum,
-                    wasCleaned = cleanBeforeImport,
-                    wasCancelled = cancelled
-                )
-            }
-        }
-    }
-
-    fun cancelBatchImport() {
-        batchImportJob?.cancel()
-    }
-
-    fun confirmDirectImportWithoutCleaning() {
-        val current = _importFlowState.value as? LibraryImportFlowState.AskCleanConfirmation ?: return
-        _isImporting.value = true
-        _importFlowState.value = LibraryImportFlowState.ImportingDirect(current.source.displayName)
-        viewModelScope.launch {
-            val result = libraryManager.importBookFromUri(getApplication(), current.uri)
-            result.onSuccess { imported ->
-                val (loadedBooks, loadedCollections) = withContext(Dispatchers.IO) {
-                    libraryManager.loadLibraryIndex()
-                }
-                _books.value = loadedBooks
-                _collections.value = loadedCollections
-                _importFlowState.value = LibraryImportFlowState.Idle
-                _statusMessage.value = "Đã thêm \"${imported.title}\" vào Thư viện sách"
-            }.onFailure { err ->
-                _importFlowState.value = LibraryImportFlowState.Error(
-                    err.message ?: "Không thể nhập tệp sách này."
-                )
-            }
-            _isImporting.value = false
-        }
-    }
-
-    fun startCleaningFlowForPickedFile(): SourceFileInfo? {
-        val current = _importFlowState.value as? LibraryImportFlowState.AskCleanConfirmation ?: return null
-        _isImporting.value = true
-        _importFlowState.value = LibraryImportFlowState.CleaningInProgress(current.source)
-        return current.source
-    }
-
-    fun onCleaningCompletedForLibrary(workspace: PreparedWorkspace, totalFixes: Int) {
-        if (_importFlowState.value !is LibraryImportFlowState.CleaningInProgress) return
-        _importFlowState.value = LibraryImportFlowState.FinalizingCleanImport(workspace.bookTitle)
-        viewModelScope.launch {
-            val cleanedFile = File(workspace.tempOutputEpubPath)
-            val result = libraryManager.importCleanedEpubFromFile(
-                context = getApplication(),
-                cleanedEpubFile = cleanedFile,
-                fallbackTitle = workspace.bookTitle
-            )
-            result.onSuccess { imported ->
-                val (loadedBooks, loadedCollections) = withContext(Dispatchers.IO) {
-                    libraryManager.loadLibraryIndex()
-                }
-                _books.value = loadedBooks
-                _collections.value = loadedCollections
-                _importFlowState.value = LibraryImportFlowState.CleanCompleted(
-                    book = imported,
-                    totalFixes = totalFixes
-                )
-            }.onFailure { err ->
-                _importFlowState.value = LibraryImportFlowState.Error(
-                    err.message ?: "Đã dọn sách nhưng không thể thêm vào Thư viện."
-                )
-            }
-            _isImporting.value = false
-        }
-    }
-
-    fun onCleaningFailedOrCancelled(message: String?) {
-        if (_importFlowState.value !is LibraryImportFlowState.CleaningInProgress) return
-        _isImporting.value = false
-        if (message.isNullOrBlank()) {
-            _importFlowState.value = LibraryImportFlowState.Idle
-        } else {
-            _importFlowState.value = LibraryImportFlowState.Error(message)
-        }
-    }
-
-    fun dismissImportFlow() {
-        _isImporting.value = false
-        _importFlowState.value = LibraryImportFlowState.Idle
+    fun consumeAutoOpenBookEvent() {
+        _autoOpenBookEvent.value = null
     }
 
     fun deleteBook(bookId: String) {
@@ -501,9 +316,868 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    // ==================== PHẦN 4: NHẬP & ĐÓNG GÓI SÁCH (Import EPUB, PDF, TXT, MOBI, AZW3, FB2, CBZ, CBR và lưu tệp) ====================
+    // Streamlined Multi-Format Book Import Flow (.epub, .pdf, .txt, .mobi, .azw3, .fb2, .cbz, .cbr):
+    // 1. Auto-classify picked files:
+    //    - Comics (.cbz, .cbr) -> bypass cleaning & conversion, import straight into Image Reader
+    //    - Text books -> concise 2-option dialog: "Quét làm sạch" | "Không quét"
+    // 2. "Không quét":
+    //    - All .epub -> import straight into Library immediately
+    //    - Contains non-.epub -> 2-option dialog: "Giữ nguyên file đọc" | "Chuyển thành EPUB" (no cleaning)
+    // 3. "Quét làm sạch":
+    //    - Run existing 1-layer Unified Deep-Clean Engine -> "Xong" | "Lưu lại"
     // -------------------------------------------------------------------------
+
+    fun onLibraryFilePicked(uri: Uri) {
+        onLibraryFilesPicked(listOf(uri))
+    }
+
+    fun onLibraryFilesPicked(uris: List<Uri>) {
+        if (_isImporting.value || uris.isEmpty()) return
+        val appCtx = getApplication<Application>()
+        val valid = uris.mapNotNull { uri ->
+            FilePathResolver.inspectSourceFile(appCtx, uri)?.let { source ->
+                PendingImportFile(uri = uri, source = source)
+            }
+        }
+        if (valid.isEmpty()) {
+            _statusMessage.value = "Hỗ trợ các định dạng: ${com.example.pipeline.InputFileType.SUPPORTED_EXTENSIONS_LABEL}."
+            return
+        }
+
+        val comics = valid.filter { it.source.fileType.isComic }
+        val textBooks = valid.filter { it.source.fileType.isTextBook }
+
+        if (comics.isNotEmpty()) {
+            importComicsDirectly(comics = comics, remainingTextBooks = textBooks)
+        } else if (textBooks.isNotEmpty()) {
+            _importFlowState.value = LibraryImportFlowState.TextBookScanChoice(items = textBooks)
+        }
+    }
+
+    private fun importComicsDirectly(
+        comics: List<PendingImportFile>,
+        remainingTextBooks: List<PendingImportFile>
+    ) {
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = if (comics.size == 1) "Đang nạp truyện tranh…" else "Đang nạp ${comics.size} truyện tranh…",
+            statusDetail = comics.first().source.displayName
+        )
+
+        importScanJob?.cancel()
+        importScanJob = viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val importedComics = mutableListOf<LibraryBook>()
+            var lastError: String? = null
+
+            for ((idx, item) in comics.withIndex()) {
+                _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+                    title = if (comics.size == 1) {
+                        "Đang nạp truyện tranh vào trình đọc ảnh…"
+                    } else {
+                        "Đang nạp truyện tranh (${idx + 1}/${comics.size})…"
+                    },
+                    statusDetail = item.source.displayName
+                )
+                val res = libraryManager.importComicFromUri(appCtx, item.uri, item.source)
+                res.onSuccess { book ->
+                    importedComics.add(book)
+                }.onFailure { err ->
+                    lastError = err.localizedMessage
+                }
+            }
+
+            reloadLibraryIndexNow()
+            _isImporting.value = false
+
+            if (remainingTextBooks.isNotEmpty()) {
+                if (importedComics.isNotEmpty()) {
+                    _statusMessage.value = "Đã nạp thẳng ${importedComics.size} truyện tranh vào trình đọc ảnh."
+                }
+                _importFlowState.value = LibraryImportFlowState.TextBookScanChoice(
+                    items = remainingTextBooks,
+                    importedComicCount = importedComics.size
+                )
+            } else if (importedComics.isNotEmpty()) {
+                _importFlowState.value = LibraryImportFlowState.Idle
+                if (importedComics.size == 1) {
+                    val onlyComic = importedComics.first()
+                    _statusMessage.value = "Đã nạp truyện tranh \"${onlyComic.title}\" (${onlyComic.chapterCount} trang)"
+                    _autoOpenBookEvent.value = onlyComic
+                } else {
+                    _statusMessage.value = "Đã nạp thẳng ${importedComics.size}/${comics.size} truyện tranh vào Thư viện"
+                }
+            } else {
+                _importFlowState.value = LibraryImportFlowState.Error(
+                    message = lastError ?: "Không thể nạp tệp truyện tranh đã chọn."
+                )
+            }
+        }
+    }
+
+    /**
+     * User selected "Quét làm sạch" on the concise TextBookScanChoice dialog.
+     */
+    fun chooseScanAndCleanTextBooks() {
+        val state = _importFlowState.value as? LibraryImportFlowState.TextBookScanChoice ?: return
+        startAutoScanForPickedFiles(state.items.map { it.uri to it.source })
+    }
+
+    /**
+     * User selected "Không quét" on the concise TextBookScanChoice dialog:
+     * - If all selected items are `.epub` -> import straight into Library immediately.
+     * - If any item is non-`.epub` (`.pdf`, `.txt`, `.mobi`, `.azw3`, `.fb2`) ->
+     *   show 2-button prompt: "Giữ nguyên file đọc" | "Chuyển thành EPUB".
+     */
+    fun chooseSkipScanTextBooks() {
+        val state = _importFlowState.value as? LibraryImportFlowState.TextBookScanChoice ?: return
+        val hasNonEpub = state.items.any { !it.source.fileType.isNativeEpub }
+        if (!hasNonEpub) {
+            importOriginalBooksToLibrary(state.items)
+        } else {
+            _importFlowState.value = LibraryImportFlowState.NonEpubFormatChoice(items = state.items)
+        }
+    }
+
+    /**
+     * User selected "Giữ nguyên file đọc" on NonEpubFormatChoice:
+     * Preserves original format (native rendered pages for PDF, untouched text/format for TXT/MOBI/AZW3/FB2).
+     */
+    fun chooseKeepOriginalFormat() {
+        val state = _importFlowState.value as? LibraryImportFlowState.NonEpubFormatChoice ?: return
+        importOriginalBooksToLibrary(state.items)
+    }
+
+    /**
+     * User selected "Chuyển thành EPUB" on NonEpubFormatChoice:
+     * Converts non-EPUB file(s) to standard EPUB WITHOUT running any text-cleaning filters,
+     * then imports into Library.
+     */
+    fun chooseConvertToStandardEpub() {
+        val state = _importFlowState.value as? LibraryImportFlowState.NonEpubFormatChoice ?: return
+        convertToStandardEpubAndImportToLibrary(state.items)
+    }
+
+    private fun importOriginalBooksToLibrary(items: List<PendingImportFile>) {
+        if (items.isEmpty()) {
+            dismissImportFlow()
+            return
+        }
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = if (items.size == 1) "Đang nạp sách vào Thư viện…" else "Đang nạp ${items.size} cuốn sách…",
+            statusDetail = items.first().source.displayName
+        )
+
+        importScanJob?.cancel()
+        importScanJob = viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            var importedCount = 0
+            var lastTitle = ""
+            var lastError: String? = null
+
+            for ((idx, item) in items.withIndex()) {
+                _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+                    title = if (items.size == 1) {
+                        "Đang nạp file gốc vào Thư viện…"
+                    } else {
+                        "Đang nạp file gốc (${idx + 1}/${items.size})…"
+                    },
+                    statusDetail = item.source.displayName
+                )
+                val res = libraryManager.importOriginalTextBookFromUri(appCtx, item.uri, item.source)
+                res.onSuccess { book ->
+                    importedCount++
+                    lastTitle = book.title
+                }.onFailure { err ->
+                    lastError = err.localizedMessage
+                }
+            }
+
+            reloadLibraryIndexNow()
+            _isImporting.value = false
+
+            if (importedCount > 0) {
+                _importFlowState.value = LibraryImportFlowState.Idle
+                _statusMessage.value = if (items.size == 1) {
+                    "Đã thêm \"$lastTitle\" vào Thư viện sách"
+                } else {
+                    "Đã thêm $importedCount/${items.size} cuốn sách vào Thư viện"
+                }
+            } else {
+                _importFlowState.value = LibraryImportFlowState.Error(
+                    message = lastError ?: "Không thể nhập tệp đã chọn vào Thư viện."
+                )
+            }
+        }
+    }
+
+    private fun convertToStandardEpubAndImportToLibrary(items: List<PendingImportFile>) {
+        if (items.isEmpty()) {
+            dismissImportFlow()
+            return
+        }
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.ScanningInProgress(
+            bookName = items.first().source.displayName,
+            progressFraction = 0.08f,
+            statusDetail = "Đang chuyển đổi sang EPUB tiêu chuẩn…",
+            currentIndex = 0,
+            totalCount = items.size,
+            isFormatConversionOnly = true
+        )
+
+        importScanJob?.cancel()
+        importScanJob = viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            var importedCount = 0
+            var lastTitle = ""
+            var lastError: String? = null
+
+            try {
+                for ((idx, item) in items.withIndex()) {
+                    coroutineContext.ensureActive()
+                    _importFlowState.value = LibraryImportFlowState.ScanningInProgress(
+                        bookName = item.source.displayName,
+                        progressFraction = 0.08f,
+                        statusDetail = "Đang chuyển ${item.source.fileType.label} sang EPUB tiêu chuẩn…",
+                        currentIndex = idx,
+                        totalCount = items.size,
+                        isFormatConversionOnly = true
+                    )
+                    val res = libraryManager.convertNonEpubToStandardEpubAndImport(
+                        context = appCtx,
+                        uri = item.uri,
+                        source = item.source,
+                        onProgress = { frac, msg ->
+                            _importFlowState.value = LibraryImportFlowState.ScanningInProgress(
+                                bookName = item.source.displayName,
+                                progressFraction = frac.coerceIn(0.08f, 0.96f),
+                                statusDetail = msg,
+                                currentIndex = idx,
+                                totalCount = items.size,
+                                isFormatConversionOnly = true
+                            )
+                        }
+                    )
+                    res.onSuccess { book ->
+                        importedCount++
+                        lastTitle = book.title
+                    }.onFailure { err ->
+                        lastError = err.localizedMessage
+                    }
+                }
+            } catch (_: CancellationException) {
+                // User cancelled conversion
+            } finally {
+                reloadLibraryIndexNow()
+                _isImporting.value = false
+
+                if (importedCount > 0) {
+                    _importFlowState.value = LibraryImportFlowState.Idle
+                    _statusMessage.value = if (items.size == 1) {
+                        "Đã chuyển sang EPUB & thêm \"$lastTitle\" vào Thư viện"
+                    } else {
+                        "Đã chuyển sang EPUB & thêm $importedCount/${items.size} cuốn sách vào Thư viện"
+                    }
+                } else {
+                    _importFlowState.value = LibraryImportFlowState.Error(
+                        message = lastError ?: "Không thể chuyển đổi tệp sang EPUB."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startAutoScanForPickedFiles(items: List<Pair<Uri, SourceFileInfo>>) {
+        cleanupStagedSessions(activeStagedItems)
+        activeStagedItems = emptyList()
+
+        val total = items.size
+        val appCtx = getApplication<Application>()
+        val cleaningOptions = CleaningOptions()
+        _isImporting.value = true
+
+        importScanJob?.cancel()
+        importScanJob = viewModelScope.launch {
+            val stagedList = mutableListOf<StagedCleanBookItem>()
+            var failedCount = 0
+            var totalFixesAccum = 0
+            var cancelled = false
+            var lastErrorMessage: String? = null
+
+            try {
+                for ((idx, pair) in items.withIndex()) {
+                    coroutineContext.ensureActive()
+                    val (uri, source) = pair
+                    _importFlowState.value = LibraryImportFlowState.ScanningInProgress(
+                        bookName = source.displayName,
+                        progressFraction = 0.04f,
+                        statusDetail = "Đang khởi tạo bộ lọc làm sạch sâu…",
+                        currentIndex = idx,
+                        totalCount = total
+                    )
+
+                    var sessionDirToCleanupOnFailure: File? = null
+                    try {
+                        val pipeline = EpubCleanPipeline(appCtx)
+                        val meta = withContext(Dispatchers.IO) {
+                            runCatching {
+                                EpubMetadataEditor.readMetadataFromSource(appCtx, source)
+                            }.getOrNull()
+                        }
+                        coroutineContext.ensureActive()
+
+                        val snap = pipeline.run(
+                            source = source,
+                            metadata = meta,
+                            options = cleaningOptions,
+                            onUpdate = { update ->
+                                _importFlowState.value = LibraryImportFlowState.ScanningInProgress(
+                                    bookName = source.displayName,
+                                    progressFraction = update.progressFraction.coerceIn(0.05f, 0.90f),
+                                    statusDetail = update.statusDetail.ifBlank { "Đang quét & làm sạch sâu…" },
+                                    currentIndex = idx,
+                                    totalCount = total
+                                )
+                            }
+                        )
+                        coroutineContext.ensureActive()
+
+                        val workspace = snap.workspace
+                        if (snap.phase != ProcessingPhase.COMPLETED || workspace == null) {
+                            failedCount++
+                            lastErrorMessage = snap.errorMessage ?: "Không thể quét tệp \"${source.displayName}\"."
+                            continue
+                        }
+                        sessionDirToCleanupOnFailure = File(workspace.sessionDirPath)
+
+                        _importFlowState.value = LibraryImportFlowState.ScanningInProgress(
+                            bookName = source.displayName,
+                            progressFraction = 0.95f,
+                            statusDetail = "Đang đóng gói bản EPUB sạch…",
+                            currentIndex = idx,
+                            totalCount = total
+                        )
+
+                        val finalTempEpub = pipeline.rebuildEpubWithSelectedDiffs(
+                            workspace = workspace,
+                            diffs = snap.diffs,
+                            regenerateToc = snap.regenerateToc
+                        )
+                        coroutineContext.ensureActive()
+
+                        val bookFixes = snap.stats.junkLinksRemoved +
+                            snap.stats.whitespaceFixes +
+                            snap.diffs.count { it.accepted } +
+                            snap.stats.mergedParagraphs +
+                            snap.stats.headersFootersRemoved +
+                            snap.stats.footnotesRemoved +
+                            snap.stats.unicodeSanitized +
+                            snap.stats.dialoguesFormatted
+                        totalFixesAccum += bookFixes
+
+                        val summary = if (bookFixes > 0) {
+                            "Đã tự động làm sạch $bookFixes lỗi (khoảng trắng, âm tiết, chính tả, thư viện thay thế & rác)."
+                        } else {
+                            "Nội dung đã chuẩn sạch và sẵn sàng đưa vào Thư viện sách."
+                        }
+
+                        stagedList.add(
+                            StagedCleanBookItem(
+                                sourceUri = uri,
+                                source = source,
+                                workspace = workspace,
+                                finalEpubPath = finalTempEpub.absolutePath,
+                                totalFixes = bookFixes,
+                                statsSummary = summary
+                            )
+                        )
+                        sessionDirToCleanupOnFailure = null
+                    } catch (ce: CancellationException) {
+                        cancelled = true
+                        if (sessionDirToCleanupOnFailure != null) {
+                            runCatching { sessionDirToCleanupOnFailure.deleteRecursively() }
+                        }
+                        throw ce
+                    } catch (e: Exception) {
+                        failedCount++
+                        lastErrorMessage = e.localizedMessage ?: "Quá trình quét tệp gặp lỗi."
+                        if (sessionDirToCleanupOnFailure != null) {
+                            runCatching { sessionDirToCleanupOnFailure.deleteRecursively() }
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                cancelled = true
+            } finally {
+                _isImporting.value = false
+                if (cancelled && total == 1) {
+                    cleanupStagedSessions(stagedList)
+                    activeStagedItems = emptyList()
+                    _importFlowState.value = LibraryImportFlowState.Idle
+                } else if (stagedList.isEmpty()) {
+                    activeStagedItems = emptyList()
+                    _importFlowState.value = if (cancelled) {
+                        LibraryImportFlowState.Idle
+                    } else {
+                        LibraryImportFlowState.Error(
+                            message = lastErrorMessage ?: "Không thể quét và làm sạch tệp đã chọn."
+                        )
+                    }
+                } else if (total == 1) {
+                    val single = stagedList.first()
+                    activeStagedItems = stagedList
+                    _importFlowState.value = LibraryImportFlowState.ScanCompletedChoice(stagedItem = single)
+                } else {
+                    activeStagedItems = stagedList
+                    _importFlowState.value = LibraryImportFlowState.BatchCompletedChoice(
+                        stagedItems = stagedList,
+                        totalCount = total,
+                        failedCount = failedCount,
+                        totalFixes = totalFixesAccum,
+                        wasCancelled = cancelled
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelActiveImportScan() {
+        importScanJob?.cancel()
+    }
+
+    /**
+     * Nút "Xong" trên hộp thoại hoàn tất quét:
+     * Nhập trực tiếp tệp EPUB đã làm sạch vào Thư viện ứng dụng để đọc & nghe TTS ngay.
+     */
+    fun finishImportDirectlyToLibrary() {
+        val itemsToImport = when (val state = _importFlowState.value) {
+            is LibraryImportFlowState.ScanCompletedChoice -> listOf(state.stagedItem)
+            is LibraryImportFlowState.BatchCompletedChoice -> state.stagedItems
+            else -> activeStagedItems
+        }
+        if (itemsToImport.isEmpty()) {
+            dismissImportFlow()
+            return
+        }
+
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = "Đang thêm vào Thư viện sách…",
+            statusDetail = if (itemsToImport.size == 1) {
+                itemsToImport.first().workspace.bookTitle
+            } else {
+                "Đang nhập ${itemsToImport.size} cuốn sách đã làm sạch…"
+            }
+        )
+
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            var importedCount = 0
+            var lastImportedTitle = ""
+            var lastFailureMsg: String? = null
+
+            for (item in itemsToImport) {
+                val cleanedFile = File(item.finalEpubPath)
+                val res = libraryManager.importCleanedEpubFromFile(
+                    context = appCtx,
+                    cleanedEpubFile = cleanedFile,
+                    fallbackTitle = item.workspace.bookTitle
+                )
+                res.onSuccess { book ->
+                    importedCount++
+                    lastImportedTitle = book.title
+                }.onFailure { err ->
+                    lastFailureMsg = err.localizedMessage
+                }
+            }
+
+            reloadLibraryIndexNow()
+            cleanupStagedSessions(itemsToImport)
+            activeStagedItems = emptyList()
+            _isImporting.value = false
+
+            if (importedCount > 0) {
+                _importFlowState.value = LibraryImportFlowState.Idle
+                _statusMessage.value = if (itemsToImport.size == 1) {
+                    "Đã thêm \"$lastImportedTitle\" vào Thư viện sách"
+                } else {
+                    "Đã thêm $importedCount/${itemsToImport.size} cuốn sách sạch vào Thư viện"
+                }
+            } else {
+                _importFlowState.value = LibraryImportFlowState.Error(
+                    message = lastFailureMsg ?: "Không thể thêm sách đã làm sạch vào Thư viện."
+                )
+            }
+        }
+    }
+
+    /**
+     * Nút "Lưu lại" trên hộp thoại hoàn tất quét:
+     * Mở hộp thoại chọn chế độ lưu ("Lưu in đè tệp cũ" | "Lưu mới").
+     */
+    fun openSaveModeDialog() {
+        when (val state = _importFlowState.value) {
+            is LibraryImportFlowState.ScanCompletedChoice -> {
+                _importFlowState.value = LibraryImportFlowState.SaveModeSelection(state.stagedItem)
+            }
+            is LibraryImportFlowState.BatchCompletedChoice -> {
+                _importFlowState.value = LibraryImportFlowState.BatchSaveModeSelection(
+                    stagedItems = state.stagedItems,
+                    totalCount = state.totalCount,
+                    failedCount = state.failedCount,
+                    totalFixes = state.totalFixes
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    fun backToScanCompletedDialog() {
+        when (val state = _importFlowState.value) {
+            is LibraryImportFlowState.SaveModeSelection -> {
+                _importFlowState.value = LibraryImportFlowState.ScanCompletedChoice(state.stagedItem)
+            }
+            is LibraryImportFlowState.BatchSaveModeSelection -> {
+                _importFlowState.value = LibraryImportFlowState.BatchCompletedChoice(
+                    stagedItems = state.stagedItems,
+                    totalCount = state.totalCount,
+                    failedCount = state.failedCount,
+                    totalFixes = state.totalFixes,
+                    wasCancelled = false
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * Nút "Lưu in đè tệp cũ":
+     * Dùng SAF DocumentFile ghi đè trực tiếp tệp gốc trên bộ nhớ điện thoại, sau đó lập tức
+     * nhập CHÍNH tệp/URI vừa ghi đè vào Thư viện ứng dụng để đảm bảo đồng bộ 100%.
+     */
+    fun overwriteOriginalAndImportToLibrary() {
+        when (val state = _importFlowState.value) {
+            is LibraryImportFlowState.SaveModeSelection -> {
+                overwriteSingleAndImport(state.stagedItem)
+            }
+            is LibraryImportFlowState.BatchSaveModeSelection -> {
+                overwriteBatchAndImport(state.stagedItems)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun overwriteSingleAndImport(item: StagedCleanBookItem) {
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = "Đang lưu in đè tệp gốc…",
+            statusDetail = item.source.displayName
+        )
+
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val saveRes = withContext(Dispatchers.IO) {
+                FilePathResolver.overwriteOriginalViaDocumentFile(
+                    context = appCtx,
+                    tempEpubFile = File(item.finalEpubPath),
+                    sourceUri = item.sourceUri,
+                    source = item.source
+                )
+            }
+
+            when (saveRes) {
+                is SaveResult.Success -> {
+                    _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+                        title = "Đang đồng bộ vào Thư viện sách…",
+                        statusDetail = saveRes.outputFileName
+                    )
+                    val importRes = importExactSavedResult(appCtx, saveRes, item.workspace.bookTitle)
+                    reloadLibraryIndexNow()
+                    cleanupStagedSessions(listOf(item))
+                    activeStagedItems = emptyList()
+                    _isImporting.value = false
+
+                    importRes.onSuccess { book ->
+                        _importFlowState.value = LibraryImportFlowState.Idle
+                        _statusMessage.value = "Đã lưu in đè tệp gốc & thêm \"${book.title}\" vào Thư viện"
+                    }.onFailure { err ->
+                        _importFlowState.value = LibraryImportFlowState.Error(
+                            message = err.localizedMessage ?: "Đã ghi đè tệp gốc nhưng không thể nhập vào Thư viện."
+                        )
+                    }
+                }
+
+                is SaveResult.Failure -> {
+                    // Giữ nguyên bản sạch trong bộ nhớ tạm để người dùng bấm "Lưu mới" ngay mà không cần quét lại!
+                    _isImporting.value = false
+                    _importFlowState.value = LibraryImportFlowState.Error(
+                        message = saveRes.message,
+                        canFallbackToSaveNew = true,
+                        suggestedSaveNewFileName = item.source.cleanCopyFileName,
+                        isBatchFallback = false
+                    )
+                }
+            }
+        }
+    }
+
+    private fun overwriteBatchAndImport(items: List<StagedCleanBookItem>) {
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = "Đang lưu in đè ${items.size} tệp gốc…",
+            statusDetail = "Đang ghi đè & đồng bộ vào Thư viện sách…"
+        )
+
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            var savedAndImported = 0
+            val failedItems = mutableListOf<StagedCleanBookItem>()
+
+            for ((idx, item) in items.withIndex()) {
+                _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+                    title = "Đang lưu in đè (${idx + 1}/${items.size})…",
+                    statusDetail = item.source.displayName
+                )
+                val saveRes = withContext(Dispatchers.IO) {
+                    FilePathResolver.overwriteOriginalViaDocumentFile(
+                        context = appCtx,
+                        tempEpubFile = File(item.finalEpubPath),
+                        sourceUri = item.sourceUri,
+                        source = item.source
+                    )
+                }
+                if (saveRes is SaveResult.Success) {
+                    val importRes = importExactSavedResult(appCtx, saveRes, item.workspace.bookTitle)
+                    if (importRes.isSuccess) {
+                        savedAndImported++
+                        cleanupStagedSessions(listOf(item))
+                    } else {
+                        failedItems.add(item)
+                    }
+                } else {
+                    failedItems.add(item)
+                }
+            }
+
+            reloadLibraryIndexNow()
+            _isImporting.value = false
+
+            if (failedItems.isEmpty()) {
+                activeStagedItems = emptyList()
+                _importFlowState.value = LibraryImportFlowState.Idle
+                _statusMessage.value = "Đã lưu in đè & đồng bộ $savedAndImported/${items.size} sách vào Thư viện"
+            } else {
+                activeStagedItems = failedItems
+                _importFlowState.value = LibraryImportFlowState.Error(
+                    message = "Đã lưu in đè $savedAndImported/${items.size} tệp. Còn ${failedItems.size} tệp chỉ đọc (hoặc PDF) không thể ghi đè tại chỗ — bấm \"Lưu mới\" để chọn thư mục lưu tiếp.",
+                    canFallbackToSaveNew = true,
+                    suggestedSaveNewFileName = failedItems.firstOrNull()?.source?.cleanCopyFileName,
+                    isBatchFallback = failedItems.size > 1
+                )
+            }
+        }
+    }
+
+    /**
+     * Nút "Lưu mới" (1 sách) sau khi người dùng chọn vị trí lưu bằng SAF `CreateDocument`:
+     * Lưu tệp EPUB sạch sang URI mới (giữ nguyên tệp gốc), rồi nhập CHÍNH tệp vừa tạo vào Thư viện.
+     */
+    fun saveNewToUriAndImportToLibrary(destinationUri: Uri) {
+        val item = when (val state = _importFlowState.value) {
+            is LibraryImportFlowState.SaveModeSelection -> state.stagedItem
+            else -> activeStagedItems.firstOrNull()
+        } ?: return
+
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = "Đang lưu tệp EPUB mới…",
+            statusDetail = item.source.cleanCopyFileName
+        )
+
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val saveRes = withContext(Dispatchers.IO) {
+                FilePathResolver.saveCleanedEpubToCreatedUri(
+                    context = appCtx,
+                    tempEpubFile = File(item.finalEpubPath),
+                    destinationUri = destinationUri,
+                    fallbackFileName = item.source.cleanCopyFileName
+                )
+            }
+
+            when (saveRes) {
+                is SaveResult.Success -> {
+                    _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+                        title = "Đang đồng bộ vào Thư viện sách…",
+                        statusDetail = saveRes.outputFileName
+                    )
+                    val importRes = libraryManager.importSavedEpubFromUri(
+                        context = appCtx,
+                        epubUri = destinationUri,
+                        fallbackTitle = item.workspace.bookTitle
+                    )
+                    reloadLibraryIndexNow()
+                    cleanupStagedSessions(listOf(item))
+                    activeStagedItems = emptyList()
+                    _isImporting.value = false
+
+                    importRes.onSuccess { book ->
+                        _importFlowState.value = LibraryImportFlowState.Idle
+                        _statusMessage.value = "Đã lưu mới \"${saveRes.outputFileName}\" & thêm \"${book.title}\" vào Thư viện"
+                    }.onFailure { err ->
+                        _importFlowState.value = LibraryImportFlowState.Error(
+                            message = err.localizedMessage ?: "Đã lưu tệp mới nhưng không thể đồng bộ vào Thư viện."
+                        )
+                    }
+                }
+
+                is SaveResult.Failure -> {
+                    _isImporting.value = false
+                    _importFlowState.value = LibraryImportFlowState.Error(
+                        message = saveRes.message,
+                        canFallbackToSaveNew = true,
+                        suggestedSaveNewFileName = item.source.cleanCopyFileName,
+                        isBatchFallback = false
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Nút "Lưu mới" (nhiều sách) sau khi người dùng chọn thư mục đích bằng SAF `OpenDocumentTree`:
+     * Lưu từng tệp EPUB sạch vào thư mục đó (giữ nguyên các tệp gốc) và lập tức nhập từng URI vừa lưu vào Thư viện.
+     */
+    fun saveBatchNewToTreeAndImport(treeUri: Uri) {
+        val items = when (val state = _importFlowState.value) {
+            is LibraryImportFlowState.BatchSaveModeSelection -> state.stagedItems
+            else -> activeStagedItems
+        }
+        if (items.isEmpty()) return
+
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = "Đang lưu mới ${items.size} tệp EPUB…",
+            statusDetail = FilePathResolver.resolveTreeUriDisplayPath(treeUri)
+        )
+
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            var successCount = 0
+            var lastError: String? = null
+
+            for ((idx, item) in items.withIndex()) {
+                _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+                    title = "Đang lưu & đồng bộ (${idx + 1}/${items.size})…",
+                    statusDetail = item.source.cleanCopyFileName
+                )
+                val saveRes = withContext(Dispatchers.IO) {
+                    FilePathResolver.saveCleanedEpubToTreeViaDocumentFile(
+                        context = appCtx,
+                        tempEpubFile = File(item.finalEpubPath),
+                        treeUri = treeUri,
+                        desiredFileName = item.source.cleanCopyFileName
+                    )
+                }
+                if (saveRes is SaveResult.Success) {
+                    val savedUri = Uri.parse(saveRes.savedUriString)
+                    val importRes = libraryManager.importSavedEpubFromUri(
+                        context = appCtx,
+                        epubUri = savedUri,
+                        fallbackTitle = item.workspace.bookTitle
+                    )
+                    if (importRes.isSuccess) {
+                        successCount++
+                    } else {
+                        lastError = importRes.exceptionOrNull()?.localizedMessage
+                    }
+                } else if (saveRes is SaveResult.Failure) {
+                    lastError = saveRes.message
+                }
+            }
+
+            reloadLibraryIndexNow()
+            cleanupStagedSessions(items)
+            activeStagedItems = emptyList()
+            _isImporting.value = false
+
+            if (successCount > 0) {
+                _importFlowState.value = LibraryImportFlowState.Idle
+                _statusMessage.value = "Đã lưu mới & đồng bộ $successCount/${items.size} cuốn sách vào Thư viện"
+            } else {
+                _importFlowState.value = LibraryImportFlowState.Error(
+                    message = lastError ?: "Không thể lưu các tệp EPUB mới vào thư mục đã chọn."
+                )
+            }
+        }
+    }
+
+    private suspend fun importExactSavedResult(
+        context: Application,
+        saveRes: SaveResult.Success,
+        fallbackTitle: String
+    ): Result<LibraryBook> {
+        val savedUri = runCatching { Uri.parse(saveRes.savedUriString) }.getOrNull()
+        if (savedUri != null && savedUri.scheme.equals("content", ignoreCase = true)) {
+            val uriImport = libraryManager.importSavedEpubFromUri(
+                context = context,
+                epubUri = savedUri,
+                fallbackTitle = fallbackTitle
+            )
+            if (uriImport.isSuccess) return uriImport
+        }
+        val absPath = saveRes.savedAbsolutePath
+        if (!absPath.isNullOrBlank()) {
+            val absFile = File(absPath)
+            if (absFile.exists() && absFile.length() > 0L) {
+                return libraryManager.importCleanedEpubFromFile(
+                    context = context,
+                    cleanedEpubFile = absFile,
+                    fallbackTitle = fallbackTitle
+                )
+            }
+        }
+        if (savedUri != null) {
+            return libraryManager.importSavedEpubFromUri(
+                context = context,
+                epubUri = savedUri,
+                fallbackTitle = fallbackTitle
+            )
+        }
+        return Result.failure(IllegalStateException("Không thể đọc lại tệp EPUB vừa lưu."))
+    }
+
+    private suspend fun reloadLibraryIndexNow() {
+        val (loadedBooks, loadedCollections) = withContext(Dispatchers.IO) {
+            libraryManager.loadLibraryIndex()
+        }
+        _books.value = loadedBooks
+        _collections.value = loadedCollections
+    }
+
+    private fun cleanupStagedSessions(items: List<StagedCleanBookItem>) {
+        if (items.isEmpty()) return
+        val dirs = items.map { File(it.workspace.sessionDirPath) }
+        viewModelScope.launch(Dispatchers.IO) {
+            for (dir in dirs) {
+                runCatching { dir.deleteRecursively() }
+            }
+        }
+    }
+
+    fun dismissImportFlow() {
+        importScanJob?.cancel()
+        cleanupStagedSessions(activeStagedItems)
+        activeStagedItems = emptyList()
+        _isImporting.value = false
+        _importFlowState.value = LibraryImportFlowState.Idle
+    }
+
+    // ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, nền vân giấy, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
     // Book Reader Session & On-Demand Chapter Loading
-    // -------------------------------------------------------------------------
 
     fun openBookForReading(book: LibraryBook, onReady: () -> Unit) {
         _readerState.value = ActiveBookReaderState(
@@ -514,19 +1188,76 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val updated = libraryManager.markBookOpened(book.id)
-                val tocList = libraryManager.loadBookToc(book.id)
-                val chapIdx = book.lastChapterIndex.coerceIn(0, (tocList.size - 1).coerceAtLeast(0))
-                val chapContent = if (tocList.isNotEmpty()) {
-                    libraryManager.loadChapterContent(book.id, tocList[chapIdx])
-                } else {
-                    null
+                when {
+                    book.isComic -> {
+                        val pages = libraryManager.loadComicPagePaths(book.id)
+                        val pageIdx = book.lastChapterIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                        BookOpenBundle(
+                            updatedBooks = updated,
+                            toc = emptyList(),
+                            content = null,
+                            comicPagePaths = pages,
+                            nativePdfFilePath = null,
+                            chapterIndex = pageIdx,
+                            paragraphIndex = 0,
+                            savedCharacterVoices = emptyMap(),
+                            savedScannedCharacters = emptyList()
+                        )
+                    }
+                    book.isNativePdf -> {
+                        val pdfFile = libraryManager.getNativePdfFile(book.id)
+                        val pageIdx = book.lastChapterIndex.coerceIn(0, (book.chapterCount - 1).coerceAtLeast(0))
+                        BookOpenBundle(
+                            updatedBooks = updated,
+                            toc = emptyList(),
+                            content = null,
+                            comicPagePaths = emptyList(),
+                            nativePdfFilePath = pdfFile?.absolutePath,
+                            chapterIndex = pageIdx,
+                            paragraphIndex = 0,
+                            savedCharacterVoices = emptyMap(),
+                            savedScannedCharacters = emptyList()
+                        )
+                    }
+                    else -> {
+                        val tocList = libraryManager.loadBookToc(book.id)
+                        val chapIdx = book.lastChapterIndex.coerceIn(0, (tocList.size - 1).coerceAtLeast(0))
+                        val chapContent = if (tocList.isNotEmpty()) {
+                            libraryManager.loadChapterContent(book.id, tocList[chapIdx])
+                        } else {
+                            null
+                        }
+                        val paras = chapContent?.paragraphs.orEmpty()
+                        val paraIdx = book.lastParagraphIndex.coerceIn(0, (paras.size - 1).coerceAtLeast(0))
+                        val savedCharVoices = libraryManager.loadCharacterVoiceAssignments(book.id)
+                        val savedScannedChars = libraryManager.loadScannedCharacters(book.id)
+                        val cachedTrans = BookTranslationManager.loadCachedChapterTranslations(
+                            context = getApplication(),
+                            bookId = book.id,
+                            chapterIndex = chapIdx,
+                            paragraphs = paras
+                        )
+                        val cachedLang = BookTranslationManager.getCachedBookLanguage(
+                            context = getApplication(),
+                            bookId = book.id
+                        )
+                        BookOpenBundle(
+                            updatedBooks = updated,
+                            toc = tocList,
+                            content = chapContent,
+                            comicPagePaths = emptyList(),
+                            nativePdfFilePath = null,
+                            chapterIndex = chapIdx,
+                            paragraphIndex = paraIdx,
+                            savedCharacterVoices = savedCharVoices,
+                            savedScannedCharacters = savedScannedChars,
+                            cachedTranslations = cachedTrans,
+                            detectedLanguageName = cachedLang?.displayName
+                        )
+                    }
                 }
-                val paras = chapContent?.paragraphs.orEmpty()
-                val paraIdx = book.lastParagraphIndex.coerceIn(0, (paras.size - 1).coerceAtLeast(0))
-                val savedCharVoices = libraryManager.loadCharacterVoiceAssignments(book.id)
-                val savedScannedChars = libraryManager.loadScannedCharacters(book.id)
-                BookOpenBundle(updated, tocList, chapContent, chapIdx, paraIdx, savedCharVoices, savedScannedChars)
             }
+            translationJob?.cancel()
             _books.value = loaded.updatedBooks
             _readerState.value = ActiveBookReaderState(
                 book = loaded.updatedBooks.firstOrNull { it.id == book.id } ?: book,
@@ -536,6 +1267,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     ?: loaded.toc.getOrNull(loaded.chapterIndex)?.title
                     ?: book.title,
                 paragraphs = loaded.content?.paragraphs ?: listOf("(Sách chưa có nội dung hiển thị.)"),
+                comicPagePaths = loaded.comicPagePaths,
+                nativePdfFilePath = loaded.nativePdfFilePath,
                 targetParagraphIndex = loaded.paragraphIndex,
                 chapterLoadNonce = System.nanoTime(),
                 isLoadingChapter = false,
@@ -543,8 +1276,23 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 isScanningCharacters = false,
                 scannedCharacters = loaded.savedScannedCharacters,
                 showCharacterVoicePicker = false,
-                characterVoiceAssignments = loaded.savedCharacterVoices
+                characterVoiceAssignments = loaded.savedCharacterVoices,
+                translatedParagraphs = loaded.cachedTranslations,
+                translationStatus = ReaderTranslationStatus.Idle,
+                detectedSourceLanguageName = loaded.detectedLanguageName
             )
+            if (_readerPrefs.value.translationMode.isActive &&
+                !book.isComic &&
+                !book.isNativePdf &&
+                loaded.content?.paragraphs?.isNotEmpty() == true
+            ) {
+                val startP = loaded.paragraphIndex
+                requestTranslationForRange(
+                    priorityStart = startP,
+                    priorityEnd = startP + 8,
+                    prefetchEnd = startP + 24
+                )
+            }
         }
     }
 
@@ -612,12 +1360,19 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
 
+        translationJob?.cancel()
         viewModelScope.launch {
-            val (content, updatedBooks) = withContext(Dispatchers.IO) {
+            val (content, updatedBooks, cachedTrans) = withContext(Dispatchers.IO) {
                 val loaded = libraryManager.loadChapterContent(book.id, toc[safeIdx])
                 val safePara = startParagraphIndex.coerceIn(0, (loaded.paragraphs.size - 1).coerceAtLeast(0))
                 val updated = libraryManager.updateReadingProgress(book.id, safeIdx, safePara)
-                loaded to updated
+                val cached = BookTranslationManager.loadCachedChapterTranslations(
+                    context = getApplication(),
+                    bookId = book.id,
+                    chapterIndex = safeIdx,
+                    paragraphs = loaded.paragraphs
+                )
+                Triple(loaded, updated, cached)
             }
             _books.value = updatedBooks
             val safePara = startParagraphIndex.coerceIn(0, (content.paragraphs.size - 1).coerceAtLeast(0))
@@ -630,7 +1385,16 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     targetParagraphIndex = safePara,
                     chapterLoadNonce = System.nanoTime(),
                     isLoadingChapter = false,
-                    autoContinueAudioOnChapterReady = continueAudio
+                    autoContinueAudioOnChapterReady = continueAudio,
+                    translatedParagraphs = cachedTrans,
+                    translationStatus = ReaderTranslationStatus.Idle
+                )
+            }
+            if (_readerPrefs.value.translationMode.isActive && content.paragraphs.isNotEmpty()) {
+                requestTranslationForRange(
+                    priorityStart = safePara,
+                    priorityEnd = safePara + 8,
+                    prefetchEnd = safePara + 24
                 )
             }
         }
@@ -712,6 +1476,203 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         val updated = _readerPrefs.value.copy(letterSpacingSp = next)
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun selectReaderFont(fontId: String) {
+        val cleanId = fontId.ifBlank { LibraryManager.DEFAULT_FONT_ID }
+        val updated = _readerPrefs.value.copy(fontId = cleanId)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun importCustomFont(uri: Uri) {
+        viewModelScope.launch {
+            val result = libraryManager.importCustomFontFromUri(getApplication(), uri)
+            result.onSuccess { imported ->
+                val refreshed = withContext(Dispatchers.IO) {
+                    libraryManager.loadCustomImportedFonts()
+                }
+                _customFonts.value = refreshed
+                selectReaderFont(imported.id)
+                _statusMessage.value = "Đã nhập font \"${imported.displayName}\""
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Không thể nhập tệp font này (.ttf / .otf)."
+            }
+        }
+    }
+
+    fun deleteCustomFont(fontId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetPath = _customFonts.value.firstOrNull { it.id == fontId }?.filePath
+            val remaining = libraryManager.deleteCustomImportedFont(fontId)
+            if (targetPath != null) {
+                ReaderFontRegistry.evictCachedFont(targetPath)
+            }
+            _customFonts.value = remaining
+            if (_readerPrefs.value.fontId == fontId) {
+                val updated = _readerPrefs.value.copy(fontId = LibraryManager.DEFAULT_FONT_ID)
+                _readerPrefs.value = updated
+                libraryManager.saveReaderPreferences(updated)
+            }
+        }
+    }
+
+    fun selectHorizontalPageEffect(effect: HorizontalPageEffect) {
+        val updated = _readerPrefs.value.copy(horizontalPageEffect = effect)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun setPageTurnSpeed(speed: Float) {
+        val clamped = LibraryManager.snapFloatStep(
+            value = speed,
+            step = 0.1f,
+            min = LibraryManager.MIN_PAGE_TURN_SPEED,
+            max = LibraryManager.MAX_PAGE_TURN_SPEED
+        )
+        val updated = _readerPrefs.value.copy(pageTurnSpeed = clamped)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun resetPageTurnSpeed() {
+        val updated = _readerPrefs.value.copy(pageTurnSpeed = LibraryManager.DEFAULT_PAGE_TURN_SPEED)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    // ==================== PHẦN 6: DỊCH THUẬT TẠI CHỖ (ML Kit dịch đè, dịch song ngữ & bộ nhớ đệm) ====================
+
+    fun selectTranslationMode(mode: ReaderTranslationMode) {
+        val previous = _readerPrefs.value.translationMode
+        if (previous == mode) return
+        val updated = _readerPrefs.value.copy(translationMode = mode)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+        // Đồng bộ tức thì với dịch vụ đọc sách (VieNeu-TTS / TTS hệ thống) để đổi nguồn văn bản tại đúng đoạn đang đọc
+        BookAudioPlaybackService.syncSettings(getApplication())
+
+        if (!mode.isActive) {
+            translationJob?.cancel()
+            _readerState.update { it.copy(translationStatus = ReaderTranslationStatus.Idle) }
+            return
+        }
+
+        val state = _readerState.value
+        val book = state.book ?: return
+        if (book.isComic || book.isNativePdf || state.paragraphs.isEmpty()) return
+
+        viewModelScope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                BookTranslationManager.loadCachedChapterTranslations(
+                    context = getApplication(),
+                    bookId = book.id,
+                    chapterIndex = state.currentChapterIndex,
+                    paragraphs = state.paragraphs
+                )
+            }
+            if (cached.isNotEmpty()) {
+                _readerState.update { s ->
+                    if (s.book?.id == book.id && s.currentChapterIndex == state.currentChapterIndex) {
+                        s.copy(translatedParagraphs = s.translatedParagraphs + cached)
+                    } else {
+                        s
+                    }
+                }
+            }
+            requestTranslationForRange(
+                priorityStart = lastTranslatePriorityRange.first,
+                priorityEnd = lastTranslatePriorityRange.last,
+                prefetchEnd = lastTranslatePrefetchEnd
+            )
+        }
+    }
+
+    fun requestTranslationForRange(
+        priorityStart: Int,
+        priorityEnd: Int,
+        prefetchEnd: Int
+    ) {
+        val state = _readerState.value
+        val book = state.book ?: return
+        if (book.isComic || book.isNativePdf || state.isLoadingChapter || state.paragraphs.isEmpty()) return
+
+        val maxIdx = state.paragraphs.lastIndex
+        val pStart = priorityStart.coerceIn(0, maxIdx)
+        val pEnd = priorityEnd.coerceIn(pStart, maxIdx)
+        val preEnd = prefetchEnd.coerceIn(pEnd, maxIdx)
+        lastTranslatePriorityRange = pStart..pEnd
+        lastTranslatePrefetchEnd = preEnd
+
+        if (!_readerPrefs.value.translationMode.isActive) return
+
+        val targetBookId = book.id
+        val targetChapterIndex = state.currentChapterIndex
+        val chapterParagraphs = state.paragraphs
+
+        translationJob?.cancel()
+        translationJob = viewModelScope.launch {
+            BookTranslationManager.translateWindowPrioritized(
+                context = getApplication(),
+                bookId = targetBookId,
+                chapterIndex = targetChapterIndex,
+                paragraphs = chapterParagraphs,
+                priorityRange = pStart..pEnd,
+                prefetchRange = pStart..preEnd,
+                onStatusChanged = { status ->
+                    _readerState.update { current ->
+                        if (current.book?.id == targetBookId && current.currentChapterIndex == targetChapterIndex) {
+                            val langName = when (status) {
+                                is ReaderTranslationStatus.DownloadingModel -> status.sourceLanguageName
+                                is ReaderTranslationStatus.Translating -> status.sourceLanguageName
+                                is ReaderTranslationStatus.Ready -> status.sourceLanguageName
+                                is ReaderTranslationStatus.AlreadyVietnamese -> "Tiếng Việt"
+                                else -> current.detectedSourceLanguageName
+                            }
+                            current.copy(
+                                translationStatus = status,
+                                detectedSourceLanguageName = langName
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                },
+                onParagraphTranslated = { idx, translated ->
+                    _readerState.update { current ->
+                        if (current.book?.id == targetBookId && current.currentChapterIndex == targetChapterIndex) {
+                            current.copy(
+                                translatedParagraphs = current.translatedParagraphs + (idx to translated)
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun retryTranslation() {
+        if (!_readerPrefs.value.translationMode.isActive) return
+        requestTranslationForRange(
+            priorityStart = lastTranslatePriorityRange.first,
+            priorityEnd = lastTranslatePriorityRange.last,
+            prefetchEnd = lastTranslatePrefetchEnd
+        )
+    }
+
+    // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
+
+    fun refreshVieNeuAssetsAndStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val app = getApplication<Application>()
+                VieNeuNanoModelManager.refreshStatus(app)
+                val catalog = VieNeuVoiceRepository.loadVoiceCatalog(app)
+                _vieNeuVoices.value = catalog
+            }
+        }
     }
 
     fun cycleSpeechRate() {
@@ -826,13 +1787,42 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             importedUri = uri,
             importedFileName = displayName,
             customVoiceName = suggestedVoiceName,
+            cloneSteps = 12,
+            cloneDenoiseEnabled = true,
             isCloning = false,
             cloneProgress = 0f,
             cloneStatusText = null,
             draftReady = false,
             draftDurationSec = 0f,
+            draftSteps = 12,
+            draftDenoised = true,
+            draftDenoiseSummary = null,
             errorMessage = null
         )
+    }
+
+    fun onSelectVieNeuCloneSteps(steps: Int) {
+        val current = _vieNeuCloneState.value
+        if (!current.isTuningUnlocked) return
+        val normalized = when {
+            steps <= 8 -> 8
+            steps <= 12 -> 12
+            else -> 16
+        }
+        _vieNeuCloneState.update { it.copy(cloneSteps = normalized) }
+        // Update draft's preferredSteps if draft exists so immediate preview reflects chosen steps
+        val existingDraft = VieNeuVoiceRepository.getDraftVoice()
+        if (existingDraft != null) {
+            VieNeuVoiceRepository.setDraftVoice(
+                existingDraft.copy(meta = existingDraft.meta.copy(preferredSteps = normalized))
+            )
+        }
+    }
+
+    fun onToggleVieNeuCloneDenoise(enabled: Boolean) {
+        val current = _vieNeuCloneState.value
+        if (!current.isTuningUnlocked) return
+        _vieNeuCloneState.update { it.copy(cloneDenoiseEnabled = enabled) }
     }
 
     fun onUpdateVieNeuCloneVoiceName(name: String) {
@@ -857,6 +1847,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (current.isCloning) return
 
+        val chosenSteps = current.cloneSteps
+        val chosenDenoise = current.cloneDenoiseEnabled
         val app = getApplication<Application>()
         BookAudioPlaybackService.stopPreview(app)
         VieNeuVoiceRepository.clearDraftVoice()
@@ -868,7 +1860,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     isCloning = true,
                     draftReady = false,
                     cloneProgress = 0.03f,
-                    cloneStatusText = "Đang chuẩn bị tạo giọng nhân bản...",
+                    cloneStatusText = "Đang chuẩn bị tạo giọng nhân bản ($chosenSteps bước)...",
                     errorMessage = null
                 )
             }
@@ -876,7 +1868,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 val draft = VieNeuVoiceCloner.cloneFromUri(
                     context = app,
                     audioUri = uri,
-                    voiceName = _vieNeuCloneState.value.customVoiceName
+                    voiceName = _vieNeuCloneState.value.customVoiceName,
+                    enableNoiseReduction = chosenDenoise,
+                    preferredSteps = chosenSteps
                 ) { statusText, progress ->
                     _vieNeuCloneState.update {
                         it.copy(
@@ -893,8 +1887,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                         isCloning = false,
                         draftReady = true,
                         draftDurationSec = draft.durationSec,
+                        draftSteps = draft.preferredSteps,
+                        draftDenoised = draft.denoised,
+                        draftDenoiseSummary = draft.denoiseSummary,
                         cloneProgress = 1f,
-                        cloneStatusText = "Đã tạo giọng xong (${secLabel}s). Bấm Nghe thử hoặc Lưu!",
+                        cloneStatusText = "Đã tạo xong (${draft.preferredSteps} bước • ${draft.denoiseSummary} • ${secLabel}s). Bấm Nghe thử hoặc Lưu!",
                         errorMessage = null
                     )
                 }
@@ -935,21 +1932,32 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                val savedSteps = state.cloneSteps.coerceIn(8, 16)
                 val savedMeta = VieNeuVoiceRepository.saveCustomVoice(
                     context = app,
                     rawName = state.customVoiceName.ifBlank { draft.meta.name },
                     speakerEmb = draft.speakerEmb,
                     styleTokens = draft.styleTokens,
                     refSeconds = state.draftDurationSec.takeIf { it > 0f } ?: draft.meta.refSeconds,
-                    sourceFileName = state.importedFileName ?: "audio_sample"
+                    sourceFileName = state.importedFileName ?: "audio_sample",
+                    preferredSteps = savedSteps,
+                    denoised = state.draftDenoised
                 )
                 val refreshedCatalog = VieNeuVoiceRepository.loadVoiceCatalog(app)
                 VieNeuVoiceRepository.clearDraftVoice()
                 _vieNeuVoices.value = refreshedCatalog
                 withContext(Dispatchers.Main) {
-                    selectVieNeuVoice(savedMeta.name)
+                    // Also align default playback steps so the saved voice's quality carries over cleanly
+                    val updatedPrefs = _readerPrefs.value.copy(
+                        vieNeuVoiceName = savedMeta.name,
+                        vieNeuSteps = savedSteps
+                    )
+                    _readerPrefs.value = updatedPrefs
+                    libraryManager.saveReaderPreferences(updatedPrefs)
+                    BookAudioPlaybackService.syncSettings(app)
+                    // Reset clone state -> Steps & Noise Reduction controls lock/dim back immediately!
                     _vieNeuCloneState.value = VieNeuCloneUiState()
-                    _statusMessage.value = "Đã lưu và chọn giọng đọc \"${savedMeta.name}\""
+                    _statusMessage.value = "Đã lưu giọng \"${savedMeta.name}\" ($savedSteps bước)"
                 }
             }.onFailure { err ->
                 _statusMessage.value = "Lỗi lưu giọng đọc: ${err.message}"
@@ -1078,51 +2086,6 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         libraryManager.saveReaderPreferences(updated)
         BookAudioPlaybackService.syncSettings(getApplication())
         _statusMessage.value = "Đã khôi phục mặc định thông số giọng đọc"
-    }
-
-    fun selectReaderFont(fontId: String) {
-        val cleanId = fontId.ifBlank { LibraryManager.DEFAULT_FONT_ID }
-        val updated = _readerPrefs.value.copy(fontId = cleanId)
-        _readerPrefs.value = updated
-        libraryManager.saveReaderPreferences(updated)
-    }
-
-    fun importCustomFont(uri: Uri) {
-        viewModelScope.launch {
-            val result = libraryManager.importCustomFontFromUri(getApplication(), uri)
-            result.onSuccess { imported ->
-                val refreshed = withContext(Dispatchers.IO) {
-                    libraryManager.loadCustomImportedFonts()
-                }
-                _customFonts.value = refreshed
-                selectReaderFont(imported.id)
-                _statusMessage.value = "Đã nhập font \"${imported.displayName}\""
-            }.onFailure { err ->
-                _statusMessage.value = err.message ?: "Không thể nhập tệp font này (.ttf / .otf)."
-            }
-        }
-    }
-
-    fun deleteCustomFont(fontId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val targetPath = _customFonts.value.firstOrNull { it.id == fontId }?.filePath
-            val remaining = libraryManager.deleteCustomImportedFont(fontId)
-            if (targetPath != null) {
-                ReaderFontRegistry.evictCachedFont(targetPath)
-            }
-            _customFonts.value = remaining
-            if (_readerPrefs.value.fontId == fontId) {
-                val updated = _readerPrefs.value.copy(fontId = LibraryManager.DEFAULT_FONT_ID)
-                _readerPrefs.value = updated
-                libraryManager.saveReaderPreferences(updated)
-            }
-        }
-    }
-
-    fun selectHorizontalPageEffect(effect: HorizontalPageEffect) {
-        val updated = _readerPrefs.value.copy(horizontalPageEffect = effect)
-        _readerPrefs.value = updated
-        libraryManager.saveReaderPreferences(updated)
     }
 
     fun setCharacterVoicesEnabled(enabled: Boolean) {
@@ -1273,16 +2236,25 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         super.onCleared()
-        batchImportJob?.cancel()
+        importScanJob?.cancel()
+        translationJob?.cancel()
+        activeStagedItems.forEach { item ->
+            runCatching { File(item.workspace.sessionDirPath).deleteRecursively() }
+        }
+        activeStagedItems = emptyList()
     }
 
     private data class BookOpenBundle(
         val updatedBooks: List<LibraryBook>,
         val toc: List<LibraryChapterMeta>,
         val content: com.example.data.LibraryChapterContent?,
+        val comicPagePaths: List<String>,
+        val nativePdfFilePath: String?,
         val chapterIndex: Int,
         val paragraphIndex: Int,
         val savedCharacterVoices: Map<String, ReaderVoiceProfile>,
-        val savedScannedCharacters: List<DetectedCharacter>
+        val savedScannedCharacters: List<DetectedCharacter>,
+        val cachedTranslations: Map<Int, String> = emptyMap(),
+        val detectedLanguageName: String? = null
     )
 }

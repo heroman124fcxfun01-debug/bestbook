@@ -72,12 +72,17 @@ object SpacingRepairEngine {
     )
 
     /**
-     * Runs the 5 built-in Vietnamese spacing repair test cases live and returns PASS/FAIL results.
+     * Runs the built-in Vietnamese spacing repair test cases live via [UnifiedDeepCleanEngine].
      */
     fun runBuiltInSelfTests(dict: OfflineVietnameseDict = OfflineVietnameseDict): List<SpacingSelfTestResult> {
-        val cleaner = TextCleaner(dict)
+        val engine = UnifiedDeepCleanEngine(viDict = dict)
+        val cfg = UnifiedDeepCleanConfig(
+            enableEnglishRepair = false,
+            enableVietnameseProofread = false,
+            enablePunctuationNormalize = false
+        )
         return BUILT_IN_TEST_SPECS.map { spec ->
-            val actual = cleaner.cleanParagraph(spec.input).cleanedText
+            val actual = engine.cleanParagraph(spec.input, cfg).cleanedText
             SpacingSelfTestResult(
                 title = spec.title,
                 input = spec.input,
@@ -101,7 +106,13 @@ object SpacingRepairEngine {
         onProgress: (processedChapters: Int, totalChapters: Int, currentTitle: String) -> Unit = { _, _, _ -> }
     ): List<SpacingChangeItem> = withContext(Dispatchers.Default) {
         if (chapters.isEmpty()) return@withContext emptyList()
-        val cleaner = TextCleaner(dict)
+        val engine = UnifiedDeepCleanEngine(viDict = dict)
+        val cfg = UnifiedDeepCleanConfig(
+            protectedProperNouns = protectedProperNouns,
+            enableEnglishRepair = false,
+            enableVietnameseProofread = false,
+            enablePunctuationNormalize = false
+        )
         val targetIndices = when (scope) {
             SpacingRepairScope.CURRENT_CHAPTER -> {
                 val safeIdx = currentChapterIndex.coerceIn(0, chapters.lastIndex)
@@ -120,7 +131,7 @@ object SpacingRepairEngine {
 
             chapter.currentParagraphs.forEachIndexed { pIdx, original ->
                 if (original.isBlank()) return@forEachIndexed
-                val res = cleaner.cleanParagraph(original, protectedProperNouns)
+                val res = engine.cleanParagraph(original, cfg)
                 if (res.cleanedText.isNotBlank() && res.cleanedText != original) {
                     val reason = res.reasons.joinToString(" · ")
                         .ifBlank { "Chuẩn hóa khoảng trắng & âm tiết" }

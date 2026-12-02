@@ -1,32 +1,37 @@
 package com.example.ui.theme
 
 import android.graphics.Typeface
+import androidx.annotation.FontRes
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.example.R
 import com.example.data.CustomImportedFont
+import com.example.pipeline.TextCleaningEngine
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Thông tin một font chữ có thể dùng trong trình đọc sách (gồm 17 font chuẩn máy đọc sách & sách in tích hợp sẵn và font người dùng nhập).
+ * Thông tin một font chữ có thể dùng trong trình đọc sách (gồm 19 font chuẩn Unicode tiếng Việt 100% tích hợp sẵn và font người dùng nhập).
  */
 data class ReaderFontOption(
     val id: String,
     val displayName: String,
     val subtitle: String,
     val isCustom: Boolean = false,
-    val filePath: String? = null
+    val filePath: String? = null,
+    val isSansSerif: Boolean = false
 )
 
 /**
  * Quản lý toàn bộ font chữ Offline cho BookReaderScreen:
- * - 17 font chữ chuyên máy đọc sách & sách in hỗ trợ đầy đủ dấu tiếng Việt:
- *   `Literata`, `Source Serif 4`, `Newsreader`, `Crimson Pro`, `Bitter`, `Noto Serif`,
- *   `Lora`, `Merriweather`, `EB Garamond`, `Cormorant Garamond`, `Libre Baskerville`,
- *   `Philosopher`, `Patrick Hand`, `Spectral`, `Alegreya`, `Vollkorn`, `IBM Plex Serif`
- * - Font `.ttf` / `.otf` do người dùng tự nhập (lưu cục bộ trong `filesDir/book_library/custom_fonts/`)
+ * - Bộ 6 font chủ lực hỗ trợ 100% bảng mã tiếng Việt Unicode dựng sẵn:
+ *   `Literata`, `Merriweather`, `Lora`, `Noto Serif`, `Roboto`, `Be Vietnam Pro`
+ *   cùng 13 font sách in cổ điển & hiện đại tích hợp sẵn.
+ * - Mỗi FontFamily đăng ký đầy đủ các bậc độ đậm (`Light`..`ExtraBold`) trên cùng một tệp font chuẩn
+ *   để loại bỏ triệt để lỗi font fallback nét đậm / nét nhạt ở các chữ có dấu tiếng Việt.
+ * - Hỗ trợ xuất CSS ép ghi đè toàn bộ EPUB (`* { font-family: "[Tên_Font]", serif !important; }`).
  */
 object ReaderFontRegistry {
 
@@ -34,79 +39,68 @@ object ReaderFontRegistry {
 
     private val customFontCache = ConcurrentHashMap<String, FontFamily>()
 
-    private val literataFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.literata, FontWeight.Normal))
-    }
+    private fun buildUniformFontFamily(@FontRes resId: Int): FontFamily = FontFamily(
+        Font(resId, FontWeight.Light, FontStyle.Normal),
+        Font(resId, FontWeight.Normal, FontStyle.Normal),
+        Font(resId, FontWeight.Medium, FontStyle.Normal),
+        Font(resId, FontWeight.SemiBold, FontStyle.Normal),
+        Font(resId, FontWeight.Bold, FontStyle.Normal),
+        Font(resId, FontWeight.ExtraBold, FontStyle.Normal)
+    )
 
-    private val sourceSerif4Family: FontFamily by lazy {
-        FontFamily(Font(R.font.source_serif_4, FontWeight.Normal))
-    }
+    private val literataFamily: FontFamily by lazy { buildUniformFontFamily(R.font.literata) }
+    private val merriweatherFamily: FontFamily by lazy { buildUniformFontFamily(R.font.merriweather) }
+    private val loraFamily: FontFamily by lazy { buildUniformFontFamily(R.font.lora) }
+    private val notoSerifFamily: FontFamily by lazy { buildUniformFontFamily(R.font.noto_serif) }
+    private val robotoFamily: FontFamily by lazy { buildUniformFontFamily(R.font.roboto) }
+    private val beVietnamProFamily: FontFamily by lazy { buildUniformFontFamily(R.font.be_vietnam_pro) }
 
-    private val newsreaderFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.newsreader, FontWeight.Normal))
-    }
-
-    private val crimsonProFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.crimson_pro, FontWeight.Normal))
-    }
-
-    private val bitterFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.bitter, FontWeight.Normal))
-    }
-
-    private val notoSerifFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.noto_serif, FontWeight.Normal))
-    }
-
-    private val loraFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.lora, FontWeight.Normal))
-    }
-
-    private val merriweatherFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.merriweather, FontWeight.Normal))
-    }
-
-    private val ebGaramondFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.eb_garamond, FontWeight.Normal))
-    }
-
-    private val spectralFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.spectral, FontWeight.Normal))
-    }
-
-    private val alegreyaFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.alegreya, FontWeight.Normal))
-    }
-
-    private val vollkornFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.vollkorn, FontWeight.Normal))
-    }
-
-    private val ibmPlexSerifFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.ibm_plex_serif, FontWeight.Normal))
-    }
-
-    private val cormorantGaramondFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.cormorant_garamond, FontWeight.Normal))
-    }
-
-    private val patrickHandFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.patrick_hand, FontWeight.Normal))
-    }
-
-    private val libreBaskervilleFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.libre_baskerville, FontWeight.Normal))
-    }
-
-    private val philosopherFamily: FontFamily by lazy {
-        FontFamily(Font(R.font.philosopher, FontWeight.Normal))
-    }
+    private val sourceSerif4Family: FontFamily by lazy { buildUniformFontFamily(R.font.source_serif_4) }
+    private val newsreaderFamily: FontFamily by lazy { buildUniformFontFamily(R.font.newsreader) }
+    private val crimsonProFamily: FontFamily by lazy { buildUniformFontFamily(R.font.crimson_pro) }
+    private val bitterFamily: FontFamily by lazy { buildUniformFontFamily(R.font.bitter) }
+    private val ebGaramondFamily: FontFamily by lazy { buildUniformFontFamily(R.font.eb_garamond) }
+    private val spectralFamily: FontFamily by lazy { buildUniformFontFamily(R.font.spectral) }
+    private val alegreyaFamily: FontFamily by lazy { buildUniformFontFamily(R.font.alegreya) }
+    private val vollkornFamily: FontFamily by lazy { buildUniformFontFamily(R.font.vollkorn) }
+    private val ibmPlexSerifFamily: FontFamily by lazy { buildUniformFontFamily(R.font.ibm_plex_serif) }
+    private val cormorantGaramondFamily: FontFamily by lazy { buildUniformFontFamily(R.font.cormorant_garamond) }
+    private val patrickHandFamily: FontFamily by lazy { buildUniformFontFamily(R.font.patrick_hand) }
+    private val libreBaskervilleFamily: FontFamily by lazy { buildUniformFontFamily(R.font.libre_baskerville) }
+    private val philosopherFamily: FontFamily by lazy { buildUniformFontFamily(R.font.philosopher) }
 
     val builtInFonts: List<ReaderFontOption> = listOf(
         ReaderFontOption(
             id = "literata",
             displayName = "Literata",
-            subtitle = "Chuẩn máy đọc sách (Play Books), sắc nét"
+            subtitle = "Chuẩn sách điện tử 100% tiếng Việt, đồng nhất nét"
+        ),
+        ReaderFontOption(
+            id = "merriweather",
+            displayName = "Merriweather",
+            subtitle = "Sách in tiếng Việt rõ nét, dấu thanh cân đối"
+        ),
+        ReaderFontOption(
+            id = "lora",
+            displayName = "Lora",
+            subtitle = "Tiểu thuyết văn học mềm mại, chuẩn Unicode Việt"
+        ),
+        ReaderFontOption(
+            id = "noto_serif",
+            displayName = "Noto Serif",
+            subtitle = "Chuẩn Unicode Google, không lệch nét chữ có dấu"
+        ),
+        ReaderFontOption(
+            id = "roboto",
+            displayName = "Roboto",
+            subtitle = "Không chân hiện đại, sắc nét chuẩn bảng mã Việt",
+            isSansSerif = true
+        ),
+        ReaderFontOption(
+            id = "be_vietnam_pro",
+            displayName = "Be Vietnam Pro",
+            subtitle = "Thiết kế riêng cho tiếng Việt, dấu cực chuẩn",
+            isSansSerif = true
         ),
         ReaderFontOption(
             id = "source_serif_4",
@@ -127,21 +121,6 @@ object ReaderFontRegistry {
             id = "bitter",
             displayName = "Bitter",
             subtitle = "Chuẩn máy đọc sách E-Ink (kiểu Caecilia)"
-        ),
-        ReaderFontOption(
-            id = "noto_serif",
-            displayName = "Noto Serif",
-            subtitle = "Chuẩn sách in tiếng Việt, dấu cân đối"
-        ),
-        ReaderFontOption(
-            id = "lora",
-            displayName = "Lora",
-            subtitle = "Chữ tiểu thuyết văn học mềm mại"
-        ),
-        ReaderFontOption(
-            id = "merriweather",
-            displayName = "Merriweather",
-            subtitle = "Chữ sách in rõ ràng, dễ đọc lâu"
         ),
         ReaderFontOption(
             id = "eb_garamond",
@@ -203,21 +182,45 @@ object ReaderFontRegistry {
         return customOptions + builtInFonts
     }
 
+    fun findFontOption(fontId: String, customFonts: List<CustomImportedFont>): ReaderFontOption {
+        return allFontOptions(customFonts).firstOrNull { it.id == fontId }
+            ?: builtInFonts.first()
+    }
+
     fun findFontDisplayName(fontId: String, customFonts: List<CustomImportedFont>): String {
-        return allFontOptions(customFonts).firstOrNull { it.id == fontId }?.displayName
-            ?: builtInFonts.first().displayName
+        return findFontOption(fontId, customFonts).displayName
+    }
+
+    fun isSansSerifFont(fontId: String, customFonts: List<CustomImportedFont> = emptyList()): Boolean {
+        return findFontOption(fontId, customFonts).isSansSerif
+    }
+
+    /**
+     * Sinh đoạn CSS ép ghi đè toàn bộ định dạng font gốc của tệp EPUB / WebView ngay khi người dùng đổi font.
+     */
+    fun buildEpubFontOverrideCss(
+        fontId: String,
+        customFonts: List<CustomImportedFont> = emptyList()
+    ): String {
+        val option = findFontOption(fontId, customFonts)
+        return TextCleaningEngine.buildFontOverrideCss(
+            fontName = option.displayName,
+            isSansSerif = option.isSansSerif
+        )
     }
 
     fun resolveFontFamily(fontId: String, customFonts: List<CustomImportedFont>): FontFamily {
         return when (fontId) {
             "literata" -> literataFamily
+            "merriweather" -> merriweatherFamily
+            "lora" -> loraFamily
+            "noto_serif" -> notoSerifFamily
+            "roboto" -> robotoFamily
+            "be_vietnam_pro" -> beVietnamProFamily
             "source_serif_4" -> sourceSerif4Family
             "newsreader" -> newsreaderFamily
             "crimson_pro" -> crimsonProFamily
             "bitter" -> bitterFamily
-            "noto_serif" -> notoSerifFamily
-            "lora" -> loraFamily
-            "merriweather" -> merriweatherFamily
             "eb_garamond" -> ebGaramondFamily
             "cormorant_garamond" -> cormorantGaramondFamily
             "libre_baskerville" -> libreBaskervilleFamily

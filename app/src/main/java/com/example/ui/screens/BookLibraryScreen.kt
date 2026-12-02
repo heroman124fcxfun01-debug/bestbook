@@ -111,6 +111,8 @@ import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.NeoPaperStackContainer
 import com.example.ui.components.PickCollectionForBookDialog
+import com.example.ui.components.TwoTapDeleteMenuItem
+import com.example.ui.components.TwoTapDeletePillButton
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
 import com.example.ui.components.neoInkBorderColor
@@ -166,20 +168,20 @@ fun BookLibraryScreen(
     collections: List<BookCollection>,
     isImporting: Boolean,
     importFlowState: LibraryImportFlowState = LibraryImportFlowState.Idle,
-    cleaningProgressPercent: Int = 0,
-    cleaningStatusMessage: String = "",
     onImportBookClick: () -> Unit,
     isCloudSyncConnected: Boolean = false,
     onOpenCloudSyncClick: () -> Unit = {},
     onOpenReaderGeneralSettingsClick: () -> Unit = {},
-    onConfirmCleanBeforeImport: () -> Unit = {},
-    onConfirmDirectImportNoClean: () -> Unit = {},
-    onConfirmBatchClean: () -> Unit = {},
-    onConfirmBatchNoClean: () -> Unit = {},
-    onCancelBatchImport: () -> Unit = {},
-    onCancelAutoClean: () -> Unit = {},
-    onContinueEditCleanedBook: () -> Unit = {},
-    onAcceptCleanedBookOk: () -> Unit = {},
+    onChooseScanClean: () -> Unit = {},
+    onChooseSkipScan: () -> Unit = {},
+    onChooseKeepOriginal: () -> Unit = {},
+    onChooseConvertToEpub: () -> Unit = {},
+    onCancelImportScan: () -> Unit = {},
+    onFinishScanDone: () -> Unit = {},
+    onOpenSaveModeChoice: () -> Unit = {},
+    onBackToScanCompleted: () -> Unit = {},
+    onSaveOverwriteOriginal: () -> Unit = {},
+    onSaveNewCopyClick: () -> Unit = {},
     onDismissImportFlow: () -> Unit = {},
     onOpenBook: (LibraryBook) -> Unit,
     onDeleteBook: (String) -> Unit,
@@ -581,7 +583,7 @@ fun BookLibraryScreen(
                 // 2. Small Stats Subtitle right beneath Header Title
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
-                    text = "${books.size} cuốn sách · EPUB, PDF & MOBI",
+                    text = "${books.size} cuốn sách · EPUB, PDF, TXT, MOBI, AZW3, FB2, CBZ, CBR",
                     fontSize = 11.5.sp,
                     lineHeight = 15.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -796,16 +798,17 @@ fun BookLibraryScreen(
                                 ) {
                                     Text("Sưu tập", fontSize = 12.sp, color = accentBlue, fontWeight = FontWeight.SemiBold)
                                 }
-                                TextButton(
-                                    onClick = {
+                                TwoTapDeletePillButton(
+                                    label = "Xóa",
+                                    armedLabel = "Bấm lại xóa",
+                                    key = selectedBookIds.size,
+                                    onConfirmedDelete = {
                                         selectedBookIds.forEach { onDeleteBook(it) }
                                         selectedBookIds = emptySet()
                                         isMultiSelectMode = false
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text("Xóa", fontSize = 12.sp, color = IosRed, fontWeight = FontWeight.SemiBold)
-                                }
+                                    modifier = Modifier.testTag("library_multi_delete_button")
+                                )
                             }
                             TextButton(
                                 onClick = {
@@ -1210,19 +1213,19 @@ fun BookLibraryScreen(
         )
     }
 
-    // Dialog 4: Clean-on-Import Workflow (Single Book + Multi-Book Batch)
+    // Dialog 4: Streamlined Multi-Format Import & Unified 1-Layer Deep-Clean Workflow
     LibraryImportFlowDialogs(
         flowState = importFlowState,
-        cleaningProgressPercent = cleaningProgressPercent,
-        cleaningStatusMessage = cleaningStatusMessage,
-        onConfirmClean = onConfirmCleanBeforeImport,
-        onConfirmNoClean = onConfirmDirectImportNoClean,
-        onConfirmBatchClean = onConfirmBatchClean,
-        onConfirmBatchNoClean = onConfirmBatchNoClean,
-        onCancelBatch = onCancelBatchImport,
-        onCancelClean = onCancelAutoClean,
-        onContinueEdit = onContinueEditCleanedBook,
-        onFinishOk = onAcceptCleanedBookOk,
+        onChooseScanClean = onChooseScanClean,
+        onChooseSkipScan = onChooseSkipScan,
+        onChooseKeepOriginal = onChooseKeepOriginal,
+        onChooseConvertToEpub = onChooseConvertToEpub,
+        onCancelScan = onCancelImportScan,
+        onFinishScanDone = onFinishScanDone,
+        onOpenSaveMode = onOpenSaveModeChoice,
+        onBackToCompleted = onBackToScanCompleted,
+        onSaveOverwriteOriginal = onSaveOverwriteOriginal,
+        onSaveNewCopy = onSaveNewCopyClick,
         onDismiss = onDismissImportFlow
     )
 }
@@ -1412,11 +1415,14 @@ private fun ModernBookRowItem(
         computeBookProgressPercent(book)
     }
     val progressFraction = (progressPercent / 100f).coerceIn(0f, 1f)
-    val chapterBadgeText = remember(book.lastChapterIndex, book.chapterCount, book.sourceType) {
-        if (book.chapterCount > 0) {
-            "Ch. ${(book.lastChapterIndex + 1).coerceAtMost(book.chapterCount)}/${book.chapterCount}"
-        } else {
-            book.sourceType.uppercase().ifBlank { "EPUB" }
+    val chapterBadgeText = remember(book.lastChapterIndex, book.chapterCount, book.sourceType, book.readingMode) {
+        val currentIdx = (book.lastChapterIndex + 1).coerceAtMost(book.chapterCount.coerceAtLeast(1))
+        val fmt = book.sourceType.uppercase().ifBlank { "EPUB" }
+        when {
+            book.isComic -> "Tr. $currentIdx/${book.chapterCount} · $fmt"
+            book.isNativePdf -> "Tr. $currentIdx/${book.chapterCount} · PDF gốc"
+            book.chapterCount > 0 -> "Ch. $currentIdx/${book.chapterCount}"
+            else -> fmt
         }
     }
 
@@ -1625,27 +1631,15 @@ private fun ModernBookRowItem(
                     thickness = 1.dp,
                     color = itemDividerColor
                 )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = deleteLabel,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = IosRed
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            tint = IosRed,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    },
-                    onClick = {
+                TwoTapDeleteMenuItem(
+                    label = deleteLabel,
+                    armedLabel = "Bấm lần nữa để xóa",
+                    menuExpanded = menuExpanded,
+                    onConfirmedDelete = {
                         menuExpanded = false
                         onDeleteClick()
-                    }
+                    },
+                    modifier = Modifier.testTag("library_book_delete_menu_item")
                 )
             }
         }
@@ -1914,27 +1908,15 @@ private fun CollectionsTabContent(
                                     onDismissRequest = { colMenuOpen = false },
                                     containerColor = neoPaperSurfaceColor()
                                 ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                "Xóa bộ sưu tập",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = IosRed
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = IosRed,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        onClick = {
+                                    TwoTapDeleteMenuItem(
+                                        label = "Xóa bộ sưu tập",
+                                        armedLabel = "Bấm lần nữa để xóa",
+                                        menuExpanded = colMenuOpen,
+                                        onConfirmedDelete = {
                                             colMenuOpen = false
                                             onDeleteCollection(col.id)
-                                        }
+                                        },
+                                        modifier = Modifier.testTag("library_collection_delete_menu_item")
                                     )
                                 }
                             }

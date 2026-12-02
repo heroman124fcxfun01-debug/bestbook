@@ -4,13 +4,22 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
+import android.os.Message
 import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.DownloadListener
+import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.SafeBrowsingResponse
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -19,6 +28,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import java.io.ByteArrayInputStream
 import com.example.data.CustomImportedFont
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
@@ -102,6 +112,90 @@ object WdeScraperEngine {
     @Volatile
     private var activeWebReaderConfig: WdeWebReaderConfig = WdeWebReaderConfig()
 
+    // ==================== LỚP BẢO MẬT 1: CẦU NỐI JAVASCRIPT GIỚI HẠN CHỈ NHẬN CHỮ TRUYỆN ====================
+    // Tuyệt đối không cấp quyền truy cập hệ thống tệp, bộ nhớ, Context hay cấu hình ứng dụng cho mã JS từ trang web.
+    private const val JS_BRIDGE_NAME = "BookFluxTextBridge"
+    private const val MAX_BRIDGE_TITLE_CHARS = 240
+    private const val MAX_BRIDGE_CONTENT_CHARS = 250_000
+
+    @Volatile
+    private var lastBridgedChapterTitle: String? = null
+
+    @Volatile
+    private var lastBridgedChapterContent: String? = null
+
+    private class WdeRestrictedTextBridge {
+        @JavascriptInterface
+        fun submitExtractedChapter(title: String?, content: String?) {
+            val safeTitle = title?.trim()?.take(MAX_BRIDGE_TITLE_CHARS).orEmpty()
+            val safeContent = content?.trim()?.take(MAX_BRIDGE_CONTENT_CHARS).orEmpty()
+            if (safeTitle.isNotEmpty()) {
+                lastBridgedChapterTitle = safeTitle
+            }
+            if (safeContent.isNotEmpty()) {
+                lastBridgedChapterContent = safeContent
+            }
+        }
+    }
+
+    private val restrictedTextBridge = WdeRestrictedTextBridge()
+
+    // Danh sách tên miền quảng cáo / bật tab ngầm / chuyển hướng độc hại phổ biến (không chặn Cloudflare/Captcha)
+    private val blockedAdRedirectDomains = setOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "adsterra.com",
+        "exoclick.com",
+        "juicyads.com",
+        "mgid.com",
+        "taboola.com",
+        "outbrain.com",
+        "adnxs.com",
+        "clickadu.com",
+        "hilltopads.net",
+        "monetag.com",
+        "tsyndicate.com",
+        "trafficjunky.net",
+        "adtng.com",
+        "bidgear.com",
+        "revcontent.com",
+        "zergnet.com",
+        "pushame.com",
+        "onclickalgo.com",
+        "highcpmgate.com",
+        "profitablegatecpm.com",
+        "effectivegatecpm.com",
+        "topcreativeformat.com",
+        "highrevenuegate.com",
+        "adskeeper.com",
+        "admaven.com",
+        "popunder.net",
+        "shorte.st",
+        "adf.ly"
+    )
+
+    private val blockedDownloadExtensions = listOf(
+        ".apk", ".xapk", ".apks", ".exe", ".msi", ".bat", ".sh", ".scr", ".jar"
+    )
+
+    private fun isBlockedAdRedirectHost(rawHost: String?): Boolean {
+        val host = rawHost?.trim()?.lowercase().orEmpty().removePrefix("www.")
+        if (host.isEmpty()) return false
+        return blockedAdRedirectDomains.any { blocked ->
+            host == blocked || host.endsWith(".$blocked")
+        }
+    }
+
+    private fun isBlockedDownloadUrl(uri: Uri): Boolean {
+        val path = uri.path?.lowercase().orEmpty()
+        return blockedDownloadExtensions.any { ext -> path.endsWith(ext) }
+    }
+
     fun ensureInitialized(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext
@@ -138,8 +232,27 @@ object WdeScraperEngine {
                 builtInZoomControls = true
                 displayZoomControls = false
                 setSupportZoom(true)
+
+                // Lớp bảo mật 1: Khóa hoàn toàn quyền truy cập tệp cục bộ & content URI từ WebView
+                allowFileAccess = false
+                allowContentAccess = false
+                @Suppress("DEPRECATION")
+                allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                allowUniversalAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                saveFormData = false
+                setGeolocationEnabled(false)
+
+                // Lớp bảo mật 2: Chặn tự mở cửa sổ bật lên (Popup) & đa cửa sổ quảng cáo
                 javaScriptCanOpenWindowsAutomatically = false
                 setSupportMultipleWindows(false)
+
+                // Lớp bảo mật 3: Kích hoạt Google Safe Browsing trên WebView (Android 8.0+)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    safeBrowsingEnabled = true
+                }
+
                 mediaPlaybackRequiresUserGesture = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
@@ -147,6 +260,15 @@ object WdeScraperEngine {
                 userAgentString =
                     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             }
+
+            // Lớp bảo mật 1: Chỉ gắn duy nhất cầu nối văn bản bị khóa chặt quyền (không có quyền đọc tệp/cấu hình)
+            addJavascriptInterface(restrictedTextBridge, JS_BRIDGE_NAME)
+
+            // Lớp bảo mật 2: Chặn và hủy mọi yêu cầu tải tệp ngầm (.apk, tệp rác quảng cáo...)
+            setDownloadListener(DownloadListener { url, _, _, mimetype, _ ->
+                Log.w(TAG, "Đã chặn tải tệp ngầm từ WebView (mime=${mimetype.orEmpty()}, host=${normalizeHost(url.orEmpty())})")
+                stopLoading()
+            })
 
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
@@ -169,6 +291,16 @@ object WdeScraperEngine {
                     }
                 }
 
+                // Lớp bảo mật 2: Chặn triệt để mọi cửa sổ bật lên (Popup / target="_blank" quảng cáo)
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean {
+                    return false
+                }
+
                 override fun onJsAlert(
                     view: WebView?,
                     url: String?,
@@ -188,6 +320,28 @@ object WdeScraperEngine {
                     result?.cancel()
                     return true
                 }
+
+                override fun onJsPrompt(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: JsPromptResult?
+                ): Boolean {
+                    result?.cancel()
+                    return true
+                }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?
+                ) {
+                    callback?.invoke(origin, false, false)
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    request?.deny()
+                }
             }
 
             webViewClient = object : WebViewClient() {
@@ -195,8 +349,20 @@ object WdeScraperEngine {
                     view: WebView?,
                     request: WebResourceRequest?
                 ): WebResourceResponse? {
-                    val localAsset = WdeWebReaderStyleHelper.interceptLocalAsset(ctx, request?.url)
+                    val reqUri = request?.url
+                    val localAsset = WdeWebReaderStyleHelper.interceptLocalAsset(ctx, reqUri)
                     if (localAsset != null) return localAsset
+                    // Chặn tài nguyên phụ từ tên miền quảng cáo/popunder phổ biến
+                    if (request?.isForMainFrame == false && isBlockedAdRedirectHost(reqUri?.host)) {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            204,
+                            "No Content",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
                     return super.shouldInterceptRequest(view, request)
                 }
 
@@ -204,10 +370,25 @@ object WdeScraperEngine {
                     view: WebView?,
                     request: WebResourceRequest?
                 ): Boolean {
-                    val uri = request?.url ?: return false
+                    val uri = request?.url ?: return true
                     val scheme = uri.scheme?.lowercase().orEmpty()
-                    // Keep http/https inside the embedded WebView; block external app-intent redirects (e.g. ad redirects)
-                    return scheme != "http" && scheme != "https"
+                    // Lớp bảo mật 2: Chỉ cho phép đường dẫn chuẩn http:// và https://;
+                    // chặn đứng mọi liên kết mở app ngoài hoặc chuyển hướng nguy hiểm (intent://, market://, tel://, sms://, file://...)
+                    if (scheme != "http" && scheme != "https") {
+                        Log.w(TAG, "Đã chặn điều hướng scheme không hợp lệ: $scheme")
+                        return true
+                    }
+                    // Chặn tải file cài đặt (.apk, .exe...) thông qua chuyển hướng trực tiếp
+                    if (isBlockedDownloadUrl(uri)) {
+                        Log.w(TAG, "Đã chặn liên kết tải tệp nguy hiểm trên host: ${uri.host.orEmpty()}")
+                        return true
+                    }
+                    // Lọc bỏ các tên miền quảng cáo / chuyển hướng độc hại phổ biến
+                    if (isBlockedAdRedirectHost(uri.host)) {
+                        Log.w(TAG, "Đã chặn chuyển hướng sang tên miền quảng cáo: ${uri.host.orEmpty()}")
+                        return true
+                    }
+                    return false
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -294,6 +475,30 @@ object WdeScraperEngine {
                             lastMainFrameError = "Trang web trả về mã lỗi HTTP $code."
                         }
                     }
+                }
+
+                // Lớp bảo mật 3: Tuyệt đối không bỏ qua lỗi chứng chỉ SSL/TLS
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?
+                ) {
+                    handler?.cancel()
+                    lastMainFrameError = "Kết nối bị chặn: Chứng chỉ bảo mật SSL/TLS của trang web không hợp lệ."
+                    Log.w(TAG, "Đã hủy kết nối do lỗi SSL (primaryError=${error?.primaryError})")
+                }
+
+                // Lớp bảo mật 3: Phản hồi cảnh báo Google Safe Browsing bằng cách quay về trạng thái an toàn
+                override fun onSafeBrowsingHit(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    threatType: Int,
+                    callback: SafeBrowsingResponse?
+                ) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        callback?.backToSafety(true)
+                    }
+                    lastMainFrameError = "Đã chặn trang web không an toàn bởi Google Safe Browsing."
                 }
             }
 
@@ -1353,6 +1558,20 @@ object WdeScraperEngine {
             trimmed.startsWith("https://", ignoreCase = true)
         ) {
             return trimmed
+        }
+        // Chặn mọi scheme không chuẩn (file://, content://, javascript:, intent://, market://, tel:, sms:...)
+        val lower = trimmed.lowercase()
+        val hasDisallowedScheme = lower.contains("://") ||
+            lower.startsWith("javascript:") ||
+            lower.startsWith("data:") ||
+            lower.startsWith("file:") ||
+            lower.startsWith("content:") ||
+            lower.startsWith("intent:") ||
+            lower.startsWith("market:") ||
+            lower.startsWith("tel:") ||
+            lower.startsWith("sms:")
+        if (hasDisallowedScheme) {
+            return "https://www.google.com/search?q=${Uri.encode(trimmed)}"
         }
         // Looks like a domain (contains a dot and no spaces)
         if (!trimmed.contains(' ') && trimmed.contains('.')) {

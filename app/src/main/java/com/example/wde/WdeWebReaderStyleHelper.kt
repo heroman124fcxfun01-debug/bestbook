@@ -185,6 +185,8 @@ object WdeWebReaderStyleHelper {
      * thông qua đường dẫn cùng nguồn `/__wde_local_asset__/...` trong `WebViewClient.shouldInterceptRequest`.
      */
     fun interceptLocalAsset(context: Context, uri: Uri?): WebResourceResponse? {
+        val scheme = uri?.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") return null
         val path = uri?.path ?: return null
         if (!path.startsWith(ASSET_PATH_PREFIX)) return null
 
@@ -197,6 +199,9 @@ object WdeWebReaderStyleHelper {
             val rawId = path.removePrefix(FONT_PATH_PREFIX)
                 .substringBefore('.')
                 .trim()
+            if (rawId.isEmpty() || rawId.contains("..") || rawId.contains('/') || rawId.contains('\\')) {
+                return null
+            }
             val builtInRes = resolveBuiltInFontRes(rawId)
             if (builtInRes != null) {
                 return runCatching {
@@ -206,10 +211,13 @@ object WdeWebReaderStyleHelper {
             }
             val customPath = activeCustomFontPaths[rawId]
             if (!customPath.isNullOrBlank()) {
-                val file = File(customPath)
-                if (file.exists() && file.isFile) {
+                val allowedRoot = runCatching { context.filesDir.canonicalPath }.getOrNull() ?: return null
+                val file = runCatching { File(customPath).canonicalFile }.getOrNull() ?: return null
+                val ext = file.extension.lowercase()
+                val withinAppFiles = file.path.startsWith(allowedRoot + File.separator)
+                if (withinAppFiles && (ext == "ttf" || ext == "otf") && file.exists() && file.isFile) {
                     return runCatching {
-                        val mime = if (file.name.lowercase().endsWith(".otf")) "font/otf" else "font/ttf"
+                        val mime = if (ext == "otf") "font/otf" else "font/ttf"
                         WebResourceResponse(mime, null, 200, "OK", headers, FileInputStream(file))
                     }.getOrNull()
                 }
@@ -221,6 +229,9 @@ object WdeWebReaderStyleHelper {
             val themeKey = path.removePrefix(PAPER_PATH_PREFIX)
                 .substringBefore('.')
                 .trim()
+            if (themeKey.isEmpty() || themeKey.contains("..") || themeKey.contains('/') || themeKey.contains('\\')) {
+                return null
+            }
             val theme = ReaderPaperTheme.fromKey(themeKey)
             val palette = resolvePalette(theme)
             val resId = palette.drawableRes ?: return null

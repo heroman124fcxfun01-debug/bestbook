@@ -386,6 +386,237 @@ object FilePathResolver {
         }
     }
 
+    /**
+     * Đọc trước toàn bộ nội dung tệp từ URI (`ACTION_OPEN_DOCUMENT` / `EXTRA_ALLOW_MULTIPLE`)
+     * vào thư mục đệm cục bộ của ứng dụng ngay khi quyền đọc SAF còn hiệu lực, tránh lỗi mất luồng
+     * `InputStream` khi xử lý tuần tự nhiều sách.
+     */
+    fun stageSourceToLocalCache(
+        context: Context,
+        uri: Uri,
+        stagingDir: File,
+        index: Int
+    ): Pair<SourceFileInfo, File>? {
+        val source = inspectSourceFile(context, uri)?.takeIf { it.fileType.isTextBook } ?: return null
+        stagingDir.mkdirs()
+        val safeBase = source.baseNameWithoutExt
+            .replace(Regex("""[^\p{L}\p{N}_\- ]"""), "_")
+            .trim()
+            .take(48)
+            .ifBlank { "book_$index" }
+        val stagedFile = File(stagingDir, "src_${index}_${safeBase}.${source.fileType.extension}")
+
+        var copied = false
+        var lastError: Exception? = null
+
+        // Ưu tiên đọc trực tiếp qua ContentResolver InputStream khi quyền SAF vừa được cấp
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(stagedFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                    output.flush()
+                }
+                copied = stagedFile.exists() && stagedFile.length() > 0L
+            }
+        } catch (e: Exception) {
+            lastError = e
+        }
+
+        // Dự phòng đọc từ đường dẫn tệp cục bộ nếu ContentResolver không mở được
+        if (!copied) {
+            val directFile = source.resolvedFilePath?.let { File(it) }
+            if (directFile != null && directFile.exists() && directFile.canRead()) {
+                FileInputStream(directFile).use { input ->
+                    FileOutputStream(stagedFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                        output.flush()
+                    }
+                }
+                copied = stagedFile.exists() && stagedFile.length() > 0L
+            }
+        }
+
+        if (!copied) {
+            runCatching { stagedFile.delete() }
+            throw lastError ?: IllegalStateException("Không thể đọc nội dung tệp \"${source.displayName}\".")
+        }
+
+        val normalizedSource = source.copy(
+            fileSizeBytes = stagedFile.length()
+        )
+        return normalizedSource to stagedFile
+    }
+
+    /**
+     * Ghi đè hàng loạt trong thư mục SAF ([treeUri]) do người dùng chọn qua `ACTION_OPEN_DOCUMENT_TREE`:
+     * - Tự động tìm khớp tên tệp gốc trong thư mục và ghi đè trực tiếp không hỏi lại từng tệp.
+     * - Với tệp nguồn không phải EPUB (như PDF/TXT/MOBI), tránh ghi byte EPUB đè lên đuôi cũ gây hỏng tệp:
+     *   tự động tìm/ghi đè tệp `<TenSach>.epub` tương ứng ngay trong thư mục đó.
+     */
+    fun overwriteMatchingFileInTree(
+        context: Context,
+        tempEpubFile: File,
+        treeUri: Uri,
+        source: SourceFileInfo
+    ): SaveResult {
+        if (!tempEpubFile.exists() || tempEpubFile.length() == 0L) {
+            return SaveResult.Failure("Tệp EPUB sạch không tồn tại hoặc rỗng.")
+        }
+
+        val targetFileName = if (source.fileType == InputFileType.EPUB) {
+            source.displayName
+        } else {
+            "${source.baseNameWithoutExt}.epub"
+        }
+        val friendlyDir = resolveTreeUriDisplayPath(treeUri)
+
+        return try {
+            // 1. Nhánh nhanh qua hệ thống tệp trực tiếp nếu thư mục ghi được trực tiếp
+            val directDir = resolveTreeUriToAbsoluteDir(treeUri)
+            if (directDir != null && directDir.canWrite()) {
+                val matchedFile = findMatchingFileInDir(directDir, targetFileName)
+                if (matchedFile != null || source.fileType != InputFileType.EPUB) {
+                    val destFile = matchedFile ?: File(directDir, targetFileName)
+                    val staging = File(directDir, ".tmp_${System.currentTimeMillis()}_${destFile.name}")
+                    FileInputStream(tempEpubFile).use { input ->
+                        FileOutputStream(staging).use { output ->
+                            input.copyTo(output, bufferSize = 32 * 1024)
+                            output.flush()
+                        }
+                    }
+                    if (destFile.exists()) destFile.delete()
+                    if (!staging.renameTo(destFile)) {
+                        staging.copyTo(destFile, overwrite = true)
+                        staging.delete()
+                    }
+                    return SaveResult.Success(
+                        outputFileName = destFile.name,
+                        outputDisplayPath = formatFriendlyPath(destFile.absolutePath),
+                        savedAbsolutePath = destFile.absolutePath,
+                        savedUriString = Uri.fromFile(destFile).toString(),
+                        mode = SaveMode.REPLACE_ORIGINAL
+                    )
+                }
+            }
+
+            // 2. Ghi đè chuẩn SAF DocumentFile.fromTreeUri (hoạt động trên mọi phiên bản Android & thẻ nhớ)
+            val treeDir = DocumentFile.fromTreeUri(context, treeUri)
+                ?: return SaveResult.Failure("Không thể truy cập thư mục đã chọn.")
+
+            val matchedDoc = findMatchingDocumentInTree(treeDir, targetFileName)
+            if (matchedDoc != null) {
+                val writeError = tryOverwriteUriBytes(context, tempEpubFile, matchedDoc.uri)
+                if (writeError != null) {
+                    return SaveResult.Failure(
+                        "Không thể ghi đè \"${matchedDoc.name ?: targetFileName}\": ${writeError.localizedMessage ?: "tệp chỉ đọc"}"
+                    )
+                }
+                val finalName = matchedDoc.name?.takeIf { it.isNotBlank() } ?: targetFileName
+                return SaveResult.Success(
+                    outputFileName = finalName,
+                    outputDisplayPath = "$friendlyDir/$finalName",
+                    savedAbsolutePath = directDir?.let { File(it, finalName).takeIf { f -> f.exists() }?.absolutePath },
+                    savedUriString = matchedDoc.uri.toString(),
+                    mode = SaveMode.REPLACE_ORIGINAL
+                )
+            }
+
+            // Nếu tệp gốc là EPUB nhưng chưa tìm thấy trong thư mục đã chọn -> thử ghi đè trực tiếp qua URI gốc nếu có quyền
+            if (source.fileType == InputFileType.EPUB) {
+                val fallbackDirect = overwriteOriginalViaDocumentFile(
+                    context = context,
+                    tempEpubFile = tempEpubFile,
+                    sourceUri = Uri.parse(source.sourceUriString),
+                    source = source
+                )
+                if (fallbackDirect is SaveResult.Success) {
+                    return fallbackDirect
+                }
+                return SaveResult.Failure(
+                    "Không tìm thấy tệp gốc \"$targetFileName\" trong thư mục $friendlyDir để ghi đè."
+                )
+            }
+
+            // Với tệp nguồn PDF/TXT/MOBI chưa có bản .epub sẵn trong thư mục -> tạo mới bản .epub sạch tại đúng thư mục
+            val createdDoc = treeDir.createFile("application/epub+zip", targetFileName)
+                ?: return SaveResult.Failure("Không thể tạo tệp \"$targetFileName\" trong thư mục đã chọn.")
+            val writeError = tryOverwriteUriBytes(context, tempEpubFile, createdDoc.uri)
+            if (writeError != null) {
+                runCatching { createdDoc.delete() }
+                return SaveResult.Failure(
+                    writeError.localizedMessage ?: "Không thể ghi tệp \"$targetFileName\"."
+                )
+            }
+            val finalName = createdDoc.name?.takeIf { it.isNotBlank() } ?: targetFileName
+            SaveResult.Success(
+                outputFileName = finalName,
+                outputDisplayPath = "$friendlyDir/$finalName",
+                savedAbsolutePath = null,
+                savedUriString = createdDoc.uri.toString(),
+                mode = SaveMode.REPLACE_ORIGINAL
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed overwriting matching file in tree: $targetFileName", e)
+            SaveResult.Failure(e.localizedMessage ?: "Không thể ghi đè tệp \"$targetFileName\".")
+        }
+    }
+
+    /**
+     * Lưu mới hàng loạt vào thư mục đích ([treeUri]) với tên tệp dạng `<TenSach>_Clean.epub`.
+     */
+    fun saveBatchNewCopyInTree(
+        context: Context,
+        tempEpubFile: File,
+        treeUri: Uri,
+        source: SourceFileInfo
+    ): SaveResult {
+        val desiredName = "${source.baseNameWithoutExt}_Clean.epub"
+        val resolvedDir = resolveTreeUriToAbsoluteDir(treeUri)
+        if (resolvedDir != null && resolvedDir.canWrite()) {
+            return try {
+                val targetFile = resolveUniqueFile(resolvedDir, desiredName)
+                FileInputStream(tempEpubFile).use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                        output.flush()
+                    }
+                }
+                SaveResult.Success(
+                    outputFileName = targetFile.name,
+                    outputDisplayPath = formatFriendlyPath(targetFile.absolutePath),
+                    savedAbsolutePath = targetFile.absolutePath,
+                    savedUriString = Uri.fromFile(targetFile).toString(),
+                    mode = SaveMode.KEEP_ORIGINAL
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct batch save fallback to SAF DocumentFile for $desiredName", e)
+                saveCleanedEpubToTreeViaDocumentFile(context, tempEpubFile, treeUri, desiredName)
+            }
+        }
+        return saveCleanedEpubToTreeViaDocumentFile(context, tempEpubFile, treeUri, desiredName)
+    }
+
+    private fun findMatchingFileInDir(dir: File, targetFileName: String): File? {
+        val exact = File(dir, targetFileName)
+        if (exact.exists() && exact.isFile) return exact
+        val normalizedTarget = java.text.Normalizer.normalize(targetFileName, java.text.Normalizer.Form.NFC)
+        return dir.listFiles()?.firstOrNull { candidate ->
+            candidate.isFile && java.text.Normalizer.normalize(candidate.name, java.text.Normalizer.Form.NFC)
+                .equals(normalizedTarget, ignoreCase = true)
+        }
+    }
+
+    private fun findMatchingDocumentInTree(treeDir: DocumentFile, targetFileName: String): DocumentFile? {
+        val exact = treeDir.findFile(targetFileName)
+        if (exact != null && exact.isFile) return exact
+        val normalizedTarget = java.text.Normalizer.normalize(targetFileName, java.text.Normalizer.Form.NFC)
+        return treeDir.listFiles().firstOrNull { candidate ->
+            val candidateName = candidate.name ?: return@firstOrNull false
+            candidate.isFile && java.text.Normalizer.normalize(candidateName, java.text.Normalizer.Form.NFC)
+                .equals(normalizedTarget, ignoreCase = true)
+        }
+    }
+
     private fun resolveUniqueDocumentName(treeDir: DocumentFile, desiredName: String): String {
         if (treeDir.findFile(desiredName) == null) return desiredName
         val base = desiredName.removeSuffix(".epub")

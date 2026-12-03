@@ -645,7 +645,11 @@ class VietnameseSyllableFixer(
         var idx = 0
         while (idx < tokens.size) {
             val first = tokens[idx]
-            if (!isEligibleVietnameseCore(first.core, first.lowerCore, protectedWords)) {
+            if (!isEligibleVietnameseCore(first.core, first.lowerCore, protectedWords) ||
+                isProtectedAcronym(tokens, idx) ||
+                isMidSentenceProperNoun(tokens, idx) ||
+                isProtectedSentenceStartForeignName(tokens, idx)
+            ) {
                 outputTokens.add(first)
                 idx++
                 continue
@@ -703,6 +707,7 @@ class VietnameseSyllableFixer(
      * - Never crosses punctuation boundaries (`trailingPunct` / `leadingPunct`).
      * - Never absorbs a mid-clause capitalized token unless part of an ALL-CAPS run
      *   (protects `"khu A"`, `"Chương I"`, proper nouns).
+     * - Stops before pure-ASCII ALL-CAPS acronyms (`AI`, `API`, `NASA`, `HTML`, `TP`, `HCM`).
      */
     private fun findClauseEnd(
         tokens: List<WordToken>,
@@ -720,6 +725,7 @@ class VietnameseSyllableFixer(
             if (nextStartsUpper && !(firstAllCaps && isAllCaps(next.core))) break
 
             if (!isEligibleVietnameseCore(next.core, next.lowerCore, protectedWords)) break
+            if (isProtectedAcronym(tokens, end)) break
             end++
         }
         return end
@@ -727,8 +733,8 @@ class VietnameseSyllableFixer(
 
     /**
      * Ultra-fast O(M) clean-clause gate: bypasses DP allocations in nanoseconds whenever
-     * every syllable in the clause is Tier-1 common and no adjacent pair forms a suspicious
-     * merge or alternative cut.
+     * every syllable in the clause is Tier-1 common and no adjacent pair/triple forms a suspicious
+     * merge, lone accented vowel tail, or alternative cut.
      */
     private fun clauseNeedsAnalysis(clause: List<WordToken>): Boolean {
         val m = clause.size
@@ -740,7 +746,8 @@ class VietnameseSyllableFixer(
         for (i in 0 until m) {
             val w = clause[i].lowerCore
             if (!VietnameseSyllableValidator.isValidSyllable(w) ||
-                dict.getSyllableScoreNormalized(w) < OfflineVietnameseDict.SCORE_COMMON
+                dict.getSyllableScoreNormalized(w) < OfflineVietnameseDict.SCORE_COMMON ||
+                VietnameseSyllableValidator.isSuspiciousLoneAccentedVowel(w)
             ) {
                 return true
             }
@@ -807,7 +814,7 @@ class VietnameseSyllableFixer(
                 val a = tokA.lowerCore
                 val b = tokB.lowerCore
                 val c = tokC.lowerCore
-                val merged3 = a + b + c
+                val merged3 = VietnameseSyllableValidator.normalizeTonePlacement(a + b + c)
                 val noInternalPunct3 = tokA.trailingPunct.isEmpty() &&
                     tokB.leadingPunct.isEmpty() &&
                     tokB.trailingPunct.isEmpty() &&
@@ -845,7 +852,14 @@ class VietnameseSyllableFixer(
                 val tokB = clause[i + 1]
                 val a = tokA.lowerCore
                 val b = tokB.lowerCore
-                val merged = a + b
+                val prevLower = out.lastOrNull()?.lowerCore
+                val nextLower = clause.getOrNull(i + 2)?.lowerCore
+                val rawMerged = VietnameseSyllableValidator.normalizeTonePlacement(a + b)
+                val merged = if (a == "đin" && b == "h") {
+                    resolveBrokenDinhTone(prevLower, nextLower)
+                } else {
+                    rawMerged
+                }
                 val mergedValid = merged.length <= MAX_SYLLABLE_LEN &&
                     VietnameseSyllableValidator.isValidSyllable(merged) &&
                     dict.isRealSyllableNormalized(merged)
@@ -858,16 +872,26 @@ class VietnameseSyllableFixer(
                         dict.getBigramBonusNormalized(a, b) > 0
 
                     val hasInvalidOrGhostPiece = scoreA <= OfflineVietnameseDict.SCORE_INVALID_GHOST ||
-                        scoreB <= OfflineVietnameseDict.SCORE_INVALID_GHOST
+                        scoreB <= OfflineVietnameseDict.SCORE_INVALID_GHOST ||
+                        VietnameseSyllableValidator.hasNoVowel(a) ||
+                        VietnameseSyllableValidator.hasNoVowel(b)
 
-                    val nextLower = clause.getOrNull(i + 2)?.lowerCore
                     val isMeaninglessTrailingY = !isProtectedPair &&
                         b == "y" &&
                         scoreA <= OfflineVietnameseDict.SCORE_RARE_VALID &&
                         mergedScore >= OfflineVietnameseDict.SCORE_COMMON &&
                         (nextLower == null || nextLower !in Y_COMPOUND_RIGHT_WORDS)
 
-                    if (!isProtectedPair && (hasInvalidOrGhostPiece || isMeaninglessTrailingY)) {
+                    // Isolated / unbonded complex-glide 2-token split (e.g., standalone "xu yên" -> "xuyên",
+                    // "đi xu yên rừng" -> "đi xuyên rừng") while strictly protecting bonded pairs
+                    // ("đồng xu yên tĩnh", "xu yên bình").
+                    val isUnbondedComplexGlideSplit = !isProtectedPair &&
+                        mergedScore >= OfflineVietnameseDict.SCORE_COMMON &&
+                        isComplexGlideSplitPair(a, b) &&
+                        (prevLower == null || dict.getBigramBonusNormalized(prevLower, a) == 0) &&
+                        (nextLower == null || dict.getBigramBonusNormalized(b, nextLower) == 0)
+
+                    if (!isProtectedPair && (hasInvalidOrGhostPiece || isMeaninglessTrailingY || isUnbondedComplexGlideSplit)) {
                         val replacement = buildReplacementTokens(listOf(tokA, tokB), listOf(merged))
                         out.addAll(replacement)
                         merges++
@@ -880,6 +904,49 @@ class VietnameseSyllableFixer(
             i++
         }
         return out to merges
+    }
+
+    /**
+     * Resolves the canonical tone when broken `"đin" + "h"` is merged:
+     * - Respects left/right context bigrams (`"cây đinh"`, `"gia đình"`, `"đỉnh núi"`, `"đính kèm"`, `"quyết định"`).
+     * - Defaults to `"định"` when standalone (since OCR baseline clipping drops the heavy underdot `.` on `"định"`).
+     */
+    private fun resolveBrokenDinhTone(prevLower: String?, nextLower: String?): String {
+        val candidates = listOf("định", "đinh", "đình", "đỉnh", "đính")
+        var bestWord = "định"
+        var bestBonus = 0
+        for (cand in candidates) {
+            var bonus = 0
+            if (prevLower != null && dict.getBigramBonusNormalized(prevLower, cand) > 0) {
+                bonus += OfflineVietnameseDict.BIGRAM_BONUS
+            }
+            if (nextLower != null && dict.getBigramBonusNormalized(cand, nextLower) > 0) {
+                bonus += OfflineVietnameseDict.BIGRAM_BONUS
+            }
+            if (bonus > bestBonus) {
+                bestBonus = bonus
+                bestWord = cand
+            }
+        }
+        return bestWord
+    }
+
+    /**
+     * Identifies an unbonded 2-word split right across a Vietnamese glide-vowel boundary
+     * (e.g., `"xu" + "yên"` -> `"xuyên"`, `"ho" + "àn"` -> `"hoàn"`, `"to" + "àn"` -> `"toàn"`).
+     */
+    private fun isComplexGlideSplitPair(a: String, b: String): Boolean {
+        if (a.length < 2 || b.length < 2) return false
+        val lastA = a.last()
+        if (lastA != 'u' && lastA != 'o' && lastA != 'i') return false
+        val firstB = b.first()
+        val startsWithVowel = firstB in "aàáảãạăằắẳẵặâầấẩẫậeèéẻẽẹêềếểễệiìíỉĩịoòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữựyỳýỷỹỵ"
+        if (!startsWithVowel) return false
+        // Require `a` to be toneless (glide cannot carry tone before an open vowel nucleus)
+        for (ch in a) {
+            if (ch in "àáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ") return false
+        }
+        return true
     }
 
     /**
@@ -930,9 +997,20 @@ class VietnameseSyllableFixer(
             }
 
             // Transition 2: Split fused invalid token (1 -> 2..3), e.g., "ýtới" -> "ý tới"
+            // Guard: pure-ASCII capitalized tokens (e.g., sentence-initial foreign names "Kira", "Naruto", "Sasuke")
+            // are only split if the resulting segments form a real Vietnamese compound bigram.
             if (s0 == OfflineVietnameseDict.SCORE_INVALID_GHOST && w0.length >= 3 && w0.length <= MAX_WINDOW_CHARS) {
+                val origCore = clause[pos].core
+                val isCapitalizedPureAscii = origCore.firstOrNull()?.isUpperCase() == true &&
+                    origCore.all { it.code < 128 }
                 val splits = viterbiCharacterSplits(w0, minSegs = 2, maxSegs = MAX_OUTPUT_SEGMENTS)
                 for (cand in splits) {
+                    if (isCapitalizedPureAscii) {
+                        val hasRealBigram = cand.segments.zipWithNext().any { (p, q) ->
+                            dict.getBigramBonusNormalized(p, q) > 0
+                        }
+                        if (!hasRealBigram) continue
+                    }
                     for (st in currentStates) {
                         advanceAndInsert(
                             beam = beam,
@@ -1018,7 +1096,8 @@ class VietnameseSyllableFixer(
                 }
             }
 
-            // Transition 5: 3-token re-segmentation (3 -> 1..3), e.g., "nữ anh ững" -> "nữa những", "n gà y" -> "ngày"
+            // Transition 5: 3-token sliding-window re-segmentation (3 -> 1..3),
+            // e.g., "nữ anh ững" -> "nữa những", "n gà y" -> "ngày", "khó co à" -> "khóc òa"
             if (pos + 2 < m) {
                 val w1 = words[pos + 1]
                 val w2 = words[pos + 2]
@@ -1027,11 +1106,14 @@ class VietnameseSyllableFixer(
                 val anyNonCommon = s0 < OfflineVietnameseDict.SCORE_COMMON ||
                     s1 < OfflineVietnameseDict.SCORE_COMMON ||
                     s2 < OfflineVietnameseDict.SCORE_COMMON
+                val anySuspiciousLoneVowel = VietnameseSyllableValidator.isSuspiciousLoneAccentedVowel(w0) ||
+                    VietnameseSyllableValidator.isSuspiciousLoneAccentedVowel(w1) ||
+                    VietnameseSyllableValidator.isSuspiciousLoneAccentedVowel(w2)
                 val allThreeValid = s0 >= OfflineVietnameseDict.SCORE_RARE_VALID &&
                     s1 >= OfflineVietnameseDict.SCORE_RARE_VALID &&
                     s2 >= OfflineVietnameseDict.SCORE_RARE_VALID
                 val raw3Len = w0.length + w1.length + w2.length
-                if (anyNonCommon && raw3Len in 3..MAX_WINDOW_CHARS) {
+                if ((anyNonCommon || anySuspiciousLoneVowel) && raw3Len in 3..MAX_WINDOW_CHARS) {
                     val raw3 = w0 + w1 + w2
                     val splits3 = viterbiCharacterSplits(raw3, minSegs = 1, maxSegs = MAX_OUTPUT_SEGMENTS)
                     for (cand in splits3) {
@@ -1425,7 +1507,8 @@ class VietnameseSyllableFixer(
                     if (remainingChars > remainingSegs * MAX_SYLLABLE_LEN) continue
                     if (remainingChars > 0 && remainingSegs == 0) continue
 
-                    val seg = raw.substring(i, j)
+                    val rawSeg = raw.substring(i, j)
+                    val seg = VietnameseSyllableValidator.normalizeTonePlacement(rawSeg)
                     val unigramScore = dict.getSyllableScoreNormalized(seg)
                     if (unigramScore <= OfflineVietnameseDict.SCORE_INVALID_GHOST) continue
 
@@ -1507,6 +1590,108 @@ class VietnameseSyllableFixer(
             }
         }
         return hasLetter
+    }
+
+    /**
+     * Returns `true` when [index] starts a new sentence or quoted clause.
+     */
+    private fun isSentenceStartToken(tokens: List<WordToken>, index: Int): Boolean {
+        if (index == 0) return true
+        val cur = tokens[index]
+        if (cur.leadingPunct.any { it in "\"“‘([«-–—" }) return true
+        val prevPunct = tokens[index - 1].trailingPunct
+        if (prevPunct.any { it in ".!?:…;—–\n" }) return true
+        return false
+    }
+
+    /**
+     * Protects pure-ASCII ALL-CAPS acronyms (e.g., `AI`, `API`, `NASA`, `HTML`, `PDF`, `EPUB`,
+     * `CPU`, `RAM`, `VIP`, `CEO`, `TP`, `HCM`, `OCR`, `TTS`, `URL`) while still repairing ALL-CAPS
+     * Vietnamese headings that contain diacritics (e.g., `NG ƯỜI Đ ỌC`, `PH ẦN GI ỚI THI ỆU`).
+     */
+    private fun isProtectedAcronym(tokens: List<WordToken>, index: Int): Boolean {
+        val core = tokens[index].core
+        if (core.length !in 2..8) return false
+        for (ch in core) {
+            if (ch !in 'A'..'Z') return false
+        }
+        // If directly adjacent (no punctuation) to an ALL-CAPS Vietnamese token with diacritics
+        // (e.g., "NG ƯỜI", "PH ẦN", "CH ƯƠNG"), allow Vietnamese ALL-CAPS heading repair.
+        val prev = tokens.getOrNull(index - 1)
+        val next = tokens.getOrNull(index + 1)
+        val mergesWithNextHeading = next != null &&
+            tokens[index].trailingPunct.isEmpty() &&
+            next.leadingPunct.isEmpty() &&
+            isAllCaps(next.core) &&
+            next.core.any { it.code > 127 } &&
+            VietnameseSyllableValidator.isValidSyllable(tokens[index].lowerCore + next.lowerCore)
+        val mergesWithPrevHeading = prev != null &&
+            prev.trailingPunct.isEmpty() &&
+            tokens[index].leadingPunct.isEmpty() &&
+            isAllCaps(prev.core) &&
+            prev.core.any { it.code > 127 } &&
+            VietnameseSyllableValidator.isValidSyllable(prev.lowerCore + tokens[index].lowerCore)
+        if (mergesWithNextHeading || mergesWithPrevHeading) return false
+        return true
+    }
+
+    /**
+     * Protects sentence-start capitalized pure-ASCII foreign proper nouns (e.g., `Kira`, `Naruto`,
+     * `Sasuke`, `Tokyo`, `London`) that are not valid Vietnamese syllables and not bare-consonant
+     * splits (`Ng ười`, `Th ường`) from being split into unrelated Vietnamese syllables (`Ki ra`).
+     */
+    private fun isProtectedSentenceStartForeignName(tokens: List<WordToken>, index: Int): Boolean {
+        val tok = tokens[index]
+        val core = tok.core
+        if (core.length < 3 || !core[0].isUpperCase() || isAllCaps(core)) return false
+        if (!isSentenceStartToken(tokens, index)) return false
+        // Must be pure ASCII (real Vietnamese fused sentence-starts like "Đượcrồi", "Cómột", "Ýtới" carry diacritics)
+        if (!core.all { it.code < 128 }) return false
+        // Never block bare-consonant onset splits (e.g., "Ng ười", "Th ường")
+        if (VietnameseSyllableValidator.hasNoVowel(tok.lowerCore)) return false
+        // Only protect when it is NOT a valid Vietnamese syllable itself (e.g., "Kira", "Naruto", "Sasuke")
+        if (effectiveSyllableScore(tok.lowerCore) > OfflineVietnameseDict.SCORE_INVALID_GHOST) return false
+        // Exception: if it can merge with the next lowercase fragment into a real Vietnamese syllable (e.g., "Xu yên")
+        val next = tokens.getOrNull(index + 1)
+        if (next != null && tok.trailingPunct.isEmpty() && next.leadingPunct.isEmpty() && next.core.firstOrNull()?.isLowerCase() == true) {
+            val merged = VietnameseSyllableValidator.normalizeTonePlacement(tok.lowerCore + next.lowerCore)
+            if (VietnameseSyllableValidator.isValidSyllable(merged) && dict.isRealSyllableNormalized(merged)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Protects mid-sentence capitalized proper nouns (e.g., `Lý Tiêu`, `Hà Nội`, `Kira`, `Alice`,
+     * `Naruto`, `Sasuke`) from ever being split or merged, while still repairing broken capitalized
+     * bare-consonant onsets (e.g., `Ng ười`, `Đ ược`).
+     */
+    private fun isMidSentenceProperNoun(tokens: List<WordToken>, index: Int): Boolean {
+        val tok = tokens[index]
+        val core = tok.core
+        if (core.isEmpty() || !core[0].isUpperCase()) return false
+        if (isAllCaps(core)) return false
+        if (isSentenceStartToken(tokens, index)) return false
+
+        // Exception: bare vowelless consonant onset immediately before a lowercase tail that joins into
+        // a valid Vietnamese syllable (e.g., "Ng ười", "Đ ược").
+        if (VietnameseSyllableValidator.hasNoVowel(tok.lowerCore)) {
+            val next = tokens.getOrNull(index + 1)
+            if (next != null &&
+                tok.trailingPunct.isEmpty() &&
+                next.leadingPunct.isEmpty() &&
+                next.core.firstOrNull()?.isLowerCase() == true
+            ) {
+                val merged = VietnameseSyllableValidator.normalizeTonePlacement(tok.lowerCore + next.lowerCore)
+                if (VietnameseSyllableValidator.isValidSyllable(merged) &&
+                    dict.isRealSyllableNormalized(merged)
+                ) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private fun isEligibleVietnameseCore(

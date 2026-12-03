@@ -297,6 +297,186 @@ object VietnameseSyllableValidator {
         return PairStatus.NORMAL
     }
 
+    /**
+     * Returns `true` when [raw] contains letters but zero Vietnamese vowels (e.g., `"n"`, `"x"`, `"h"`, `"ng"`, `"tr"`, `"nh"`).
+     * Such bare consonant fragments can NEVER stand alone as valid Vietnamese words.
+     */
+    fun hasNoVowel(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        val nfc = if (Normalizer.isNormalized(trimmed, Normalizer.Form.NFC)) {
+            trimmed.lowercase()
+        } else {
+            Normalizer.normalize(trimmed, Normalizer.Form.NFC).lowercase()
+        }
+        var hasLetter = false
+        for (ch in nfc) {
+            if (!ch.isLetter()) continue
+            hasLetter = true
+            val (base, _) = stripToneKeepVowelShape(ch)
+            if (isBaseVowel(base)) return false
+        }
+        return hasLetter
+    }
+
+    /**
+     * Returns `true` for a single accented vowel token (e.g., `"à"`, `"á"`, `"ả"`, `"ã"`, `"ạ"`, `"ò"`, `"ó"`, `"è"`, `"é"`, `"ù"`, `"ú"`, `"ì"`, `"í"`)
+     * that frequently appears as the detached tail of a 3-token sliding split (e.g., `"khó co à"` -> `"khóc òa"`).
+     */
+    fun isSuspiciousLoneAccentedVowel(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length != 1) return false
+        val ch = trimmed[0].lowercaseChar()
+        val (base, tone) = stripToneKeepVowelShape(ch)
+        return tone != Tone.NGANG && isBaseVowel(base)
+    }
+
+    /**
+     * Normalizes Vietnamese tone mark placement on a merged or re-segmented lowercase syllable:
+     * - Open glides (`oa`, `oe`, `uy` except after `qu`): places tone on the 2nd vowel (`oà` -> `òa`, `oè` -> `òe`, `uỳ` -> `ùy`).
+     * - Closed syllables (`coda` non-empty): places tone on the main vowel (`hòan` -> `hoàn`, `tòan` -> `toàn`, `qủan` -> `quản`).
+     * - Marked vowels (`ê, ơ, ă, â, ô`): always carry the tone (`đựơc` -> `được`, `ngừơi` -> `người`).
+     * - Triphthongs (`oai`, `oay`, `uai`, `uay`, `uya`): places tone on the middle vowel (`lọai` -> `loại`, `ngòai` -> `ngoài`).
+     * - `qu`/`gi` onsets: places tone after the glide (`qủa` -> `quả`, `gía` -> `giá`).
+     * Returns the original NFC lowercase string if the input is not a valid single-tone Vietnamese syllable.
+     */
+    fun normalizeTonePlacement(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 8) return trimmed
+        val nfc = if (Normalizer.isNormalized(trimmed, Normalizer.Form.NFC)) {
+            trimmed.lowercase()
+        } else {
+            Normalizer.normalize(trimmed, Normalizer.Form.NFC).lowercase()
+        }
+        if (!isValidSyllable(nfc)) return nfc
+
+        var tone = Tone.NGANG
+        val tonelessBuilder = StringBuilder(nfc.length)
+        for (ch in nfc) {
+            val (base, chTone) = stripToneKeepVowelShape(ch)
+            tonelessBuilder.append(base)
+            if (chTone != Tone.NGANG) {
+                tone = chTone
+            }
+        }
+        if (tone == Tone.NGANG) return nfc
+
+        val toneless = tonelessBuilder.toString()
+        val onset: String
+        var remainder: String
+        when {
+            toneless.length >= 3 && toneless.substring(0, 3) in THREE_CHAR_ONSETS -> {
+                onset = toneless.substring(0, 3)
+                remainder = toneless.substring(3)
+            }
+            toneless.length >= 2 && toneless.substring(0, 2) in TWO_CHAR_ONSETS -> {
+                onset = toneless.substring(0, 2)
+                remainder = toneless.substring(2)
+            }
+            toneless.substring(0, 1) in ONE_CHAR_ONSETS -> {
+                onset = toneless.substring(0, 1)
+                remainder = toneless.substring(1)
+            }
+            else -> {
+                onset = ""
+                remainder = toneless
+            }
+        }
+
+        val implicitGiVowel = onset == "gi" && (remainder.isEmpty() || !isBaseVowel(remainder[0]))
+        if (implicitGiVowel) {
+            remainder = "i$remainder"
+        }
+
+        val coda: String
+        val nucleus: String
+        when {
+            remainder.length >= 3 && remainder.substring(remainder.length - 2) in TWO_CHAR_CODAS -> {
+                coda = remainder.substring(remainder.length - 2)
+                nucleus = remainder.substring(0, remainder.length - 2)
+            }
+            remainder.length >= 2 && remainder.substring(remainder.length - 1) in ONE_CHAR_CODAS -> {
+                coda = remainder.substring(remainder.length - 1)
+                nucleus = remainder.substring(0, remainder.length - 1)
+            }
+            else -> {
+                coda = ""
+                nucleus = remainder
+            }
+        }
+        if (nucleus.isEmpty()) return nfc
+
+        val targetIdx = selectCanonicalToneVowelIndex(onset, nucleus, coda)
+        val accentedVowel = applyToneToBaseVowel(nucleus[targetIdx], tone)
+        val rebuiltNucleus = buildString(nucleus.length) {
+            for (k in nucleus.indices) {
+                append(if (k == targetIdx) accentedVowel else nucleus[k])
+            }
+        }
+        val prefix = if (implicitGiVowel) "g" else onset
+        return prefix + rebuiltNucleus + coda
+    }
+
+    private fun selectCanonicalToneVowelIndex(onset: String, nucleus: String, coda: String): Int {
+        if (nucleus.length == 1) return 0
+        // Marked vowels ê, ơ always carry the tone
+        val eOrO = nucleus.indexOfFirst { it == 'ê' || it == 'ơ' }
+        if (eOrO >= 0) return eOrO
+        // Marked vowels ă, â, ô always carry the tone
+        val marked = nucleus.indexOfFirst { it == 'ă' || it == 'â' || it == 'ô' }
+        if (marked >= 0) return marked
+
+        if (nucleus.length == 2) {
+            if (coda.isNotEmpty()) return 1
+            return 0
+        }
+        // Triphthongs without marked vowels (oai, oay, uai, uay, uya, uyu): middle vowel
+        return 1
+    }
+
+    private fun applyToneToBaseVowel(base: Char, tone: Tone): Char {
+        if (tone == Tone.NGANG) return base
+        return when (base) {
+            'a' -> when (tone) {
+                Tone.HUYEN -> 'à'; Tone.SAC -> 'á'; Tone.HOI -> 'ả'; Tone.NGA -> 'ã'; Tone.NANG -> 'ạ'; Tone.NGANG -> 'a'
+            }
+            'ă' -> when (tone) {
+                Tone.HUYEN -> 'ằ'; Tone.SAC -> 'ắ'; Tone.HOI -> 'ẳ'; Tone.NGA -> 'ẵ'; Tone.NANG -> 'ặ'; Tone.NGANG -> 'ă'
+            }
+            'â' -> when (tone) {
+                Tone.HUYEN -> 'ầ'; Tone.SAC -> 'ấ'; Tone.HOI -> 'ẩ'; Tone.NGA -> 'ẫ'; Tone.NANG -> 'ậ'; Tone.NGANG -> 'â'
+            }
+            'e' -> when (tone) {
+                Tone.HUYEN -> 'è'; Tone.SAC -> 'é'; Tone.HOI -> 'ẻ'; Tone.NGA -> 'ẽ'; Tone.NANG -> 'ẹ'; Tone.NGANG -> 'e'
+            }
+            'ê' -> when (tone) {
+                Tone.HUYEN -> 'ề'; Tone.SAC -> 'ế'; Tone.HOI -> 'ể'; Tone.NGA -> 'ễ'; Tone.NANG -> 'ệ'; Tone.NGANG -> 'ê'
+            }
+            'i' -> when (tone) {
+                Tone.HUYEN -> 'ì'; Tone.SAC -> 'í'; Tone.HOI -> 'ỉ'; Tone.NGA -> 'ĩ'; Tone.NANG -> 'ị'; Tone.NGANG -> 'i'
+            }
+            'o' -> when (tone) {
+                Tone.HUYEN -> 'ò'; Tone.SAC -> 'ó'; Tone.HOI -> 'ỏ'; Tone.NGA -> 'õ'; Tone.NANG -> 'ọ'; Tone.NGANG -> 'o'
+            }
+            'ô' -> when (tone) {
+                Tone.HUYEN -> 'ồ'; Tone.SAC -> 'ố'; Tone.HOI -> 'ổ'; Tone.NGA -> 'ỗ'; Tone.NANG -> 'ộ'; Tone.NGANG -> 'ô'
+            }
+            'ơ' -> when (tone) {
+                Tone.HUYEN -> 'ờ'; Tone.SAC -> 'ớ'; Tone.HOI -> 'ở'; Tone.NGA -> 'ỡ'; Tone.NANG -> 'ợ'; Tone.NGANG -> 'ơ'
+            }
+            'u' -> when (tone) {
+                Tone.HUYEN -> 'ù'; Tone.SAC -> 'ú'; Tone.HOI -> 'ủ'; Tone.NGA -> 'ũ'; Tone.NANG -> 'ụ'; Tone.NGANG -> 'u'
+            }
+            'ư' -> when (tone) {
+                Tone.HUYEN -> 'ừ'; Tone.SAC -> 'ứ'; Tone.HOI -> 'ử'; Tone.NGA -> 'ữ'; Tone.NANG -> 'ự'; Tone.NGANG -> 'ư'
+            }
+            'y' -> when (tone) {
+                Tone.HUYEN -> 'ỳ'; Tone.SAC -> 'ý'; Tone.HOI -> 'ỷ'; Tone.NGA -> 'ỹ'; Tone.NANG -> 'ỵ'; Tone.NGANG -> 'y'
+            }
+            else -> base
+        }
+    }
+
     private fun isValidQuClosedRhyme(nucleus: String, coda: String): Boolean {
         if (nucleus !in VALID_QU_CLOSED_NUCLEI) return false
         return when (coda) {

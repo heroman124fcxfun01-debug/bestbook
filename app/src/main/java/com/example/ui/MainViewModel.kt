@@ -14,6 +14,7 @@ import com.example.data.FileEditStateSnapshot
 import com.example.data.FileRecordStatus
 import com.example.data.HistoryManager
 import com.example.data.ManualEditorPreferences
+import com.example.data.ParagraphDiffPair
 import com.example.data.ThemePreferences
 import com.example.pipeline.ChapterDescriptor
 import com.example.pipeline.CleaningOptions
@@ -82,13 +83,33 @@ sealed interface BatchCleanUiState {
         val totalFixesSoFar: Int
     ) : BatchCleanUiState
 
+    data class ReadyToSave(
+        val totalCount: Int,
+        val cleanedCount: Int,
+        val failedCount: Int,
+        val totalFixes: Int,
+        val failedFileNames: List<String>,
+        val wasCancelled: Boolean
+    ) : BatchCleanUiState
+
+    data class Saving(
+        val currentIndex: Int,
+        val totalCount: Int,
+        val currentBookName: String,
+        val savedCount: Int,
+        val failedCount: Int,
+        val modeLabel: String
+    ) : BatchCleanUiState
+
     data class Completed(
         val totalCount: Int,
         val successCount: Int,
         val failedCount: Int,
         val totalFixes: Int,
         val failedFileNames: List<String>,
-        val wasCancelled: Boolean
+        val wasCancelled: Boolean,
+        val savedFolderDisplayPath: String? = null,
+        val saveModeLabel: String? = null
     ) : BatchCleanUiState
 }
 
@@ -211,6 +232,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activeSessionFileId: String? = null
     private var batchCleanJob: Job? = null
     private var spacingScanJob: Job? = null
+    private val stagedBatchBooks = mutableListOf<StagedBatchBook>()
+    private var activeBatchStagingDir: File? = null
+    private var batchTotalRequestedCount: Int = 0
+    private var batchPreSaveFailedNames: List<String> = emptyList()
+    private var batchPreSaveWasCancelled: Boolean = false
+    private var batchTotalFixesAccum: Int = 0
+
+    private data class StagedBatchBook(
+        val fileId: String,
+        val source: SourceFileInfo,
+        val stagedOutputEpub: File,
+        val bookFixes: Int,
+        val junkLinksFixed: Int,
+        val whitespaceFixed: Int,
+        val spellingFixed: Int,
+        val totalChapters: Int,
+        val editStateFileName: String?,
+        val diffPairs: List<ParagraphDiffPair>
+    )
+
+    private fun cleanupActiveBatchStaging() {
+        stagedBatchBooks.clear()
+        val dir = activeBatchStagingDir
+        activeBatchStagingDir = null
+        if (dir != null) {
+            runCatching { dir.deleteRecursively() }
+        }
+    }
 
     private fun getOrCreateActiveFileId(): String {
         val current = activeSessionFileId
@@ -473,46 +522,113 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Cleanbook Batch Mode: Automatically cleans & saves multiple selected EPUB/PDF books
-     * sequentially (4GB RAM safe) WITHOUT prompting "Sửa tiếp". Every book is recorded into
-     * "Tất cả các file" with full edit-state saved so the user can manually edit any book later.
+     * Cleanbook Batch Mode (PHẦN 3):
+     * 1. Đọc & sao lưu toàn bộ tệp đã chọn từ SAF (`ACTION_OPEN_DOCUMENT` + `EXTRA_ALLOW_MULTIPLE`)
+     *    vào thư mục đệm cục bộ ngay khi quyền đọc InputStream còn hiệu lực.
+     * 2. Quét làm sạch 1 lớp tuần tự từng cuốn (cô lập lỗi từng tệp, giải phóng RAM ngay sau mỗi cuốn).
+     * 3. Hoàn tất quét -> hiển thị hộp thoại chọn chế độ lưu hàng loạt ("Ghi đè" hoặc "Lưu mới")
+     *    qua `ACTION_OPEN_DOCUMENT_TREE` để lưu đồng loạt toàn bộ tệp vào thư mục đã chọn.
      */
     fun startBatchAutoClean(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        if (_batchCleanState.value is BatchCleanUiState.Running) return
+        val currentState = _batchCleanState.value
+        if (currentState is BatchCleanUiState.Running || currentState is BatchCleanUiState.Saving) return
 
         _homeErrorBanner.value = null
-        val validSources = uris.mapNotNull { uri ->
-            FilePathResolver.inspectSourceFile(appContext, uri)?.takeIf { it.fileType.isTextBook }
-        }
-        if (validSources.isEmpty()) {
-            _homeErrorBanner.value = "Vui lòng chọn ít nhất một tệp sách chữ (.epub, .pdf, .txt, .mobi, .azw3, .fb2)."
-            return
-        }
-
         val options = _cleaningOptions.value
-        val customTree = _customSaveTreeUri.value
-        val total = validSources.size
 
         batchCleanJob?.cancel()
         batchCleanJob = viewModelScope.launch {
-            var successCount = 0
-            var failedCount = 0
-            var totalFixesAccum = 0
+            withContext(Dispatchers.IO) { cleanupActiveBatchStaging() }
+
+            val stagingDir = File(appContext.cacheDir, "cleanbook_batch_${System.currentTimeMillis()}")
+            activeBatchStagingDir = stagingDir
+
+            val totalSelected = uris.size
             val failedNames = mutableListOf<String>()
+            val stagedInputs = mutableListOf<Pair<SourceFileInfo, File>>()
+            var cleanedCount = 0
+            var totalFixesAccum = 0
             var cancelled = false
 
+            _batchCleanState.value = BatchCleanUiState.Running(
+                currentIndex = 0,
+                totalCount = totalSelected,
+                currentBookName = "Đang nạp $totalSelected tệp đã chọn…",
+                currentBookProgress = 0.02f,
+                statusDetail = "Đang đọc luồng dữ liệu vào bộ nhớ đệm an toàn…",
+                completedCount = 0,
+                failedCount = 0,
+                totalFixesSoFar = 0
+            )
+
             try {
-                for ((idx, source) in validSources.withIndex()) {
+                // Bước 1: Đọc toàn bộ InputStream từ SAF vào bộ nhớ đệm cục bộ trước khi xử lý tuần tự
+                for ((idx, uri) in uris.withIndex()) {
                     coroutineContext.ensureActive()
+                    try {
+                        val staged = withContext(Dispatchers.IO) {
+                            FilePathResolver.stageSourceToLocalCache(
+                                context = appContext,
+                                uri = uri,
+                                stagingDir = stagingDir,
+                                index = idx
+                            )
+                        }
+                        if (staged != null) {
+                            stagedInputs.add(staged)
+                        } else {
+                            val fallbackName = FilePathResolver.inspectSourceFile(appContext, uri)?.displayName
+                                ?: "Tệp #${idx + 1}"
+                            failedNames.add("$fallbackName (không hỗ trợ định dạng)")
+                        }
+                    } catch (ce: CancellationException) {
+                        cancelled = true
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Batch staging failed for uri=$uri", e)
+                        val fallbackName = runCatching {
+                            FilePathResolver.inspectSourceFile(appContext, uri)?.displayName
+                        }.getOrNull() ?: "Tệp #${idx + 1}"
+                        failedNames.add(fallbackName)
+                    }
+                }
+
+                if (stagedInputs.isEmpty()) {
+                    withContext(Dispatchers.IO) { cleanupActiveBatchStaging() }
+                    if (failedNames.isEmpty()) {
+                        _batchCleanState.value = BatchCleanUiState.Idle
+                        _homeErrorBanner.value =
+                            "Vui lòng chọn ít nhất một tệp sách chữ (.epub, .pdf, .txt, .mobi, .azw3, .fb2)."
+                    } else {
+                        _batchCleanState.value = BatchCleanUiState.Completed(
+                            totalCount = totalSelected,
+                            successCount = 0,
+                            failedCount = failedNames.size,
+                            totalFixes = 0,
+                            failedFileNames = failedNames.toList(),
+                            wasCancelled = false
+                        )
+                    }
+                    return@launch
+                }
+
+                val totalToClean = stagedInputs.size
+
+                // Bước 2: Làm sạch tuần tự từng cuốn sách đã nạp đệm cục bộ (cô lập lỗi từng cuốn)
+                for ((idx, entry) in stagedInputs.withIndex()) {
+                    coroutineContext.ensureActive()
+                    val (source, stagedInputFile) = entry
+                    val localSource = source.copy(resolvedFilePath = stagedInputFile.absolutePath)
+
                     _batchCleanState.value = BatchCleanUiState.Running(
                         currentIndex = idx,
-                        totalCount = total,
+                        totalCount = totalToClean,
                         currentBookName = source.displayName,
-                        currentBookProgress = 0.02f,
-                        statusDetail = "Đang chuẩn bị sách ${idx + 1}/$total…",
-                        completedCount = successCount,
-                        failedCount = failedCount,
+                        currentBookProgress = 0.04f,
+                        statusDetail = "Đang làm sạch sách ${idx + 1}/$totalToClean…",
+                        completedCount = cleanedCount,
+                        failedCount = failedNames.size,
                         totalFixesSoFar = totalFixesAccum
                     )
 
@@ -521,24 +637,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val pipeline = EpubCleanPipeline(appContext)
                         val meta = withContext(Dispatchers.IO) {
                             runCatching {
-                                EpubMetadataEditor.readMetadataFromSource(appContext, source)
+                                EpubMetadataEditor.readMetadataFromSource(appContext, localSource)
                             }.getOrNull()
                         }
                         coroutineContext.ensureActive()
 
                         val snap = pipeline.run(
-                            source = source,
+                            source = localSource,
                             metadata = meta,
                             options = options,
                             onUpdate = { update ->
                                 _batchCleanState.value = BatchCleanUiState.Running(
                                     currentIndex = idx,
-                                    totalCount = total,
+                                    totalCount = totalToClean,
                                     currentBookName = source.displayName,
-                                    currentBookProgress = update.progressFraction.coerceIn(0.02f, 0.90f),
+                                    currentBookProgress = update.progressFraction.coerceIn(0.04f, 0.90f),
                                     statusDetail = update.statusDetail.ifBlank { "Đang làm sạch tự động…" },
-                                    completedCount = successCount,
-                                    failedCount = failedCount,
+                                    completedCount = cleanedCount,
+                                    failedCount = failedNames.size,
                                     totalFixesSoFar = totalFixesAccum
                                 )
                             }
@@ -547,7 +663,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                         val workspace = snap.workspace
                         if (snap.phase != ProcessingPhase.COMPLETED || workspace == null) {
-                            failedCount++
                             failedNames.add(source.displayName)
                             continue
                         }
@@ -555,12 +670,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                         _batchCleanState.value = BatchCleanUiState.Running(
                             currentIndex = idx,
-                            totalCount = total,
+                            totalCount = totalToClean,
                             currentBookName = source.displayName,
                             currentBookProgress = 0.94f,
-                            statusDetail = "Đang đóng gói & lưu sách sạch…",
-                            completedCount = successCount,
-                            failedCount = failedCount,
+                            statusDetail = "Đang đóng gói bản sạch ${idx + 1}/$totalToClean…",
+                            completedCount = cleanedCount,
+                            failedCount = failedNames.size,
                             totalFixesSoFar = totalFixesAccum
                         )
 
@@ -570,99 +685,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             regenerateToc = snap.regenerateToc
                         )
 
-                        val saveResult = withContext(Dispatchers.IO) {
-                            FilePathResolver.saveCleanedEpub(
-                                context = appContext,
-                                tempEpubFile = finalTempEpub,
-                                source = source,
-                                mode = SaveMode.KEEP_ORIGINAL,
-                                customTreeUri = customTree
-                            )
-                        }
+                        val fileId = UUID.randomUUID().toString()
+                        val stagedOutputEpub = File(stagingDir, "out_${idx}_${fileId.take(8)}.epub")
+                        val acceptedSpellingCount = snap.diffs.count { it.accepted }
+                        val bookFixes = snap.stats.junkLinksRemoved +
+                            snap.stats.whitespaceFixes +
+                            acceptedSpellingCount +
+                            snap.stats.mergedParagraphs +
+                            snap.stats.headersFootersRemoved +
+                            snap.stats.footnotesRemoved +
+                            snap.stats.unicodeSanitized +
+                            snap.stats.dialoguesFormatted
+                        val diffPairs = pipeline.extractDiffPairsFromReview(
+                            workspace = workspace,
+                            diffs = snap.diffs
+                        )
 
-                        if (saveResult is SaveResult.Success) {
-                            val acceptedSpellingCount = snap.diffs.count { it.accepted }
-                            val bookFixes = snap.stats.junkLinksRemoved +
-                                snap.stats.whitespaceFixes +
-                                acceptedSpellingCount +
-                                snap.stats.mergedParagraphs +
-                                snap.stats.headersFootersRemoved +
-                                snap.stats.footnotesRemoved +
-                                snap.stats.unicodeSanitized +
-                                snap.stats.dialoguesFormatted
-                            val fileId = UUID.randomUUID().toString()
-                            val diffPairs = pipeline.extractDiffPairsFromReview(
-                                workspace = workspace,
-                                diffs = snap.diffs
-                            )
-
-                            val updatedHistory = withContext(Dispatchers.IO) {
-                                val chapters = pipeline.loadManualChapters(
-                                    workspace = workspace,
-                                    diffs = snap.diffs,
-                                    mode = ManualEditorMode.KEEP_CLEANED
-                                )
-                                val tocList = TocGenerator.buildEditableTocItems(
-                                    workspace = workspace,
-                                    regenerateToc = snap.regenerateToc
-                                )
-                                val savedStateFile = draftManager.saveEditState(
-                                    fileId = fileId,
-                                    sourceFile = source,
-                                    workspace = workspace,
-                                    metadata = snap.metadata,
-                                    mode = ManualEditorMode.KEEP_CLEANED,
-                                    chapters = chapters,
-                                    tocList = tocList,
-                                    manualTocEntries = emptyList(),
-                                    lastChapterIndex = 0,
-                                    lastParagraphIndex = 0,
-                                    savedFileUri = saveResult.savedUriString,
-                                    savedAbsolutePath = saveResult.savedAbsolutePath,
-                                    regenerateToc = snap.regenerateToc,
-                                    manualEditCount = 0
-                                )
-
-                                historyManager.addEntry(
-                                    entry = CleanedFileHistory(
-                                        id = fileId,
-                                        fileName = saveResult.outputFileName,
-                                        filePath = saveResult.savedAbsolutePath ?: saveResult.outputDisplayPath,
-                                        uriString = saveResult.savedUriString,
-                                        sourceType = source.fileType.label,
-                                        totalFixes = bookFixes,
-                                        junkLinksFixed = snap.stats.junkLinksRemoved,
-                                        whitespaceFixed = snap.stats.whitespaceFixes,
-                                        spellingFixed = acceptedSpellingCount,
-                                        timestampMillis = System.currentTimeMillis(),
-                                        status = FileRecordStatus.SAVED,
-                                        lastChapterIndex = 0,
-                                        totalChapters = chapters.size,
-                                        lastParagraphIndex = 0,
-                                        editStateFile = savedStateFile?.name
-                                    ),
-                                    diffPairs = diffPairs
-                                )
+                        val (chapterCount, savedStateFileName) = withContext(Dispatchers.IO) {
+                            finalTempEpub.copyTo(stagedOutputEpub, overwrite = true)
+                            if (!stagedOutputEpub.exists() || stagedOutputEpub.length() == 0L) {
+                                throw IllegalStateException("Không thể đóng gói EPUB sạch cho ${source.displayName}")
                             }
-
-                            _recentFiles.value = updatedHistory
-                            successCount++
-                            totalFixesAccum += bookFixes
-                        } else {
-                            failedCount++
-                            failedNames.add(source.displayName)
+                            val chapters = pipeline.loadManualChapters(
+                                workspace = workspace,
+                                diffs = snap.diffs,
+                                mode = ManualEditorMode.KEEP_CLEANED
+                            )
+                            val tocList = TocGenerator.buildEditableTocItems(
+                                workspace = workspace,
+                                regenerateToc = snap.regenerateToc
+                            )
+                            val savedStateFile = draftManager.saveEditState(
+                                fileId = fileId,
+                                sourceFile = source,
+                                workspace = workspace,
+                                metadata = snap.metadata,
+                                mode = ManualEditorMode.KEEP_CLEANED,
+                                chapters = chapters,
+                                tocList = tocList,
+                                manualTocEntries = emptyList(),
+                                lastChapterIndex = 0,
+                                lastParagraphIndex = 0,
+                                savedFileUri = source.sourceUriString,
+                                savedAbsolutePath = source.resolvedFilePath,
+                                regenerateToc = snap.regenerateToc,
+                                manualEditCount = 0
+                            )
+                            chapters.size to savedStateFile?.name
                         }
+
+                        stagedBatchBooks.add(
+                            StagedBatchBook(
+                                fileId = fileId,
+                                source = source,
+                                stagedOutputEpub = stagedOutputEpub,
+                                bookFixes = bookFixes,
+                                junkLinksFixed = snap.stats.junkLinksRemoved,
+                                whitespaceFixed = snap.stats.whitespaceFixes,
+                                spellingFixed = acceptedSpellingCount,
+                                totalChapters = chapterCount,
+                                editStateFileName = savedStateFileName,
+                                diffPairs = diffPairs
+                            )
+                        )
+                        cleanedCount++
+                        totalFixesAccum += bookFixes
                     } catch (ce: CancellationException) {
                         cancelled = true
                         throw ce
                     } catch (e: Exception) {
                         Log.e(TAG, "Batch clean failed for ${source.displayName}", e)
-                        failedCount++
                         failedNames.add(source.displayName)
                     } finally {
-                        // Release temp session immediately after each book to keep 4GB RAM & storage clean
-                        if (sessionDirToClean != null) {
-                            withContext(Dispatchers.IO) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { stagedInputFile.delete() }
+                            if (sessionDirToClean != null) {
                                 runCatching { sessionDirToClean.deleteRecursively() }
                             }
                         }
@@ -671,13 +768,142 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: CancellationException) {
                 cancelled = true
             } finally {
+                batchTotalRequestedCount = totalSelected
+                batchPreSaveFailedNames = failedNames.toList()
+                batchPreSaveWasCancelled = cancelled
+                batchTotalFixesAccum = totalFixesAccum
+
+                if (stagedBatchBooks.isNotEmpty()) {
+                    _batchCleanState.value = BatchCleanUiState.ReadyToSave(
+                        totalCount = totalSelected,
+                        cleanedCount = cleanedCount,
+                        failedCount = failedNames.size,
+                        totalFixes = totalFixesAccum,
+                        failedFileNames = failedNames.toList(),
+                        wasCancelled = cancelled
+                    )
+                } else {
+                    withContext(Dispatchers.IO) { cleanupActiveBatchStaging() }
+                    _batchCleanState.value = BatchCleanUiState.Completed(
+                        totalCount = totalSelected,
+                        successCount = 0,
+                        failedCount = failedNames.size.coerceAtLeast(if (cancelled) 0 else totalSelected),
+                        totalFixes = totalFixesAccum,
+                        failedFileNames = failedNames.toList(),
+                        wasCancelled = cancelled
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Bước 3 của Cleanbook Batch Mode:
+     * Sau khi người dùng chọn "Ghi đè" hoặc "Lưu mới" và cấp quyền thư mục qua `ACTION_OPEN_DOCUMENT_TREE`,
+     * tự động lưu đồng loạt toàn bộ tệp sạch vào thư mục đó mà không hỏi lại từng tệp.
+     */
+    fun saveStagedBatchToTree(treeUri: Uri, mode: SaveMode) {
+        if (_batchCleanState.value is BatchCleanUiState.Saving) return
+        val booksToSave = stagedBatchBooks.toList()
+        if (booksToSave.isEmpty()) {
+            dismissBatchCleanState()
+            return
+        }
+
+        val modeLabel = if (mode == SaveMode.REPLACE_ORIGINAL) "Ghi đè bản gốc" else "Lưu bản mới (_Clean.epub)"
+        val folderDisplayPath = FilePathResolver.resolveTreeUriDisplayPath(treeUri)
+
+        batchCleanJob?.cancel()
+        batchCleanJob = viewModelScope.launch {
+            runCatching {
+                appContext.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+
+            var savedCount = 0
+            val saveFailedNames = batchPreSaveFailedNames.toMutableList()
+            val totalToSave = booksToSave.size
+            val totalOverall = batchTotalRequestedCount.coerceAtLeast(totalToSave)
+
+            try {
+                for ((idx, book) in booksToSave.withIndex()) {
+                    coroutineContext.ensureActive()
+                    _batchCleanState.value = BatchCleanUiState.Saving(
+                        currentIndex = idx,
+                        totalCount = totalToSave,
+                        currentBookName = book.source.displayName,
+                        savedCount = savedCount,
+                        failedCount = saveFailedNames.size,
+                        modeLabel = modeLabel
+                    )
+
+                    val saveResult = withContext(Dispatchers.IO) {
+                        if (mode == SaveMode.REPLACE_ORIGINAL) {
+                            FilePathResolver.overwriteMatchingFileInTree(
+                                context = appContext,
+                                tempEpubFile = book.stagedOutputEpub,
+                                treeUri = treeUri,
+                                source = book.source
+                            )
+                        } else {
+                            FilePathResolver.saveBatchNewCopyInTree(
+                                context = appContext,
+                                tempEpubFile = book.stagedOutputEpub,
+                                treeUri = treeUri,
+                                source = book.source
+                            )
+                        }
+                    }
+
+                    if (saveResult is SaveResult.Success) {
+                        val updatedHistory = withContext(Dispatchers.IO) {
+                            historyManager.addEntry(
+                                entry = CleanedFileHistory(
+                                    id = book.fileId,
+                                    fileName = saveResult.outputFileName,
+                                    filePath = saveResult.savedAbsolutePath ?: saveResult.outputDisplayPath,
+                                    uriString = saveResult.savedUriString,
+                                    sourceType = book.source.fileType.label,
+                                    totalFixes = book.bookFixes,
+                                    junkLinksFixed = book.junkLinksFixed,
+                                    whitespaceFixed = book.whitespaceFixed,
+                                    spellingFixed = book.spellingFixed,
+                                    timestampMillis = System.currentTimeMillis(),
+                                    status = FileRecordStatus.SAVED,
+                                    lastChapterIndex = 0,
+                                    totalChapters = book.totalChapters,
+                                    lastParagraphIndex = 0,
+                                    editStateFile = book.editStateFileName
+                                ),
+                                diffPairs = book.diffPairs
+                            )
+                        }
+                        _recentFiles.value = updatedHistory
+                        savedCount++
+                    } else {
+                        val reason = (saveResult as? SaveResult.Failure)?.message
+                        val entryLabel = if (!reason.isNullOrBlank()) {
+                            "${book.source.displayName} ($reason)"
+                        } else {
+                            book.source.displayName
+                        }
+                        saveFailedNames.add(entryLabel)
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.IO) { cleanupActiveBatchStaging() }
                 _batchCleanState.value = BatchCleanUiState.Completed(
-                    totalCount = total,
-                    successCount = successCount,
-                    failedCount = failedCount,
-                    totalFixes = totalFixesAccum,
-                    failedFileNames = failedNames,
-                    wasCancelled = cancelled
+                    totalCount = totalOverall,
+                    successCount = savedCount,
+                    failedCount = saveFailedNames.size,
+                    totalFixes = batchTotalFixesAccum,
+                    failedFileNames = saveFailedNames.toList(),
+                    wasCancelled = batchPreSaveWasCancelled,
+                    savedFolderDisplayPath = folderDisplayPath,
+                    saveModeLabel = modeLabel
                 )
             }
         }
@@ -688,7 +914,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissBatchCleanState() {
-        if (_batchCleanState.value !is BatchCleanUiState.Running) {
+        val current = _batchCleanState.value
+        if (current !is BatchCleanUiState.Running && current !is BatchCleanUiState.Saving) {
+            viewModelScope.launch(Dispatchers.IO) { cleanupActiveBatchStaging() }
             _batchCleanState.value = BatchCleanUiState.Idle
         }
     }

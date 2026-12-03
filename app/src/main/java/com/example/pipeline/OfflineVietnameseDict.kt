@@ -96,7 +96,19 @@ object OfflineVietnameseDict {
         "uôn", "uồn", "uốn", "uổn", "uỗn", "uộn", "uột", "uốt",
         "ươn", "ườn", "ướn", "ưởn", "ưỡn", "ượn",
         "ường", "ướng", "ưởng", "ưỡng", "ượng", "ướt", "ượt",
-        "măn", "mổn", "mồn", "nổn", "hấy", "gấy"
+        "măn", "mổn", "mồn", "nổn", "hấy", "gấy",
+        // Non-existent broken `-in` stubs left behind when final `h` is split off (e.g., "đin h" -> "định")
+        "đin", "địn", "đỉn", "đĩn", "đìn", "đín",
+        "hìn", "hịn", "hỉn", "hĩn", "hín",
+        "tỉn", "tĩn", "tịn",
+        "bìn", "bịn", "bỉn", "bĩn",
+        "trìn", "trịn", "trỉn", "trĩn",
+        "chìn", "chịn", "chỉn", "chĩn",
+        "thịn", "thỉn", "thĩn",
+        "khìn", "khịn", "khỉn", "khĩn",
+        "ngìn", "ngịn", "ngỉn", "ngĩn",
+        "phìn", "phịn", "phỉn", "phĩn",
+        "quìn", "quịn", "quỉn", "quĩn"
     )
 
     /**
@@ -114,7 +126,9 @@ object OfflineVietnameseDict {
         "è", "é", "ẻ", "ẽ", "ẹ", "em", "ém", "eo", "éo", "ẻo", "ép", "ét", "éc",
         "ê", "ế", "ề", "ể", "ễ", "ệ", "êm", "ếm", "ếch", "ênh",
         "ì", "í", "ỉ", "ĩ", "ị", "im", "ím", "in", "ín", "ít", "ích", "inh", "ình",
-        "ò", "ó", "ỏ", "õ", "ọ", "oai", "oái", "oan", "oán", "oang", "oanh", "oe", "oé",
+        "ò", "ó", "ỏ", "õ", "ọ",
+        "oa", "òa", "oà", "óa", "oá", "ỏa", "oả", "õa", "oã", "ọa", "oạ",
+        "oai", "oái", "oan", "oán", "oang", "oanh", "oe", "oé",
         "oi", "ói", "ỏi", "om", "óm", "ỏm", "on", "ón", "ong", "óng", "òng", "ỏng", "óp", "ót", "óc",
         "ồ", "ố", "ổ", "ỗ", "ộ", "ôi", "ối", "ồi", "ổi", "ôm", "ốm", "ôn", "ốn", "ồn", "ổn",
         "ông", "ống", "ồng", "ổng", "ộng", "ốp", "ốc",
@@ -126,11 +140,12 @@ object OfflineVietnameseDict {
 
     /**
      * Real but rare/ambiguous syllables that MUST stay in Tier 3 (SCORE_RARE_VALID = 50),
-     * never promoted to Tier 1 (1000) so OCR splits like "nhi ều", "củ a", "tô i", "ma i", "mộ t"
-     * are effortlessly outperformed by "nhiều", "của", "tôi", "mai", "một".
+     * never promoted to Tier 1 (1000) so OCR splits like "nhi ều", "củ a", "tô i", "ma i", "mộ t",
+     * "khó co à" are effortlessly outperformed by "nhiều", "của", "tôi", "mai", "một", "khóc òa"
+     * while real modal-particle bigrams ("em à", "thật à", "vậy à", "thế à") stay protected via Tier-2 bigrams.
      */
     private val RARE_TIER3_ONLY: HashSet<String> = hashSetOf(
-        "nhi", "củ", "tô", "nà", "ma", "mộ", "y", "ơi", "ôi", "toà", "choai",
+        "nhi", "củ", "tô", "nà", "ma", "mộ", "y", "ơi", "ôi", "toà", "choai", "à",
         "nanh", "năn", "nít", "mơn", "nông", "nong", "manh", "tít", "tanh", "bá", "bê", "đê", "nê", "ti", "xi", "tì", "nhì", "tê", "hơ", "cò"
     )
 
@@ -259,7 +274,8 @@ object OfflineVietnameseDict {
         "viễn", "tiễn", "khiến", "tiến", "kiến", "tuyến", "luyến", "khuyến", "nhuận", "nhuyễn",
         "thuẫn", "mâu", "mộng", "cộng", "bổng", "cổng", "khống", "phóng", "sóng", "móng", "lóng",
         "sát", "cất", "nhất", "chất", "thất", "mất", "tất", "bất", "đất", "gắt", "nhặt", "đặt",
-        "lẽ", "rẽ", "kẽ", "khẽ", "vẽ", "sẽ", "đẽ", "tẽ", "trẽ", "mẽ", "nhẽ", "ngẽ"
+        "lẽ", "rẽ", "kẽ", "khẽ", "vẽ", "sẽ", "đẽ", "tẽ", "trẽ", "mẽ", "nhẽ", "ngẽ",
+        "òa", "oà", "khóc", "vỡ", "bật", "đinh", "đình", "đỉnh", "đính"
     ).apply {
         removeAll(RARE_TIER3_ONLY)
         removeAll(GHOST_AND_OCR_FRAGMENTS)
@@ -358,7 +374,18 @@ object OfflineVietnameseDict {
         "kinh doanh", "doanh nghiệp", "doanh thu", "doanh nhân", "hân hoan", "hoan nghênh",
         "tính toán", "thanh toán", "toán học", "nhân duyên", "duyên phận", "duyên dáng",
         "đồng xu", "lưu luyến", "quyến luyến", "thường được", "bình tĩnh", "tự nhiên",
-        "ba ba", "người ta", "đi chợ", "ngày hôm", "hãy chú"
+        "ba ba", "người ta", "đi chợ", "ngày hôm", "hãy chú",
+        // Sliding-boundary & coda-restoration collocations ("khó co à" -> "khóc òa", "đin h" -> "định"/"đinh"/"đình")
+        "khóc òa", "khóc oà", "òa khóc", "oà khóc", "vỡ òa", "vỡ oà", "bật khóc", "òa lên", "oà lên",
+        "cây đinh", "đóng đinh", "nhổ đinh", "đinh ốc", "đinh ninh", "đinh tán", "đinh ba", "đinh hương",
+        "gia đình", "đình chỉ", "đình công", "triều đình", "đình làng", "đỉnh cao", "đỉnh núi",
+        "đính kèm", "đính chính", "mặc định", "quy định", "định nghĩa", "định dạng", "định hướng",
+        "định mệnh", "định luật", "định lý", "định giá", "định vị", "xác thực", "xác nhận", "xác minh",
+        "xác suất", "đi xuyên", "xuyên rừng", "xuyên không", "yên tĩnh", "yên bình", "yên tâm", "yên ổn",
+        // Natural modal-particle "à" bigrams (protect real sentences like "Em à, thế à?")
+        "thế à", "đấy à", "đó à", "rồi à", "chưa à", "không à", "chị à", "cô à", "ông à", "bà à",
+        "con à", "cháu à", "chú à", "bác à", "thầy à", "cậu à", "tớ à", "mình à", "nữa à",
+        "sớm à", "muộn à", "ngon à", "đẹp à", "buồn à", "vui à"
     )
 
     /**

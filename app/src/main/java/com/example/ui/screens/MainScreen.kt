@@ -153,6 +153,8 @@ fun MainScreen(
     onBatchCleanClick: () -> Unit = {},
     onCancelBatchClean: () -> Unit = {},
     onDismissBatchClean: () -> Unit = {},
+    onBatchChooseOverwrite: () -> Unit = {},
+    onBatchChooseSaveNew: () -> Unit = {},
     onRequestStoragePermission: () -> Unit,
     onOpenSettingsClick: () -> Unit,
     onUpdateCleaningOptions: (CleaningOptions) -> Unit,
@@ -344,7 +346,8 @@ fun MainScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             // 2. Bookbinder Archival Folder Card (clean integrated top-left folder tab + 1.5dp ink outline + 4dp solid 3D shadow)
-            val isBatchBusy = batchCleanState is BatchCleanUiState.Running
+            val isBatchBusy = batchCleanState is BatchCleanUiState.Running ||
+                batchCleanState is BatchCleanUiState.Saving
             NeoFolderCard(
                 tabWidth = 72.dp,
                 tabHeight = 10.dp,
@@ -798,10 +801,12 @@ fun MainScreen(
         }
     }
 
-    // Batch Auto-Clean Progress & Summary Dialog (auto-saves without asking "Sửa tiếp?")
+    // Batch Auto-Clean Progress, Save Mode Choice & Summary Dialog (PHẦN 3)
     CleanbookBatchProgressDialog(
         state = batchCleanState,
         onCancel = onCancelBatchClean,
+        onChooseOverwrite = onBatchChooseOverwrite,
+        onChooseSaveNew = onBatchChooseSaveNew,
         onDismiss = onDismissBatchClean
     )
 
@@ -1493,6 +1498,8 @@ private fun HistoryQuickActionDialog(
 private fun CleanbookBatchProgressDialog(
     state: BatchCleanUiState,
     onCancel: () -> Unit,
+    onChooseOverwrite: () -> Unit,
+    onChooseSaveNew: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -1572,14 +1579,13 @@ private fun CleanbookBatchProgressDialog(
                         )
                     }
 
-                    if (state.completedCount > 0) {
-                        Text(
-                            text = "Đã lưu ${state.completedCount} cuốn · ${state.totalFixesSoFar} lỗi đã sửa",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = IosGreen
-                        )
-                    }
+                    Text(
+                        text = "Đã xong ${state.completedCount}/${state.totalCount} cuốn" +
+                            if (state.totalFixesSoFar > 0) " · ${state.totalFixesSoFar} lỗi đã sửa" else "",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = IosGreen
+                    )
 
                     TextButton(
                         onClick = onCancel,
@@ -1596,8 +1602,8 @@ private fun CleanbookBatchProgressDialog(
             }
         }
 
-        is BatchCleanUiState.Completed -> {
-            IosFloatingDialog(onDismissRequest = onDismiss) {
+        is BatchCleanUiState.ReadyToSave -> {
+            IosFloatingDialog(onDismissRequest = {}) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1622,9 +1628,186 @@ private fun CleanbookBatchProgressDialog(
 
                     Text(
                         text = if (state.wasCancelled) {
+                            "Đã dừng · Sẵn sàng lưu ${state.cleanedCount} tệp"
+                        } else {
+                            "Đã quét xong ${state.cleanedCount}/${state.totalCount} tệp!"
+                        },
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = buildString {
+                            append("Đã tự động sửa ${state.totalFixes} lỗi")
+                            if (state.failedCount > 0) {
+                                append(" · ${state.failedCount} tệp lỗi")
+                            }
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentBlue,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = "Chọn cách lưu hàng loạt. Bạn chỉ cần chọn thư mục 1 lần để tự động lưu tất cả ${state.cleanedCount} tệp:",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    IosPrimaryButton(
+                        text = "Lưu mới (chọn thư mục đích)",
+                        height = 42.dp,
+                        onClick = onChooseSaveNew,
+                        modifier = Modifier.testTag("cleanbook_batch_save_new_button")
+                    )
+
+                    Ios3DSurfacePillButton(
+                        text = "Ghi đè (chọn thư mục gốc)",
+                        height = 42.dp,
+                        onClick = onChooseOverwrite,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cleanbook_batch_overwrite_button")
+                    )
+
+                    Text(
+                        text = "• Lưu mới: tạo tệp TenSach_Clean.epub vào thư mục bạn chọn.\n• Ghi đè: chọn đúng thư mục chứa sách gốc để tự động ghi đè tất cả.",
+                        fontSize = 11.sp,
+                        lineHeight = 15.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("cleanbook_batch_discard_button")
+                    ) {
+                        Text(
+                            text = "Hủy bỏ (không lưu)",
+                            fontSize = 12.sp,
+                            color = IosRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        is BatchCleanUiState.Saving -> {
+            val saveProgress = ((state.currentIndex + 1).toFloat() /
+                state.totalCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            val savePercent = (saveProgress * 100f).toInt().coerceIn(0, 100)
+
+            IosFloatingDialog(onDismissRequest = {}) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("cleanbook_batch_saving_spinner"),
+                        strokeWidth = 3.2.dp,
+                        color = IosGreen
+                    )
+
+                    Text(
+                        text = "Đang lưu hàng loạt (${state.currentIndex + 1}/${state.totalCount})",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = state.modeLabel,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentBlue,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = state.currentBookName,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+
+                    LinearProgressIndicator(
+                        progress = { saveProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = IosGreen,
+                        trackColor = IosGreen.copy(alpha = 0.16f)
+                    )
+
+                    Text(
+                        text = "Đã lưu ${state.savedCount}/${state.totalCount} tệp · $savePercent%",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = IosGreen
+                    )
+                }
+            }
+        }
+
+        is BatchCleanUiState.Completed -> {
+            IosFloatingDialog(onDismissRequest = onDismiss) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (state.successCount > 0) {
+                                    if (isDark) IosGreen.copy(alpha = 0.18f) else IosGreenSoft
+                                } else {
+                                    if (isDark) IosOrange.copy(alpha = 0.18f) else IosOrangeSoft
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (state.successCount > 0) {
+                                Icons.Rounded.CheckCircle
+                            } else {
+                                Icons.Rounded.PriorityHigh
+                            },
+                            contentDescription = null,
+                            tint = if (state.successCount > 0) IosGreen else IosOrange,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    Text(
+                        text = if (state.successCount > 0) {
+                            "Đã lưu thành công ${state.successCount}/${state.totalCount} tệp"
+                        } else if (state.wasCancelled) {
                             "Đã dừng quét hàng loạt"
                         } else {
-                            "Đã sửa tự động hàng loạt xong!"
+                            "Không thể lưu tệp nào (0/${state.totalCount})"
                         },
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -1633,30 +1816,58 @@ private fun CleanbookBatchProgressDialog(
                     )
 
                     val statSummary = buildString {
-                        append("Hoàn thành ${state.successCount}/${state.totalCount} cuốn sách")
+                        if (!state.saveModeLabel.isNullOrBlank()) {
+                            append(state.saveModeLabel)
+                        }
                         if (state.totalFixes > 0) {
-                            append(" · Đã tự động sửa ${state.totalFixes} lỗi")
+                            if (isNotEmpty()) append(" · ")
+                            append("Đã sửa ${state.totalFixes} lỗi")
                         }
                         if (state.failedCount > 0) {
-                            append(" · ${state.failedCount} tệp lỗi")
+                            if (isNotEmpty()) append(" · ")
+                            append("${state.failedCount} tệp lỗi")
                         }
                     }
 
-                    Text(
-                        text = statSummary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentBlue,
-                        textAlign = TextAlign.Center
-                    )
+                    if (statSummary.isNotBlank()) {
+                        Text(
+                            text = statSummary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentBlue,
+                            textAlign = TextAlign.Center
+                        )
+                    }
 
-                    Text(
-                        text = "Tất cả sách đã được tự động lưu vào mục \"Tất cả các file\". Bạn có thể bấm vào từng cuốn bất cứ lúc nào để Sửa tiếp thủ công.",
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    if (!state.savedFolderDisplayPath.isNullOrBlank()) {
+                        Text(
+                            text = "Thư mục lưu: ${state.savedFolderDisplayPath}",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    if (state.failedFileNames.isNotEmpty()) {
+                        Text(
+                            text = "Tệp không xử lý được:\n" +
+                                state.failedFileNames.take(5).joinToString("\n") { "• $it" } +
+                                if (state.failedFileNames.size > 5) "\n…và ${state.failedFileNames.size - 5} tệp khác" else "",
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = IosRed,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else if (state.successCount > 0) {
+                        Text(
+                            text = "Tất cả sách sạch đã được ghi nhận vào mục \"Tất cả các file\". Bạn có thể bấm vào từng cuốn bất cứ lúc nào để Sửa tiếp thủ công.",
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(4.dp))
 

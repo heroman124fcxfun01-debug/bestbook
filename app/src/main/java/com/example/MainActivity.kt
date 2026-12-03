@@ -66,6 +66,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.ErrorMemoryManager
 import com.example.pipeline.FilePathResolver
 import com.example.pipeline.ProcessingPhase
+import com.example.pipeline.SaveMode
 import com.example.service.BookAudioPlaybackService
 import com.example.service.WdeScraperForegroundService
 import com.example.sync.CloudProviderType
@@ -412,6 +413,17 @@ private fun EpubCleanNavHost(
         }
     )
 
+    // SAF OpenDocumentTree cho lưu hàng loạt PHẦN 3 ("Ghi đè" bản gốc hoặc "Lưu mới" _Clean.epub)
+    var pendingCleanbookBatchSaveMode by remember { mutableStateOf(SaveMode.KEEP_ORIGINAL) }
+    val cleanbookBatchSaveTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { treeUri ->
+            if (treeUri != null) {
+                viewModel.saveStagedBatchToTree(treeUri, pendingCleanbookBatchSaveMode)
+            }
+        }
+    )
+
     // Automatic screen transition when CleanBook processing completes in foreground or background
     LaunchedEffect(snapshot.phase) {
         val currentRoute = navController.currentDestination?.route
@@ -714,6 +726,14 @@ private fun EpubCleanNavHost(
                             },
                             onCancelBatchClean = { viewModel.cancelBatchAutoClean() },
                             onDismissBatchClean = { viewModel.dismissBatchCleanState() },
+                            onBatchChooseOverwrite = {
+                                pendingCleanbookBatchSaveMode = SaveMode.REPLACE_ORIGINAL
+                                cleanbookBatchSaveTreeLauncher.launch(null)
+                            },
+                            onBatchChooseSaveNew = {
+                                pendingCleanbookBatchSaveMode = SaveMode.KEEP_ORIGINAL
+                                cleanbookBatchSaveTreeLauncher.launch(null)
+                            },
                             onRequestStoragePermission = ::requestStorageAccess,
                             onOpenSettingsClick = { showSettingsDialog = true },
                             onUpdateCleaningOptions = { viewModel.updateCleaningOptions(it) },

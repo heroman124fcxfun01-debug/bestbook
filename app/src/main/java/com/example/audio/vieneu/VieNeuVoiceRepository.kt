@@ -111,7 +111,7 @@ object VieNeuVoiceRepository {
             var defaultName = DEFAULT_VOICE_NAME
 
             runCatching {
-                context.applicationContext.assets.open(ASSET_VOICES_PATH).use { stream ->
+                openPresetVoicesStream(context.applicationContext).use { stream ->
                     JsonReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                         reader.beginObject()
                         while (reader.hasNext()) {
@@ -409,8 +409,19 @@ object VieNeuVoiceRepository {
         )
     }
 
+    private fun openPresetVoicesStream(context: Context): java.io.InputStream {
+        val syncedFile = VieNeuNanoModelManager.getModelFile(
+            context.applicationContext,
+            VieNeuNanoModelManager.FILE_VOICES_JSON
+        )
+        if (syncedFile.exists() && syncedFile.isFile && syncedFile.length() > 128L) {
+            runCatching { return syncedFile.inputStream() }
+        }
+        return context.applicationContext.assets.open(ASSET_VOICES_PATH)
+    }
+
     private fun parseSingleVoiceFromAssets(context: Context, voiceName: String): VieNeuVoiceData? {
-        context.assets.open(ASSET_VOICES_PATH).use { stream ->
+        openPresetVoicesStream(context).use { stream ->
             JsonReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                 var defaultName = DEFAULT_VOICE_NAME
                 reader.beginObject()

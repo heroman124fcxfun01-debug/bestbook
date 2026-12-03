@@ -585,10 +585,24 @@ class VieNeuNanoUnitTest {
 
         assertEquals(16, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
         assertEquals(3.0f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG, 1e-5f)
-        assertEquals(0.667f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE, 1e-5f)
+        assertEquals(1.0f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE, 1e-5f)
+        assertEquals(-0.5f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_SWAY, 1e-5f)
         assertEquals(0.8f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W, 1e-5f)
         assertEquals(24_000, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_SAMPLE_RATE)
         assertEquals(false, com.example.audio.vieneu.VieNeuNanoOnnxEngine.ENABLE_WARMTH_EQ)
+
+        val modelFiles = com.example.audio.vieneu.VieNeuNanoModelManager.MODEL_FILES
+        assertTrue("MODEL_FILES must include config.json", com.example.audio.vieneu.VieNeuNanoModelManager.FILE_CONFIG_JSON in modelFiles)
+        assertTrue("MODEL_FILES must include constants.npz", com.example.audio.vieneu.VieNeuNanoModelManager.FILE_CONSTANTS_NPZ in modelFiles)
+        assertEquals(6, modelFiles.size)
+        assertTrue(
+            "config.json min size must accept ~3 KB JSON files",
+            com.example.audio.vieneu.VieNeuNanoModelManager.minValidBytesFor("config.json") <= 256L
+        )
+        assertTrue(
+            "constants.npz min size must accept compressed npz files",
+            com.example.audio.vieneu.VieNeuNanoModelManager.minValidBytesFor("constants.npz") <= 2048L
+        )
     }
 
     @Test

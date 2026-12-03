@@ -526,11 +526,26 @@ object VieNeuVoiceCloner {
         return out
     }
 
+    fun clearConfigCache() {
+        cachedConfig = null
+    }
+
     private fun loadCloneConfig(context: Context): CloneConfig {
         cachedConfig?.let { return it }
         synchronized(this) {
             cachedConfig?.let { return it }
-            val jsonText = context.assets.open(ASSET_CONFIG_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val syncedConfigFile = VieNeuNanoModelManager.getModelFile(
+                context.applicationContext,
+                VieNeuNanoModelManager.FILE_CONFIG_JSON
+            )
+            val jsonText = if (syncedConfigFile.exists() && syncedConfigFile.isFile && syncedConfigFile.length() > 32L) {
+                runCatching { syncedConfigFile.readText(Charsets.UTF_8) }.getOrNull()
+            } else {
+                null
+            } ?: context.applicationContext.assets
+                .open(ASSET_CONFIG_PATH)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
             val root = JSONObject(jsonText)
             val meanArr = root.getJSONArray("latent_mean")
             val stdArr = root.getJSONArray("latent_std")

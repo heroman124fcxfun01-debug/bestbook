@@ -160,7 +160,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                             "Không tìm thấy dữ liệu giọng \"${item.voiceName}\"."
                                         )
                                 }
-                                // Khôi phục tham số chuẩn VieNeu-TTS v3 Nano: 16 bước Euler, cfg_scale = 3.0f, noise_scale = 0.667f, noise_scale_w = 0.8f
+                                // Tham số chuẩn Flow Matching VieNeu-TTS v3 Nano: 16 bước Euler, cfg_scale = 3.0f, x0 ~ N(0, 1), sway âm nhẹ
                                 val effectiveSteps = (voiceData.meta.preferredSteps ?: steps)
                                     .coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
                                     .coerceIn(
@@ -208,6 +208,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                             clarityBoost = false,
                                             noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
                                             noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
+                                            alreadyNormalized = true,
                                             isCancelled = { !isActive || cancelFlag.get() }
                                         )
                                         if (!isActive || cancelFlag.get()) return@launch
@@ -397,6 +398,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                         clarityBoost = false,
                                         noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
                                         noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
+                                        alreadyNormalized = true,
                                         isCancelled = { !isActive || cancelFlag.get() }
                                     )
                                     if (!isActive || cancelFlag.get()) return@launch
@@ -604,9 +606,9 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     }
 
     private fun computeSmoothSway(steps: Int): Float = when {
-        steps <= 8 -> -0.6f
-        steps <= 12 -> -0.3f
-        else -> VieNeuNanoOnnxEngine.DEFAULT_SWAY // 0.0f ở 16 bước Euler chuẩn v3 Nano
+        steps <= 8 -> -1.0f  // Khuyến nghị chính thức VieNeu-TTS v3 Nano cho chế độ 8 bước
+        steps <= 12 -> -0.7f
+        else -> VieNeuNanoOnnxEngine.DEFAULT_SWAY // -0.5f ở 16 bước giúp tăng độ nét âm sắc đầu quỹ đạo
     }
 
     @Synchronized

@@ -323,7 +323,7 @@ fun VieNeuNanoSettingsSection(
                                 )
                                 Column {
                                     Text(
-                                        text = "Sẵn sàng đọc Offline (4/4 tệp ONNX)",
+                                        text = "Sẵn sàng đọc Offline (ONNX + cấu hình chuẩn)",
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = primaryInk
@@ -478,9 +478,9 @@ fun VieNeuNanoSettingsSection(
                     is VieNeuModelDownloadState.NotDownloaded -> {
                         Text(
                             text = if (modelState.downloadedCount > 0) {
-                                "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp ONNX. Tải tiếp để đọc sách 100% ngoại tuyến."
+                                "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp mô hình. Tải tiếp để đọc sách 100% ngoại tuyến."
                             } else {
-                                "Cần tải 1 lần 4 tệp trọng số ONNX từ HuggingFace (${VieNeuNanoModelManager.HF_REPO_ID}) để đọc sách không cần mạng."
+                                "Cần tải 1 lần 4 tệp trọng số ONNX kèm config.json & constants.npz từ HuggingFace (${VieNeuNanoModelManager.HF_REPO_ID}) để đọc sách chuẩn nét không cần mạng."
                             },
                             fontSize = 10.5.sp,
                             lineHeight = 14.sp,

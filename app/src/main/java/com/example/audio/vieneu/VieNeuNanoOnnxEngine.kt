@@ -85,6 +85,11 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                 throw IllegalStateException("Chưa tải đủ 4 tệp mô hình VieNeu-TTS v3 Nano.")
             }
 
+            // Tự động tải đồng bộ config.json & constants.npz từ HuggingFace nếu chưa có trên máy
+            if (!VieNeuNanoModelManager.areMetadataFilesSynced(appContext)) {
+                VieNeuNanoModelManager.ensureMetadataSyncedBlocking(appContext)
+            }
+
             val loadedConfig = loadConfig(appContext, modelDir)
             val (loadedNullSpk, loadedNullStyle) = loadConstants(appContext, modelDir)
             VieNeuPhonemizer.ensureLoaded(appContext)
@@ -164,12 +169,13 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         clarityBoost: Boolean = false,
         noiseScale: Float = DEFAULT_NOISE_SCALE,
         noiseScaleW: Float = DEFAULT_NOISE_SCALE_W,
+        alreadyNormalized: Boolean = false,
         isCancelled: () -> Boolean = { false }
     ): ShortArray {
         val cfgObj = config ?: error("VieNeuNanoOnnxEngine chưa được khởi tạo.")
         val nfcRaw = Normalizer.normalize(rawChunkText, Normalizer.Form.NFC)
         val normalized = VieNeuTextNormalizer.puncNorm(
-            VieNeuTextNormalizer.normalize(nfcRaw, appContext)
+            if (alreadyNormalized) nfcRaw else VieNeuTextNormalizer.normalize(nfcRaw, appContext)
         )
         if (normalized.isBlank()) return ShortArray(0)
 
@@ -237,14 +243,15 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         )
         if (ids.size <= 2 || isCancelled()) return ShortArray(0)
 
-        // Tham số chuẩn của VieNeu-TTS v3 Nano:
-        // num_steps = 16 Euler steps, cfg_scale = 3.0f, noise_scale = 0.667f, noise_scale_w = 0.8f, length_scale = 1.0f / speed
+        // Tham số chuẩn Flow Matching (OT-CFM) của VieNeu-TTS v3 Nano:
+        // num_steps = 16 Euler steps, cfg_scale = 3.0f, initial noise x0 ~ N(0, I) (noise_scale = 1.0f),
+        // sway = -0.5f để tăng độ mịn bước tích phân ở vùng t gần 0 nơi hình thành độ rõ của âm tiết.
         val safeSteps = steps.coerceIn(OPTIMAL_MIN_STEPS, OPTIMAL_MAX_STEPS)
         val safeSpeed = speed.coerceIn(0.6f, 2.0f)
         val lengthScale = 1.0f / safeSpeed
         val safeCfg = cfg.coerceIn(0f, 5f)
         val safeSway = sway.coerceIn(-1.0f, 0.5f)
-        val safeNoiseScale = noiseScale.coerceIn(0.3f, 1.0f)
+        val safeNoiseScale = noiseScale.coerceIn(0.5f, 1.2f)
         val safeNoiseScaleW = noiseScaleW.coerceIn(0.2f, 1.2f)
 
         // 1. Text Encoder -> ctx [1, L, D]
@@ -253,8 +260,8 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
 
         val ctxMaskBool = arrayOf(BooleanArray(ids.size) { true })
 
-        // 2. Duration Predictor -> log_s -> T frames (dùng length_scale = 1.0f / speed và noise_scale_w = 0.8f)
-        val logS = runDurationPredictor(
+        // 2. Duration Predictor -> log_s -> T frames (tránh nhân lặp lengthScale nếu graph đã nhận input length_scale)
+        val (logS, appliedLengthScaleInGraph) = runDurationPredictor(
             env = env,
             session = dp,
             ctxData = ctxData,
@@ -266,17 +273,21 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         )
         if (isCancelled()) return ShortArray(0)
 
-        val rawSecs = exp(logS.toDouble()) * lengthScale.toDouble()
+        val rawSecs = if (appliedLengthScaleInGraph) {
+            exp(logS.toDouble())
+        } else {
+            exp(logS.toDouble()) * lengthScale.toDouble()
+        }
         val clampedSecs = min(rawSecs, MAX_CHUNK_SECONDS.toDouble())
         val frames = max(MIN_FRAMES, (clampedSecs * cfgObj.flowFps).roundToInt())
 
-        // 3. Initial Gaussian noise x ~ N(0, noiseScale) of shape [1, 144, T]
+        // 3. Initial isotropic standard Gaussian noise x0 ~ N(0, I) of shape [1, 144, T]
         val xSize = LATENT_CHANNELS * frames
         val x = FloatArray(xSize)
         fillGaussianNoise(x, seed, safeNoiseScale)
         val xShape = longArrayOf(1L, LATENT_CHANNELS.toLong(), frames.toLong())
 
-        // Euler time grid matching v3nano.py: uniform 16-step grid when sway == 0.0f
+        // Sway-sampled Euler time grid matching v3nano.py / F5-TTS schedule
         val tg = FloatArray(safeSteps + 1) { i ->
             val u = i.toFloat() / safeSteps.toFloat()
             if (safeSway != 0f) {
@@ -317,7 +328,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                                                         copyIntoFloatArray(res[0] as OnnxTensor, vCondBuf)
                                                     }
 
-                                                    if (safeCfg > 0f) {
+                                                    if (safeCfg > 1.001f) {
                                                         if (isCancelled()) return ShortArray(0)
                                                         val uncondInputs = mapOf(
                                                             "x" to xTensor,
@@ -411,8 +422,9 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         spk: FloatArray,
         lengthScale: Float = 1.0f,
         noiseScaleW: Float = DEFAULT_NOISE_SCALE_W
-    ): Float {
+    ): Pair<Float, Boolean> {
         val inputNames = session.inputNames
+        val hasLengthScaleInput = "length_scale" in inputNames
         val extraTensors = mutableListOf<OnnxTensor>()
         return try {
             OnnxTensor.createTensor(env, FloatBuffer.wrap(ctxData), ctxShape).use { ctxTensor ->
@@ -422,7 +434,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                             put("ctx", ctxTensor)
                             put("ctx_mask", maskTensor)
                             put("spk", spkTensor)
-                            if ("length_scale" in inputNames) {
+                            if (hasLengthScaleInput) {
                                 val t = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(lengthScale)), T_SHAPE)
                                 extraTensors.add(t)
                                 put("length_scale", t)
@@ -435,7 +447,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                         }
                         session.run(inputs).use { res ->
                             val arr = extractFloatArray(res[0] as OnnxTensor)
-                            arr.firstOrNull() ?: 0f
+                            (arr.firstOrNull() ?: 0f) to hasLengthScaleInput
                         }
                     }
                 }
@@ -580,7 +592,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         const val DEFAULT_MOBILE_STEPS = 16
         const val OPTIMAL_MIN_STEPS = 8
         const val OPTIMAL_MAX_STEPS = 32
-        const val DEFAULT_NOISE_SCALE = 0.667f
+        const val DEFAULT_NOISE_SCALE = 1.0f
         const val DEFAULT_NOISE_SCALE_W = 0.8f
         const val PEAK_CEILING = 0.90f
         const val FADE_DURATION_MS = 10
@@ -594,7 +606,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         const val EQ_HIGH_SHELF_Q = 0.707f
         const val EQ_HIGH_SHELF_GAIN_DB = -3.0f
         const val DEFAULT_CFG = 3.0f
-        const val DEFAULT_SWAY = 0.0f
+        const val DEFAULT_SWAY = -0.5f
         const val FILE_CONFIG_JSON = "config.json"
         const val FILE_CONSTANTS_NPZ = "constants.npz"
         private const val TRIM_THRESHOLD_LIN = 0.0056234133f // 10^(-45 / 20)
@@ -684,7 +696,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                 if (firstActive >= 0) {
                     if (lastActive < firstActive) lastActive = firstActive
                     val keepHead = (sr * 0.025f).roundToInt() // 25 ms biên đầu sạch
-                    val keepTail = (sr * 0.025f).roundToInt() // 25 ms biên đuôi gọn
+                    val keepTail = (sr * 0.035f).roundToInt() // 35 ms biên đuôi tự nhiên không cắt phụ âm cuối
                     start = max(0, firstActive * win - keepHead)
                     end = min(wav.size, (lastActive + 1) * win + keepTail)
                 }

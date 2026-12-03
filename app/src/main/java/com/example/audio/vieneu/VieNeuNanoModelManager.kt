@@ -1,6 +1,7 @@
 package com.example.audio.vieneu
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -45,23 +47,33 @@ sealed interface VieNeuModelDownloadState {
 }
 
 /**
- * Manages downloading, verifying, and removing the 4 VieNeu-TTS v3 Nano ONNX weights
+ * Manages downloading, verifying, and removing the VieNeu-TTS v3 Nano ONNX weights
+ * plus synced metadata (`config.json`, `constants.npz`, optional `voices_v3_nano.json`)
  * from HuggingFace (`pnnbao-ump/VieNeu-TTS-v3-Nano`) into internal app storage
  * (`filesDir/vieneu_nano_models/`).
  */
 object VieNeuNanoModelManager {
+
+    private const val LOG_TAG = "VieNeuModelMgr"
 
     const val HF_REPO_ID = "pnnbao-ump/VieNeu-TTS-v3-Nano"
     const val HF_TURBO_REPO_ID = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
     private const val HF_BASE_URL = "https://huggingface.co/$HF_REPO_ID/resolve/main"
     private const val HF_TURBO_BASE_URL = "https://huggingface.co/$HF_TURBO_REPO_ID/resolve/main"
     private const val MODELS_DIR_NAME = "vieneu_nano_models"
-    private const val MIN_VALID_FILE_BYTES = 16_384L
+    private const val MIN_VALID_ONNX_BYTES = 16_384L
+    private const val MIN_VALID_NPZ_BYTES = 1_024L
+    private const val MIN_VALID_JSON_BYTES = 128L
 
     const val FILE_TEXT_ENCODER = "text_encoder.onnx"
     const val FILE_DURATION_PREDICTOR = "duration_predictor.onnx"
     const val FILE_VECTOR_ESTIMATOR = "vector_estimator.onnx"
     const val FILE_CODEC_DECODER = "codec_decoder.onnx"
+
+    // Cấu hình & hằng số CFG đồng bộ trực tiếp theo checkpoint ONNX trên HuggingFace
+    const val FILE_CONFIG_JSON = "config.json"
+    const val FILE_CONSTANTS_NPZ = "constants.npz"
+    const val FILE_VOICES_JSON = "voices_v3_nano.json"
 
     // 3 bộ encoder ONNX dùng riêng cho tính năng Nhân bản giọng (Instant Voice Cloning)
     const val FILE_SPEAKER_ENCODER = "speaker_encoder.onnx"
@@ -71,12 +83,19 @@ object VieNeuNanoModelManager {
     // Bộ khử nhiễu AI cho giọng mẫu (Resemble-Enhance ONNX — tùy chọn, tự fallback nếu không tải được)
     const val FILE_DENOISER = "denoiser.onnx"
 
-    val MODEL_FILES: List<String> = listOf(
+    val CORE_ONNX_FILES: List<String> = listOf(
         FILE_TEXT_ENCODER,
         FILE_DURATION_PREDICTOR,
         FILE_VECTOR_ESTIMATOR,
         FILE_CODEC_DECODER
     )
+
+    val METADATA_SYNC_FILES: List<String> = listOf(
+        FILE_CONFIG_JSON,
+        FILE_CONSTANTS_NPZ
+    )
+
+    val MODEL_FILES: List<String> = CORE_ONNX_FILES + METADATA_SYNC_FILES
 
     val CLONE_MODEL_FILES: List<String> = listOf(
         FILE_SPEAKER_ENCODER,
@@ -96,11 +115,26 @@ object VieNeuNanoModelManager {
             .build()
     }
 
+    private val metadataHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val _state = MutableStateFlow<VieNeuModelDownloadState>(VieNeuModelDownloadState.NotDownloaded())
     val state: StateFlow<VieNeuModelDownloadState> = _state.asStateFlow()
 
     @Volatile
     private var downloadJob: Job? = null
+
+    @Volatile
+    private var metadataSyncJob: Job? = null
+
+    private val metadataSyncLock = Any()
 
     fun getModelDir(context: Context): File {
         return File(context.applicationContext.filesDir, MODELS_DIR_NAME)
@@ -110,42 +144,67 @@ object VieNeuNanoModelManager {
         return File(getModelDir(context), fileName)
     }
 
-    fun areAllModelsReady(context: Context): Boolean {
+    internal fun minValidBytesFor(fileName: String): Long = when {
+        fileName.endsWith(".json", ignoreCase = true) -> MIN_VALID_JSON_BYTES
+        fileName.endsWith(".npz", ignoreCase = true) -> MIN_VALID_NPZ_BYTES
+        else -> MIN_VALID_ONNX_BYTES
+    }
+
+    private fun isValidLocalFile(file: File, fileName: String): Boolean {
+        return file.exists() && file.isFile && file.length() >= minValidBytesFor(fileName)
+    }
+
+    fun areCoreOnnxModelsReady(context: Context): Boolean {
         val dir = getModelDir(context)
-        return MODEL_FILES.all { name ->
-            val f = File(dir, name)
-            f.exists() && f.length() >= MIN_VALID_FILE_BYTES
-        }
+        return CORE_ONNX_FILES.all { name -> isValidLocalFile(File(dir, name), name) }
+    }
+
+    fun areMetadataFilesSynced(context: Context): Boolean {
+        val dir = getModelDir(context)
+        return METADATA_SYNC_FILES.all { name -> isValidLocalFile(File(dir, name), name) }
+    }
+
+    /**
+     * Trả về `true` ngay khi 4 tệp trọng số ONNX cốt lõi đã có sẵn trên máy
+     * (để không khóa chế độ đọc ngoại tuyến của người dùng đã tải sẵn 4 tệp ONNX trước đó;
+     * còn `config.json` & `constants.npz` sẽ được tự động đồng bộ ngầm khi có mạng).
+     */
+    fun areAllModelsReady(context: Context): Boolean {
+        return areCoreOnnxModelsReady(context)
     }
 
     fun areCloneModelsReady(context: Context): Boolean {
         val dir = getModelDir(context)
-        return CLONE_MODEL_FILES.all { name ->
-            val f = File(dir, name)
-            f.exists() && f.length() >= MIN_VALID_FILE_BYTES
-        }
+        return CLONE_MODEL_FILES.all { name -> isValidLocalFile(File(dir, name), name) }
     }
 
     fun isDenoiserReady(context: Context): Boolean {
         val f = File(getModelDir(context), FILE_DENOISER)
-        return f.exists() && f.length() >= MIN_VALID_FILE_BYTES
+        return isValidLocalFile(f, FILE_DENOISER)
     }
 
     fun refreshStatus(context: Context): VieNeuModelDownloadState {
         if (downloadJob?.isActive == true) {
             return _state.value
         }
-        val dir = getModelDir(context)
+        val appContext = context.applicationContext
+        val dir = getModelDir(appContext)
+        val coreReady = areCoreOnnxModelsReady(appContext)
         var readyCount = 0
         var totalBytes = 0L
         for (name in MODEL_FILES) {
             val f = File(dir, name)
-            if (f.exists() && f.length() >= MIN_VALID_FILE_BYTES) {
+            if (isValidLocalFile(f, name)) {
                 readyCount++
                 totalBytes += f.length()
             }
         }
-        val next = if (readyCount == MODEL_FILES.size) {
+        val optionalVoices = File(dir, FILE_VOICES_JSON)
+        if (isValidLocalFile(optionalVoices, FILE_VOICES_JSON)) {
+            totalBytes += optionalVoices.length()
+        }
+
+        val next = if (coreReady) {
             VieNeuModelDownloadState.Ready(totalSizeBytes = totalBytes)
         } else {
             VieNeuModelDownloadState.NotDownloaded(
@@ -155,13 +214,78 @@ object VieNeuNanoModelManager {
             )
         }
         _state.value = next
+
+        // Nếu người dùng đã có 4 tệp ONNX từ phiên bản trước nhưng còn thiếu config.json / constants.npz,
+        // tự động tải bổ sung ngầm (~55 KB) để đồng bộ chuẩn với checkpoint HuggingFace.
+        if (coreReady && !areMetadataFilesSynced(appContext)) {
+            triggerBackgroundMetadataSync(appContext)
+        }
         return next
+    }
+
+    /**
+     * Tự động tải ngầm `config.json`, `constants.npz` (và tùy chọn `voices_v3_nano.json`)
+     * nếu còn thiếu trong thư mục model. Không ném lỗi khi thiết bị đang ngoại tuyến.
+     */
+    fun triggerBackgroundMetadataSync(context: Context) {
+        val appContext = context.applicationContext
+        if (metadataSyncJob?.isActive == true) return
+        metadataSyncJob = scope.launch {
+            ensureMetadataSyncedBlocking(appContext)
+        }
+    }
+
+    /**
+     * Đồng bộ ngay `config.json` & `constants.npz` (và tùy chọn `voices_v3_nano.json`) từ HuggingFace
+     * trước khi khởi tạo engine. Thất bại mạng sẽ tự fallback về tài nguyên đóng gói trong APK.
+     *
+     * @return `true` nếu ít nhất một tệp mới vừa được tải & xác thực thành công.
+     */
+    fun ensureMetadataSyncedBlocking(context: Context): Boolean {
+        val appContext = context.applicationContext
+        synchronized(metadataSyncLock) {
+            val dir = getModelDir(appContext).apply { mkdirs() }
+            var anyUpdated = false
+
+            for (fileName in METADATA_SYNC_FILES) {
+                val destFile = File(dir, fileName)
+                if (isValidLocalFile(destFile, fileName)) continue
+                val downloaded = runCatching {
+                    downloadValidatedMetadataFile(dir, fileName, client = metadataHttpClient)
+                }.onFailure { err ->
+                    runCatching { Log.w(LOG_TAG, "Skip metadata sync for $fileName: ${err.message}") }
+                }.getOrDefault(false)
+                if (downloaded) {
+                    anyUpdated = true
+                }
+            }
+
+            // Tùy chọn: thử đồng bộ voices_v3_nano.json nếu repo có cung cấp ở thư mục gốc
+            val voicesDest = File(dir, FILE_VOICES_JSON)
+            if (!isValidLocalFile(voicesDest, FILE_VOICES_JSON)) {
+                val voicesUpdated = runCatching {
+                    downloadValidatedMetadataFile(dir, FILE_VOICES_JSON, client = metadataHttpClient)
+                }.getOrDefault(false)
+                if (voicesUpdated) {
+                    anyUpdated = true
+                }
+            }
+
+            if (anyUpdated) {
+                VieNeuVoiceCloner.clearConfigCache()
+                VieNeuVoiceRepository.clearCache()
+                runCatching {
+                    Log.i(LOG_TAG, "Synced VieNeu v3 Nano metadata from $HF_REPO_ID")
+                }
+            }
+            return anyUpdated
+        }
     }
 
     fun startDownload(context: Context) {
         val appContext = context.applicationContext
         if (downloadJob?.isActive == true) return
-        if (areAllModelsReady(appContext)) {
+        if (areCoreOnnxModelsReady(appContext) && areMetadataFilesSynced(appContext)) {
             refreshStatus(appContext)
             return
         }
@@ -173,7 +297,7 @@ object VieNeuNanoModelManager {
                 for ((index, fileName) in MODEL_FILES.withIndex()) {
                     if (!isActive) throw CancellationException()
                     val destFile = File(dir, fileName)
-                    if (destFile.exists() && destFile.length() >= MIN_VALID_FILE_BYTES) {
+                    if (isValidLocalFile(destFile, fileName)) {
                         val doneProgress = (index + 1).toFloat() / totalFiles.toFloat()
                         _state.value = VieNeuModelDownloadState.Downloading(
                             currentFileName = fileName,
@@ -187,7 +311,10 @@ object VieNeuNanoModelManager {
                     }
 
                     val partFile = File(dir, "$fileName.part")
-                    val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                    val existingBytes = if (partFile.exists() && fileName.endsWith(".onnx")) partFile.length() else 0L
+                    if (existingBytes == 0L && partFile.exists()) {
+                        runCatching { partFile.delete() }
+                    }
                     val url = "$HF_BASE_URL/$fileName"
 
                     _state.value = VieNeuModelDownloadState.Downloading(
@@ -203,7 +330,9 @@ object VieNeuNanoModelManager {
                         url = url,
                         partFile = partFile,
                         destFile = destFile,
-                        existingBytes = existingBytes
+                        existingBytes = existingBytes,
+                        minValidBytes = minValidBytesFor(fileName),
+                        validator = { candidate -> validateDownloadedFile(candidate, fileName) }
                     ) { downloaded, total ->
                         val fileFraction = if (total > 0L) {
                             (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -222,13 +351,26 @@ object VieNeuNanoModelManager {
                     }
                 }
 
+                // Đồng bộ tùy chọn voices_v3_nano.json nếu có trên repo (không làm gián đoạn nếu 404)
+                runCatching {
+                    val voicesDest = File(dir, FILE_VOICES_JSON)
+                    if (!isValidLocalFile(voicesDest, FILE_VOICES_JSON)) {
+                        downloadValidatedMetadataFile(dir, FILE_VOICES_JSON, client = metadataHttpClient)
+                    }
+                }
+
+                VieNeuVoiceCloner.clearConfigCache()
+                VieNeuVoiceRepository.clearCache()
+
                 // Final validation
-                if (areAllModelsReady(appContext)) {
-                    val totalSize = MODEL_FILES.sumOf { File(dir, it).length() }
+                if (areCoreOnnxModelsReady(appContext)) {
+                    var totalSize = MODEL_FILES.sumOf { File(dir, it).takeIf { f -> f.exists() }?.length() ?: 0L }
+                    val voicesFile = File(dir, FILE_VOICES_JSON)
+                    if (voicesFile.exists()) totalSize += voicesFile.length()
                     _state.value = VieNeuModelDownloadState.Ready(totalSizeBytes = totalSize)
                 } else {
                     _state.value = VieNeuModelDownloadState.Error(
-                        message = "Tải xuống chưa hoàn tất đầy đủ 4 tệp mô hình. Vui lòng thử lại.",
+                        message = "Tải xuống chưa hoàn tất đầy đủ mô hình VieNeu v3 Nano. Vui lòng thử lại.",
                         downloadedCount = countReadyFiles(dir)
                     )
                 }
@@ -262,10 +404,14 @@ object VieNeuNanoModelManager {
     fun deleteModels(context: Context) {
         downloadJob?.cancel()
         downloadJob = null
+        metadataSyncJob?.cancel()
+        metadataSyncJob = null
         val dir = getModelDir(context)
         if (dir.exists()) {
             dir.deleteRecursively()
         }
+        VieNeuVoiceCloner.clearConfigCache()
+        VieNeuVoiceRepository.clearCache()
         _state.value = VieNeuModelDownloadState.NotDownloaded(
             downloadedCount = 0,
             totalCount = MODEL_FILES.size,
@@ -287,7 +433,7 @@ object VieNeuNanoModelManager {
         for ((index, fileName) in CLONE_MODEL_FILES.withIndex()) {
             if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw CancellationException()
             val destFile = File(dir, fileName)
-            if (destFile.exists() && destFile.length() >= MIN_VALID_FILE_BYTES) {
+            if (isValidLocalFile(destFile, fileName)) {
                 onProgress(
                     "Đã có $fileName (${index + 1}/$totalFiles)",
                     (index + 1).toFloat() / totalFiles.toFloat()
@@ -313,6 +459,7 @@ object VieNeuNanoModelManager {
                 partFile = partFile,
                 destFile = destFile,
                 existingBytes = existingBytes,
+                minValidBytes = minValidBytesFor(fileName),
                 isCancelled = { !currentCtx.isActive }
             ) { downloaded, total ->
                 val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
@@ -363,6 +510,7 @@ object VieNeuNanoModelManager {
                     partFile = partFile,
                     destFile = destFile,
                     existingBytes = existingBytes,
+                    minValidBytes = minValidBytesFor(FILE_DENOISER),
                     isCancelled = { !currentCtx.isActive }
                 ) { downloaded, total ->
                     val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.3f
@@ -382,11 +530,59 @@ object VieNeuNanoModelManager {
         return false
     }
 
-    private fun countReadyFiles(dir: File): Int {
-        return MODEL_FILES.count { name ->
-            val f = File(dir, name)
-            f.exists() && f.length() >= MIN_VALID_FILE_BYTES
+    private fun downloadValidatedMetadataFile(
+        dir: File,
+        fileName: String,
+        client: OkHttpClient
+    ): Boolean {
+        val destFile = File(dir, fileName)
+        val partFile = File(dir, "$fileName.sync.part")
+        if (partFile.exists()) runCatching { partFile.delete() }
+        val url = "$HF_BASE_URL/$fileName"
+        return try {
+            downloadSingleFile(
+                url = url,
+                partFile = partFile,
+                destFile = destFile,
+                existingBytes = 0L,
+                minValidBytes = minValidBytesFor(fileName),
+                client = client,
+                isCancelled = { Thread.currentThread().isInterrupted },
+                validator = { candidate -> validateDownloadedFile(candidate, fileName) },
+                onProgress = { _, _ -> }
+            )
+            isValidLocalFile(destFile, fileName)
+        } catch (e: Exception) {
+            runCatching { partFile.delete() }
+            throw e
         }
+    }
+
+    internal fun validateDownloadedFile(file: File, fileName: String): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < minValidBytesFor(fileName)) return false
+        return when (fileName) {
+            FILE_CONFIG_JSON -> runCatching {
+                val cfg = VieNeuNanoOnnxEngine.parseConfigJson(file.readText(Charsets.UTF_8))
+                cfg.vocab.isNotEmpty() && cfg.sampleRate >= 16_000
+            }.getOrDefault(false)
+
+            FILE_CONSTANTS_NPZ -> runCatching {
+                val parsed = VieNeuNanoOnnxEngine.loadConstantsFromNpzFile(file)
+                parsed != null && parsed.first.size == 192 && parsed.second.size == 50 * 256
+            }.getOrDefault(false)
+
+            FILE_VOICES_JSON -> runCatching {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val presets = root.optJSONObject("presets")
+                presets != null && presets.length() > 0
+            }.getOrDefault(false)
+
+            else -> true
+        }
+    }
+
+    private fun countReadyFiles(dir: File): Int {
+        return MODEL_FILES.count { name -> isValidLocalFile(File(dir, name), name) }
     }
 
     private fun downloadSingleFile(
@@ -394,23 +590,36 @@ object VieNeuNanoModelManager {
         partFile: File,
         destFile: File,
         existingBytes: Long,
+        minValidBytes: Long = MIN_VALID_ONNX_BYTES,
+        client: OkHttpClient = httpClient,
         isCancelled: () -> Boolean = { downloadJob?.isCancelled == true },
+        validator: ((File) -> Boolean)? = null,
         onProgress: (downloaded: Long, total: Long) -> Unit
     ) {
         val requestBuilder = Request.Builder()
             .url(url)
-            .header("User-Agent", "EpubCleanAI-Android/2.0")
+            .header("User-Agent", "BookFlux-Android/2.0")
         if (existingBytes > 0L) {
             requestBuilder.header("Range", "bytes=$existingBytes-")
         }
 
-        val call = httpClient.newCall(requestBuilder.build())
+        val call = client.newCall(requestBuilder.build())
         call.execute().use { response ->
             if (!response.isSuccessful && response.code != 206) {
                 // If Range was invalid (416), clean part file and retry from scratch
                 if (response.code == 416 && existingBytes > 0L) {
                     partFile.delete()
-                    downloadSingleFile(url, partFile, destFile, 0L, isCancelled, onProgress)
+                    downloadSingleFile(
+                        url = url,
+                        partFile = partFile,
+                        destFile = destFile,
+                        existingBytes = 0L,
+                        minValidBytes = minValidBytes,
+                        client = client,
+                        isCancelled = isCancelled,
+                        validator = validator,
+                        onProgress = onProgress
+                    )
                     return
                 }
                 throw IllegalStateException("Máy chủ HuggingFace trả về mã ${response.code} khi tải ${destFile.name}.")
@@ -449,9 +658,9 @@ object VieNeuNanoModelManager {
                 }
             }
 
-            if (partFile.length() < MIN_VALID_FILE_BYTES) {
+            if (partFile.length() < minValidBytes || (validator != null && !validator(partFile))) {
                 partFile.delete()
-                throw IllegalStateException("Tệp ${destFile.name} tải về bị hỏng hoặc quá nhỏ.")
+                throw IllegalStateException("Tệp ${destFile.name} tải về bị hỏng hoặc không đúng định dạng.")
             }
 
             if (destFile.exists()) destFile.delete()
@@ -464,7 +673,11 @@ object VieNeuNanoModelManager {
     }
 
     fun formatBytes(bytes: Long): String {
-        if (bytes <= 0L) return "0 MB"
+        if (bytes <= 0L) return "0 KB"
+        if (bytes < 1024L * 1024L) {
+            val kb = (bytes / 1024.0).coerceAtLeast(1.0)
+            return String.format(java.util.Locale.US, "%.0f KB", kb)
+        }
         val mb = bytes.toDouble() / (1024.0 * 1024.0)
         return if (mb >= 100.0) {
             String.format(java.util.Locale.US, "%.0f MB", mb)

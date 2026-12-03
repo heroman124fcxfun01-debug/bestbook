@@ -13,12 +13,15 @@ import com.example.audio.vieneu.VieNeuVoiceCloner
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.BookCollection
+import com.example.data.BookIllustrationItem
 import com.example.data.CustomAmbientTrack
 import com.example.data.CustomImportedFont
 import com.example.data.HorizontalPageEffect
 import com.example.data.LibraryBook
 import com.example.data.LibraryChapterMeta
 import com.example.data.LibraryManager
+import com.example.data.ReaderBookmarkItem
+import com.example.data.ReaderNoteItem
 import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
 import com.example.data.ReaderScrollDirection
@@ -70,7 +73,10 @@ data class ActiveBookReaderState(
     val characterVoiceAssignments: Map<String, ReaderVoiceProfile> = emptyMap(),
     val translatedParagraphs: Map<Int, String> = emptyMap(),
     val translationStatus: ReaderTranslationStatus = ReaderTranslationStatus.Idle,
-    val detectedSourceLanguageName: String? = null
+    val detectedSourceLanguageName: String? = null,
+    val bookmarks: List<ReaderBookmarkItem> = emptyList(),
+    val notes: List<ReaderNoteItem> = emptyList(),
+    val bookIllustrations: List<BookIllustrationItem> = emptyList()
 )
 
 data class VieNeuCloneUiState(
@@ -185,6 +191,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private val _books = MutableStateFlow<List<LibraryBook>>(emptyList())
     val books: StateFlow<List<LibraryBook>> = _books.asStateFlow()
 
+    private val _bookSizesBytes = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val bookSizesBytes: StateFlow<Map<String, Long>> = _bookSizesBytes.asStateFlow()
+
     private val _collections = MutableStateFlow<List<BookCollection>>(emptyList())
     val collections: StateFlow<List<BookCollection>> = _collections.asStateFlow()
 
@@ -263,7 +272,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 val (loadedBooks, loadedCollections) = libraryManager.loadLibraryIndex()
                 val loadedFonts = libraryManager.loadCustomImportedFonts()
                 val loadedCustomAmbient = libraryManager.loadCustomAmbientTracks()
+                val sizesMap = loadedBooks.associate { book ->
+                    book.id to libraryManager.getBookStorageSizeBytes(book)
+                }
                 _books.value = loadedBooks
+                _bookSizesBytes.value = sizesMap
                 _collections.value = loadedCollections
                 _customFonts.value = loadedFonts
                 _customAmbientTracks.value = loadedCustomAmbient
@@ -285,7 +298,25 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             val (updatedBooks, updatedCols) = libraryManager.deleteBook(bookId)
             _books.value = updatedBooks
+            _bookSizesBytes.update { it - bookId }
             _collections.value = updatedCols
+        }
+    }
+
+    fun deleteBooks(bookIds: Set<String>) {
+        if (bookIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var updatedBooks = _books.value
+            var updatedCols = _collections.value
+            for (id in bookIds) {
+                val res = libraryManager.deleteBook(id)
+                updatedBooks = res.first
+                updatedCols = res.second
+            }
+            _books.value = updatedBooks
+            _bookSizesBytes.update { it - bookIds }
+            _collections.value = updatedCols
+            _statusMessage.value = "Đã xóa ${bookIds.size} phiên bản thừa"
         }
     }
 
@@ -1151,10 +1182,13 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private suspend fun reloadLibraryIndexNow() {
-        val (loadedBooks, loadedCollections) = withContext(Dispatchers.IO) {
-            libraryManager.loadLibraryIndex()
+        val (loadedBooks, loadedCollections, sizesMap) = withContext(Dispatchers.IO) {
+            val (b, c) = libraryManager.loadLibraryIndex()
+            val sizes = b.associate { it.id to libraryManager.getBookStorageSizeBytes(it) }
+            Triple(b, c, sizes)
         }
         _books.value = loadedBooks
+        _bookSizesBytes.value = sizesMap
         _collections.value = loadedCollections
     }
 
@@ -1241,6 +1275,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                             context = getApplication(),
                             bookId = book.id
                         )
+                        val loadedBookmarks = libraryManager.loadBookBookmarks(book.id)
+                        val loadedNotes = libraryManager.loadBookNotes(book.id)
+                        val loadedIllustrations = libraryManager.extractBookIllustrations(book, tocList)
                         BookOpenBundle(
                             updatedBooks = updated,
                             toc = tocList,
@@ -1252,7 +1289,10 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                             savedCharacterVoices = savedCharVoices,
                             savedScannedCharacters = savedScannedChars,
                             cachedTranslations = cachedTrans,
-                            detectedLanguageName = cachedLang?.displayName
+                            detectedLanguageName = cachedLang?.displayName,
+                            bookmarks = loadedBookmarks,
+                            notes = loadedNotes,
+                            illustrations = loadedIllustrations
                         )
                     }
                 }
@@ -1279,7 +1319,10 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 characterVoiceAssignments = loaded.savedCharacterVoices,
                 translatedParagraphs = loaded.cachedTranslations,
                 translationStatus = ReaderTranslationStatus.Idle,
-                detectedSourceLanguageName = loaded.detectedLanguageName
+                detectedSourceLanguageName = loaded.detectedLanguageName,
+                bookmarks = loaded.bookmarks,
+                notes = loaded.notes,
+                bookIllustrations = loaded.illustrations
             )
             if (_readerPrefs.value.translationMode.isActive &&
                 !book.isComic &&
@@ -1293,6 +1336,79 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     prefetchEnd = startP + 24
                 )
             }
+        }
+    }
+
+    fun toggleBookmarkAt(chapterIndex: Int, chapterTitle: String, paragraphIndex: Int, excerpt: String) {
+        val book = _readerState.value.book ?: return
+        val currentList = _readerState.value.bookmarks
+        val existing = currentList.firstOrNull {
+            it.chapterIndex == chapterIndex && it.paragraphIndex == paragraphIndex
+        }
+        val updated = if (existing != null) {
+            currentList.filterNot { it.id == existing.id }
+        } else {
+            val cleanExcerpt = excerpt.replace(Regex("\\s+"), " ").trim().take(160)
+            val created = ReaderBookmarkItem(
+                id = java.util.UUID.randomUUID().toString(),
+                chapterIndex = chapterIndex,
+                chapterTitle = chapterTitle.ifBlank { "Chương ${chapterIndex + 1}" },
+                paragraphIndex = paragraphIndex,
+                excerpt = cleanExcerpt.ifBlank { "Đoạn ${paragraphIndex + 1}" },
+                createdAtMillis = System.currentTimeMillis()
+            )
+            listOf(created) + currentList
+        }
+        _readerState.update { it.copy(bookmarks = updated) }
+        _statusMessage.value = if (existing != null) "Đã bỏ dấu trang" else "Đã lưu dấu trang"
+        viewModelScope.launch(Dispatchers.IO) {
+            libraryManager.saveBookBookmarks(book.id, updated)
+        }
+    }
+
+    fun deleteBookmark(bookmarkId: String) {
+        val book = _readerState.value.book ?: return
+        val updated = _readerState.value.bookmarks.filterNot { it.id == bookmarkId }
+        _readerState.update { it.copy(bookmarks = updated) }
+        viewModelScope.launch(Dispatchers.IO) {
+            libraryManager.saveBookBookmarks(book.id, updated)
+        }
+    }
+
+    fun addNoteAt(
+        chapterIndex: Int,
+        chapterTitle: String,
+        paragraphIndex: Int,
+        excerpt: String,
+        noteText: String
+    ) {
+        val book = _readerState.value.book ?: return
+        val cleanNote = noteText.trim()
+        if (cleanNote.isEmpty()) return
+        val cleanExcerpt = excerpt.replace(Regex("\\s+"), " ").trim().take(180)
+        val created = ReaderNoteItem(
+            id = java.util.UUID.randomUUID().toString(),
+            chapterIndex = chapterIndex,
+            chapterTitle = chapterTitle.ifBlank { "Chương ${chapterIndex + 1}" },
+            paragraphIndex = paragraphIndex,
+            excerpt = cleanExcerpt,
+            noteText = cleanNote,
+            createdAtMillis = System.currentTimeMillis()
+        )
+        val updated = listOf(created) + _readerState.value.notes
+        _readerState.update { it.copy(notes = updated) }
+        _statusMessage.value = "Đã lưu ghi chú"
+        viewModelScope.launch(Dispatchers.IO) {
+            libraryManager.saveBookNotes(book.id, updated)
+        }
+    }
+
+    fun deleteNote(noteId: String) {
+        val book = _readerState.value.book ?: return
+        val updated = _readerState.value.notes.filterNot { it.id == noteId }
+        _readerState.update { it.copy(notes = updated) }
+        viewModelScope.launch(Dispatchers.IO) {
+            libraryManager.saveBookNotes(book.id, updated)
         }
     }
 
@@ -2255,6 +2371,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         val savedCharacterVoices: Map<String, ReaderVoiceProfile>,
         val savedScannedCharacters: List<DetectedCharacter>,
         val cachedTranslations: Map<Int, String> = emptyMap(),
-        val detectedLanguageName: String? = null
+        val detectedLanguageName: String? = null,
+        val bookmarks: List<ReaderBookmarkItem> = emptyList(),
+        val notes: List<ReaderNoteItem> = emptyList(),
+        val illustrations: List<BookIllustrationItem> = emptyList()
     )
 }

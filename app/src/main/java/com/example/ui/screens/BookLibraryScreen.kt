@@ -165,6 +165,7 @@ private data class LibraryGroupDrillDown(
 @Composable
 fun BookLibraryScreen(
     books: List<LibraryBook>,
+    bookSizesBytes: Map<String, Long> = emptyMap(),
     collections: List<BookCollection>,
     isImporting: Boolean,
     importFlowState: LibraryImportFlowState = LibraryImportFlowState.Idle,
@@ -185,6 +186,7 @@ fun BookLibraryScreen(
     onDismissImportFlow: () -> Unit = {},
     onOpenBook: (LibraryBook) -> Unit,
     onDeleteBook: (String) -> Unit,
+    onDeleteBooks: (Set<String>) -> Unit = { ids -> ids.forEach(onDeleteBook) },
     onCreateCollection: (String) -> Unit,
     onSetCollectionBooks: (collectionId: String, selectedBookIds: Set<String>) -> Unit,
     onAddBookToCollection: (collectionId: String, bookId: String) -> Unit,
@@ -207,6 +209,8 @@ fun BookLibraryScreen(
 
     var isMultiSelectMode by remember { mutableStateOf(false) }
     var selectedBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var dismissedDuplicateGroupKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedDuplicateDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var showInfoDialog by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
@@ -219,8 +223,23 @@ fun BookLibraryScreen(
         collections.firstOrNull { it.id == openedCollectionId }
     }
 
-    // Back gesture exits multi-select or sub-views cleanly
-    BackHandler(enabled = isMultiSelectMode || openedCollectionId != null || drillDownGroup != null) {
+    val allDuplicateGroups = remember(books) {
+        detectMultiVersionBookGroups(books)
+    }
+    val visibleDuplicateGroups = remember(allDuplicateGroups, dismissedDuplicateGroupKeys) {
+        allDuplicateGroups.filterNot { it.groupKey in dismissedDuplicateGroupKeys }
+    }
+    val duplicateReviewBookCount = remember(visibleDuplicateGroups) {
+        visibleDuplicateGroups.sumOf { it.books.size }
+    }
+
+    // Back gesture exits multi-select, Kho sách duplicate review, or sub-views cleanly
+    BackHandler(
+        enabled = isMultiSelectMode ||
+            openedCollectionId != null ||
+            drillDownGroup != null ||
+            activeFilter == LibraryFilterMode.BOOK_VAULT
+    ) {
         when {
             isMultiSelectMode -> {
                 isMultiSelectMode = false
@@ -228,6 +247,10 @@ fun BookLibraryScreen(
             }
             openedCollectionId != null -> openedCollectionId = null
             drillDownGroup != null -> drillDownGroup = null
+            activeFilter == LibraryFilterMode.BOOK_VAULT -> {
+                selectedDuplicateDeleteIds = emptySet()
+                activeFilter = LibraryFilterMode.BOOKS
+            }
         }
     }
 
@@ -278,8 +301,16 @@ fun BookLibraryScreen(
                 .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp)
         ) {
-            // 1. Swiss Neo-Brutalist Header: Crisp 21.sp Bold "Thư viện sách" + (i) | 3D Inked 4-icon Action Pill
-            if (activeCollection != null || drillDownGroup != null) {
+            // 1. Header: Either "Cần xử lý" (Kho sách duplicate resolver), sub-collection, or main library header
+            if (activeFilter == LibraryFilterMode.BOOK_VAULT && activeCollection == null && drillDownGroup == null) {
+                LibraryVaultCleanupHeader(
+                    totalReviewBooks = duplicateReviewBookCount,
+                    onBackClick = {
+                        selectedDuplicateDeleteIds = emptySet()
+                        activeFilter = LibraryFilterMode.BOOKS
+                    }
+                )
+            } else if (activeCollection != null || drillDownGroup != null) {
                 val subTitle = activeCollection?.name ?: drillDownGroup?.title.orEmpty()
                 Row(
                     modifier = Modifier
@@ -729,6 +760,25 @@ fun BookLibraryScreen(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            if (visibleDuplicateGroups.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (isVaultSelected) NeoInkLight else Color(0xFFC82834))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${visibleDuplicateGroups.size}",
+                                        fontSize = 10.sp,
+                                        lineHeight = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -883,7 +933,39 @@ fun BookLibraryScreen(
                         )
                     }
 
-                    activeFilter == LibraryFilterMode.BOOKS || activeFilter == LibraryFilterMode.BOOK_VAULT -> {
+                    activeFilter == LibraryFilterMode.BOOK_VAULT -> {
+                        LibraryMultiVersionCleanupContent(
+                            groups = visibleDuplicateGroups,
+                            dismissedGroupCount = dismissedDuplicateGroupKeys.size,
+                            bookSizesBytes = bookSizesBytes,
+                            selectedDeleteIds = selectedDuplicateDeleteIds,
+                            onToggleSelectBook = { bookId ->
+                                selectedDuplicateDeleteIds = if (bookId in selectedDuplicateDeleteIds) {
+                                    selectedDuplicateDeleteIds - bookId
+                                } else {
+                                    selectedDuplicateDeleteIds + bookId
+                                }
+                            },
+                            onOpenBook = onOpenBook,
+                            onDeleteSingleBook = { bookId ->
+                                selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - bookId
+                                onDeleteBook(bookId)
+                            },
+                            onDeleteSelectedBooks = { idsToDelete ->
+                                selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - idsToDelete
+                                onDeleteBooks(idsToDelete)
+                            },
+                            onKeepGroup = { groupKey, groupBookIds ->
+                                selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - groupBookIds
+                                dismissedDuplicateGroupKeys = dismissedDuplicateGroupKeys + groupKey
+                            },
+                            onRestoreDismissedGroups = {
+                                dismissedDuplicateGroupKeys = emptySet()
+                            }
+                        )
+                    }
+
+                    activeFilter == LibraryFilterMode.BOOKS -> {
                         if (processedBooks.isEmpty()) {
                             LibraryEmptyStateCard(
                                 icon = Icons.Rounded.AutoStories,
@@ -2029,4 +2111,404 @@ internal fun computeBookProgressPercent(book: LibraryBook): Int {
         (((book.lastChapterIndex + 1).toFloat() / book.chapterCount.toFloat()) * 100f).roundToInt()
     }
     return raw.coerceIn(1, 100)
+}
+
+// =========================================================================
+// Kho sách — Lọc & xử lý sách có nhiều phiên bản / trùng lặp ("Cần xử lý")
+// =========================================================================
+
+private data class MultiVersionBookGroup(
+    val groupKey: String,
+    val displayTitle: String,
+    val books: List<LibraryBook>
+)
+
+private fun normalizeDuplicateTitleKey(rawTitle: String): String {
+    var cleaned = rawTitle.trim().lowercase(java.util.Locale.ROOT)
+    // Strip common clean/copy/format tags so original + cleaned versions match cleanly
+    cleaned = cleaned.replace(
+        Regex(
+            """\s*[\(\[\-_]\s*(đã làm sạch|da lam sach|đã xử lý|da xu ly|bản sạch|ban sach|bản gốc|ban goc|clean|cleaned|fixed|copy|bản sao|\d+)\s*[\)\]]?\s*$""",
+            RegexOption.IGNORE_CASE
+        ),
+        ""
+    )
+    cleaned = cleaned.replace(Regex("""\.(epub|pdf|txt|mobi|azw3|fb2|cbz|cbr)$""", RegexOption.IGNORE_CASE), "")
+    cleaned = cleaned.replace(Regex("""[_\-]+"""), " ")
+    cleaned = cleaned.replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+    cleaned = cleaned.replace(Regex("""\s+"""), " ").trim()
+    return cleaned
+}
+
+private fun detectMultiVersionBookGroups(books: List<LibraryBook>): List<MultiVersionBookGroup> {
+    if (books.size < 2) return emptyList()
+    return books
+        .groupBy { normalizeDuplicateTitleKey(it.title) }
+        .filter { (key, list) -> key.isNotBlank() && list.size >= 2 }
+        .map { (key, list) ->
+            val sortedVersions = list.sortedWith(
+                compareByDescending<LibraryBook> { it.sourceType.equals("EPUB", ignoreCase = true) }
+                    .thenByDescending { it.addedAtMillis }
+            )
+            MultiVersionBookGroup(
+                groupKey = key,
+                displayTitle = sortedVersions.first().title,
+                books = sortedVersions
+            )
+        }
+        .sortedByDescending { it.books.size }
+}
+
+private fun formatBookStorageSizeVi(bytes: Long): String {
+    if (bytes <= 0L) return "—"
+    return when {
+        bytes >= 1024L * 1024L -> {
+            val mb = bytes.toDouble() / (1024.0 * 1024.0)
+            String.format(java.util.Locale("vi", "VN"), "%.1f MB", mb)
+        }
+        bytes >= 1024L -> {
+            val kb = (bytes / 1024L).coerceAtLeast(1L)
+            "$kb KB"
+        }
+        else -> "$bytes B"
+    }
+}
+
+private fun formatShortDateVi(millis: Long): String {
+    if (millis <= 0L) return ""
+    return runCatching {
+        val fmt = java.text.SimpleDateFormat("d/M/yyyy", java.util.Locale("vi", "VN"))
+        fmt.format(java.util.Date(millis))
+    }.getOrDefault("")
+}
+
+@Composable
+private fun LibraryVaultCleanupHeader(
+    totalReviewBooks: Int,
+    onBackClick: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .testTag("library_vault_cleanup_header")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                onClick = onBackClick,
+                shape = CircleShape,
+                color = if (isDark) Color(0xFF1F1F22) else Color.White,
+                shadowElevation = 3.dp,
+                border = BorderStroke(
+                    width = 0.8.dp,
+                    color = if (isDark) Color(0xFF333338) else Color(0xFFEAECEF)
+                ),
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("library_vault_back_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowBackIosNew,
+                        contentDescription = "Quay lại thư viện",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Text(
+                text = "Cần xử lý",
+                fontSize = 26.sp,
+                lineHeight = 30.sp,
+                letterSpacing = (-0.5).sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = if (totalReviewBooks > 0) {
+                "$totalReviewBooks cuốn cần xem"
+            } else {
+                "Không có sách trùng lặp cần xử lý"
+            },
+            fontSize = 13.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun LibraryMultiVersionCleanupContent(
+    groups: List<MultiVersionBookGroup>,
+    dismissedGroupCount: Int,
+    bookSizesBytes: Map<String, Long>,
+    selectedDeleteIds: Set<String>,
+    onToggleSelectBook: (String) -> Unit,
+    onOpenBook: (LibraryBook) -> Unit,
+    onDeleteSingleBook: (String) -> Unit,
+    onDeleteSelectedBooks: (Set<String>) -> Unit,
+    onKeepGroup: (groupKey: String, groupBookIds: Set<String>) -> Unit,
+    onRestoreDismissedGroups: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val cardBg = if (isDark) Color(0xFF1A1A1D) else Color.White
+    val cardBorder = if (isDark) Color(0xFF2D2D32) else Color(0xFFECEEF1)
+    val dividerColor = if (isDark) Color(0xFF2A2A2E) else Color(0xFFF1F2F4)
+    val trashTint = Color(0xFFB7242E)
+
+    if (groups.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            LibraryEmptyStateCard(
+                icon = Icons.Rounded.AutoStories,
+                title = "Thư viện không có sách trùng lặp",
+                subtitle = "Mỗi đầu sách hiện chỉ có một phiên bản duy nhất. Khi bạn nhập nhiều định dạng (EPUB / PDF) hoặc giữ cả bản gốc và bản đã làm sạch, chúng sẽ xuất hiện tại đây để bạn dọn gọn.",
+                actionLabel = if (dismissedGroupCount > 0) "Hiện lại $dismissedGroupCount nhóm đã giữ" else null,
+                onActionClick = if (dismissedGroupCount > 0) onRestoreDismissedGroups else null
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("library_vault_duplicate_list"),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item(key = "multi_version_section_intro") {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Nhiều phiên bản · ${groups.size}",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    letterSpacing = (-0.3).sp
+                )
+                Text(
+                    text = "Cùng tên, cùng tác giả nhưng khác tệp (EPUB / PDF, bản gốc / bản đã xử lý, nhập hai lần). Giữ bản tốt nhất, xoá bản thừa.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        itemsIndexed(
+            items = groups,
+            key = { _, group -> group.groupKey }
+        ) { _, group ->
+            val groupIds = remember(group.books) { group.books.map { it.id }.toSet() }
+            val selectedInGroup = remember(selectedDeleteIds, groupIds) {
+                selectedDeleteIds.intersect(groupIds)
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, cardBorder),
+                shadowElevation = if (isDark) 0.dp else 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("duplicate_group_card_${group.groupKey}")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    group.books.forEachIndexed { idx, book ->
+                        val isChecked = book.id in selectedDeleteIds
+                        val sizeText = formatBookStorageSizeVi(bookSizesBytes[book.id] ?: 0L)
+                        val addedText = formatShortDateVi(book.addedAtMillis)
+                        val progressPct = computeBookProgressPercent(book)
+                        val metaLine = buildString {
+                            append(book.sourceType.uppercase())
+                            if (sizeText != "—") append(" · $sizeText")
+                            if (addedText.isNotBlank()) append(" · thêm $addedText")
+                            if (progressPct > 0) append(" · đọc $progressPct%")
+                        }
+
+                        var armedDelete by remember(book.id) { mutableStateOf(false) }
+                        androidx.compose.runtime.LaunchedEffect(armedDelete) {
+                            if (armedDelete) {
+                                kotlinx.coroutines.delay(3500L)
+                                armedDelete = false
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenBook(book) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { onToggleSelectBook(book.id) },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = trashTint,
+                                    uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .testTag("duplicate_checkbox_${book.id}")
+                            )
+
+                            LibraryBookCoverThumbnail(
+                                title = book.title,
+                                coverPath = book.coverPath,
+                                width = 42.dp,
+                                height = 58.dp,
+                                cornerRadius = 7.dp
+                            )
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = book.title,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = metaLine,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (armedDelete) {
+                                Surface(
+                                    onClick = {
+                                        armedDelete = false
+                                        onDeleteSingleBook(book.id)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = trashTint,
+                                    modifier = Modifier.testTag("duplicate_confirm_delete_${book.id}")
+                                ) {
+                                    Text(
+                                        text = "Xóa?",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable { armedDelete = true }
+                                        .testTag("duplicate_trash_button_${book.id}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Xóa phiên bản này",
+                                        tint = trashTint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (idx < group.books.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                thickness = 0.8.dp,
+                                color = dividerColor
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 0.8.dp, color = dividerColor)
+
+                    // Group action row: "Không / Giữ lại" and "Xóa" (for checked versions)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = { onKeepGroup(group.groupKey, groupIds) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isDark) Color(0xFF26262A) else Color(0xFFF3F4F6),
+                            modifier = Modifier.testTag("duplicate_keep_button_${group.groupKey}")
+                        ) {
+                            Text(
+                                text = "Không / Giữ lại",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+
+                        if (selectedInGroup.isNotEmpty()) {
+                            TwoTapDeletePillButton(
+                                label = "Xóa (${selectedInGroup.size})",
+                                armedLabel = "Bấm lại xóa",
+                                key = selectedInGroup.size,
+                                onConfirmedDelete = { onDeleteSelectedBooks(selectedInGroup) },
+                                modifier = Modifier.testTag("duplicate_batch_delete_${group.groupKey}")
+                            )
+                        } else {
+                            Text(
+                                text = "Chọn phiên bản thừa để xóa",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (dismissedGroupCount > 0) {
+            item(key = "restore_dismissed_groups") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TextButton(onClick = onRestoreDismissedGroups) {
+                        Text(
+                            text = "Hiện lại $dismissedGroupCount nhóm đã chọn giữ lại",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = IosBlue
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

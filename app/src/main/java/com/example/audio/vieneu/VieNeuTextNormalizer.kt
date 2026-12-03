@@ -147,6 +147,250 @@ object VieNeuTextNormalizer {
         return count
     }
 
+    data class SmartSubChunk(
+        val text: String,
+        val pauseAfterMs: Int
+    )
+
+    const val SMART_SUBCHUNK_MIN_WORDS = 10
+    const val SMART_SUBCHUNK_MAX_WORDS = 14
+    const val CLAUSE_PAUSE_MS = 120
+    const val SENTENCE_PAUSE_MS = 300
+
+    private val SMART_CONJUNCTIONS = setOf("nhưng", "mà", "nên", "thì", "và")
+    private val RE_SMART_SENTENCE_SPLIT = Regex("(?<=[.!?…][\"”'»)]?)\\s+")
+    private val RE_DASH_PAD = Regex("\\s*([—–])\\s*")
+    private val RE_OPEN_PAREN_PAD = Regex("(?<!\\s)\\(")
+    private val RE_CLOSE_PAREN_PAD = Regex("\\)(?!\\s|$|[.,!?;:])")
+
+    /**
+     * Chia nhỏ cụm đọc thông minh (Smart Sub-chunking) trước khi đưa vào model ONNX:
+     * - Tự động tách các câu dài thành cụm ngắn tối đa [minWords]–[maxWords] từ (mặc định 10–14 từ)
+     *   tại các điểm ngắt tự nhiên: dấu phẩy, chấm phẩy, hai chấm, dấu ngoặc, dấu gạch ngang,
+     *   hoặc trước các từ nối ("nhưng", "mà", "nên", "thì", "và").
+     * - Gắn khoảng lặng sạch [CLAUSE_PAUSE_MS] (120 ms) giữa các cụm ngắt và
+     *   [SENTENCE_PAUSE_MS] (300 ms) khi kết thúc câu chấm.
+     */
+    fun splitIntoSmartSubChunks(
+        rawText: String,
+        minWords: Int = SMART_SUBCHUNK_MIN_WORDS,
+        maxWords: Int = SMART_SUBCHUNK_MAX_WORDS,
+        finalPauseMs: Int = SENTENCE_PAUSE_MS
+    ): List<SmartSubChunk> {
+        val cleaned = Normalizer.normalize(rawText, Normalizer.Form.NFC)
+            .replace('\u00A0', ' ')
+            .replace('\u200B', ' ')
+            .trim()
+        if (cleaned.isEmpty()) return emptyList()
+
+        val safeMax = maxWords.coerceIn(8, 16)
+        val safeMin = minWords.coerceIn(6, safeMax)
+        val result = mutableListOf<SmartSubChunk>()
+
+        val paragraphs = cleaned.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+        paragraphs.forEachIndexed { paraIdx, para ->
+            val sentences = splitByRegexKeepDelimiter(para, RE_SMART_SENTENCE_SPLIT)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            sentences.forEachIndexed { sentIdx, sentence ->
+                val isLastSentenceOverall =
+                    (paraIdx == paragraphs.lastIndex) && (sentIdx == sentences.lastIndex)
+                val endsWithSentencePunc = sentence.trimEnd('"', '”', '\'', '»', ')')
+                    .lastOrNull() in setOf('.', '!', '?', '…')
+                val sentenceEndPause = when {
+                    endsWithSentencePunc -> SENTENCE_PAUSE_MS
+                    isLastSentenceOverall -> finalPauseMs
+                    else -> SENTENCE_PAUSE_MS
+                }
+
+                val parts = splitLongSentenceIntoSmartClauses(
+                    sentence = sentence,
+                    minWords = safeMin,
+                    maxWords = safeMax
+                )
+                parts.forEachIndexed { partIdx, part ->
+                    val isLastPart = partIdx == parts.lastIndex
+                    val preparedText = if (!isLastPart) {
+                        val trimmed = part.trim()
+                        if (trimmed.isNotEmpty() && trimmed.last() !in setOf(',', '.', '!', '?', ';', ':', '…')) {
+                            "$trimmed,"
+                        } else {
+                            trimmed
+                        }
+                    } else {
+                        part.trim()
+                    }
+                    if (countWords(preparedText) > 0) {
+                        result.add(
+                            SmartSubChunk(
+                                text = preparedText,
+                                pauseAfterMs = if (isLastPart) sentenceEndPause else CLAUSE_PAUSE_MS
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun splitLongSentenceIntoSmartClauses(
+        sentence: String,
+        minWords: Int,
+        maxWords: Int
+    ): List<String> {
+        if (countWords(sentence) <= maxWords) {
+            return listOf(sentence.trim())
+        }
+
+        // Chuẩn hóa khoảng trắng quanh dấu ngoặc & dấu gạch ngang dài để phát hiện điểm ngắt chính xác
+        val padded = sentence
+            .replace(RE_DASH_PAD, " $1 ")
+            .replace(RE_OPEN_PAREN_PAD, " (")
+            .replace(RE_CLOSE_PAREN_PAD, ") ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val tokens = padded.split(' ').filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+
+        val tokenWords = IntArray(tokens.size) { i -> countWords(tokens[i]) }
+        val result = mutableListOf<String>()
+        var idx = 0
+
+        while (idx < tokens.size) {
+            // Bỏ qua các dấu gạch ngang / dấu ngắt đứng trơ ở đầu cụm mới
+            while (idx < tokens.size && isStandaloneSeparatorToken(tokens[idx])) {
+                idx++
+            }
+            if (idx >= tokens.size) break
+
+            var remainingWords = 0
+            for (k in idx until tokens.size) remainingWords += tokenWords[k]
+            if (remainingWords <= maxWords) {
+                val tail = sanitizeSmartClauseText(tokens.subList(idx, tokens.size).joinToString(" "))
+                if (countWords(tail) > 0) result.add(tail)
+                break
+            }
+
+            // Tìm biên tối đa maxEnd sao cho tổng số từ trong [idx, maxEnd) <= maxWords
+            var maxEnd = idx
+            var wordsAcc = 0
+            while (maxEnd < tokens.size) {
+                val nextW = tokenWords[maxEnd]
+                if (wordsAcc + nextW > maxWords && maxEnd > idx) break
+                wordsAcc += nextW
+                maxEnd++
+            }
+            if (maxEnd <= idx) maxEnd = idx + 1
+
+            // Ưu tiên 1: Điểm ngắt dấu câu (, ; : ( ) — – -)
+            var bestPuncInPreferred = -1
+            var bestPuncFallback = -1
+            // Ưu tiên 2: Điểm ngắt trước từ nối tiếng Việt ("nhưng", "mà", "nên", "thì", "và")
+            var bestConjInPreferred = -1
+            var bestConjFallback = -1
+
+            var curWords = 0
+            for (k in idx until maxEnd) {
+                val tok = tokens[k]
+                // Kiểm tra ngắt TRƯỚC token k (dấu mở ngoặc "(" hoặc từ nối)
+                if (k > idx && curWords >= 4) {
+                    val startsWithOpenParen = tok.startsWith("(") && tok.length > 1
+                    val isOpenParenTok = tok == "("
+                    if (startsWithOpenParen || isOpenParenTok) {
+                        if (curWords in minWords..maxWords) {
+                            bestPuncInPreferred = k
+                        } else {
+                            bestPuncFallback = k
+                        }
+                    } else if (curWords >= 5 && isVietnameseConjunctionToken(tok)) {
+                        if (curWords in minWords..maxWords) {
+                            bestConjInPreferred = k
+                        } else {
+                            bestConjFallback = k
+                        }
+                    }
+                }
+
+                curWords += tokenWords[k]
+
+                // Kiểm tra ngắt SAU token k (dấu phẩy, chấm phẩy, hai chấm, đóng ngoặc, gạch ngang)
+                if (curWords >= 4) {
+                    val splitAfter = k + 1
+                    if (splitAfter < tokens.size && isTrailingClausePunctuation(tok)) {
+                        if (curWords in minWords..maxWords) {
+                            bestPuncInPreferred = splitAfter
+                        } else {
+                            bestPuncFallback = splitAfter
+                        }
+                    }
+                }
+            }
+
+            val chosenEnd = when {
+                bestPuncInPreferred > idx -> bestPuncInPreferred
+                bestConjInPreferred > idx -> bestConjInPreferred
+                bestPuncFallback > idx -> bestPuncFallback
+                bestConjFallback > idx -> bestConjFallback
+                else -> {
+                    // Cân bằng đuôi để tránh tách thành cụm thừa chỉ 1-4 từ ở cuối câu
+                    val wordsAfterMax = remainingWords - wordsAcc
+                    if (wordsAfterMax in 1..4 && remainingWords <= maxWords + 4 && remainingWords >= 8) {
+                        val targetHalf = (remainingWords + 1) / 2
+                        var splitIdx = idx
+                        var w = 0
+                        while (splitIdx < maxEnd && w < targetHalf) {
+                            w += tokenWords[splitIdx]
+                            splitIdx++
+                        }
+                        splitIdx.coerceIn(idx + 1, maxEnd)
+                    } else {
+                        maxEnd
+                    }
+                }
+            }
+
+            val piece = sanitizeSmartClauseText(tokens.subList(idx, chosenEnd).joinToString(" "))
+            if (countWords(piece) > 0) {
+                result.add(piece)
+            }
+            idx = chosenEnd
+        }
+
+        return result
+    }
+
+    private fun isStandaloneSeparatorToken(token: String): Boolean {
+        return token == "-" || token == "–" || token == "—" || token == ";" || token == ":" || token == ","
+    }
+
+    private fun isTrailingClausePunctuation(token: String): Boolean {
+        if (token.isEmpty()) return false
+        if (token == "-" || token == "–" || token == "—") return true
+        val last = token.last()
+        return last == ',' || last == ';' || last == ':' || last == ')' || last == '—' || last == '–'
+    }
+
+    private fun isVietnameseConjunctionToken(token: String): Boolean {
+        val core = token
+            .trim { !it.isLetter() }
+            .lowercase(Locale("vi", "VN"))
+        return core in SMART_CONJUNCTIONS
+    }
+
+    private fun sanitizeSmartClauseText(text: String): String {
+        return text
+            .replace(Regex("^[\\s—–\\-;:,(]+"), "")
+            .replace(Regex("[\\s—–\\-(]+$"), "")
+            .replace("(", " ")
+            .replace(")", " ")
+            .replace(Regex("\\s+([,;:.!?])"), "$1")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     /**
      * Gom đoạn văn thành các khối dài khoảng [minWords]–[maxWords] từ (mặc định 30–50 từ)
      * trước khi đưa vào VieNeu-TTS v3 Nano để đọc liền mạch, tuyệt đối KHÔNG ngắt vụn theo dấu phẩy.

@@ -31,16 +31,21 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.sync.CloudFileItem
 import com.example.sync.CloudProviderType
 import com.example.sync.CloudSyncConstants
@@ -93,6 +99,8 @@ import java.util.Locale
  * Tapping any of the 3 service cards opens its own dedicated configuration dialog
  * with per-service status & notification feedback.
  */
+// ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
+
 @Composable
 fun SyncSettingsScreen(
     uiState: CloudSyncUiState,
@@ -109,7 +117,10 @@ fun SyncSettingsScreen(
     onSelectActiveProvider: (CloudProviderType) -> Unit,
     onSyncNow: () -> Unit,
     onSyncProgressOnly: () -> Unit,
-    onRefreshRemoteFiles: () -> Unit
+    onRefreshRemoteFiles: () -> Unit,
+    onExportBackupToDevice: () -> Unit = {},
+    onExportBackupToCloud: () -> Unit = {},
+    onImportBackupFromDevice: () -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
     var openedDialogProvider by remember { mutableStateOf<CloudProviderType?>(null) }
@@ -224,6 +235,14 @@ fun SyncSettingsScreen(
                     uiState = uiState,
                     onSyncNow = onSyncNow,
                     onSyncProgressOnly = onSyncProgressOnly
+                )
+
+                // 2b. Full User-Data Backup & Restore (.zip) Card — Minimalist iPhone Pill Style
+                BackupAndRestoreZipCard(
+                    uiState = uiState,
+                    onExportToDevice = onExportBackupToDevice,
+                    onExportToCloud = onExportBackupToCloud,
+                    onImportFromDevice = onImportBackupFromDevice
                 )
 
                 // 3. Global Sync Result Banner (when present)
@@ -513,6 +532,252 @@ private fun CloudSyncOverviewCard(
                 onClick = onSyncProgressOnly,
                 modifier = Modifier.testTag("cloud_sync_progress_only_button")
             )
+        }
+    }
+}
+
+@Composable
+private fun BackupAndRestoreZipCard(
+    uiState: CloudSyncUiState,
+    onExportToDevice: () -> Unit,
+    onExportToCloud: () -> Unit,
+    onImportFromDevice: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val hasActiveCloud = uiState.activeProvider != CloudProviderType.NONE
+    val busy = uiState.isBackupRestoreBusy
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 3.5.dp, bottom = 3.5.dp)
+            .neoHardOffsetShadow(cornerRadius = 16.dp, offsetX = 3.5.dp, offsetY = 3.5.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(neoPaperSurfaceColor())
+            .border(1.5.dp, neoInkBorderColor(), RoundedCornerShape(16.dp))
+            .padding(14.dp)
+            .testTag("sync_backup_restore_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(IosGreen.copy(alpha = 0.16f))
+                        .border(1.2.dp, neoInkBorderColor(), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = IosGreen,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Sao lưu & Khôi phục (.zip)",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Gồm sách, giọng cá nhân, từ điển CleanBook & cài đặt (không nén model ONNX gốc)",
+                        fontSize = 11.sp,
+                        lineHeight = 14.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 2 nút viên thuốc tối giản kiểu iPhone: Xuất bản sao lưu (.zip) & Nhập bản sao lưu (.zip)
+            IosPrimaryButton(
+                text = "Xuất bản sao lưu (.zip)",
+                enabled = !busy,
+                height = 48.dp,
+                onClick = onExportToDevice,
+                modifier = Modifier.testTag("sync_export_backup_button"),
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Upload,
+                        contentDescription = "Xuất bản sao lưu (.zip)",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            )
+
+            Ios3DSurfacePillButton(
+                text = "Nhập bản sao lưu (.zip)",
+                enabled = !busy,
+                height = 48.dp,
+                recessed = true,
+                onClick = onImportFromDevice,
+                modifier = Modifier.testTag("sync_import_backup_button"),
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "Nhập bản sao lưu (.zip)",
+                        tint = IosGreen,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            )
+
+            // Tùy chọn đẩy thẳng tệp BookFlux_Backup_yyyyMMdd.zip lên dịch vụ đám mây đang kết nối
+            if (hasActiveCloud) {
+                Ios3DSurfacePillButton(
+                    text = "Đẩy bản sao lưu (.zip) lên ${uiState.activeProvider.displayName}",
+                    enabled = !busy,
+                    height = 42.dp,
+                    recessed = true,
+                    onClick = onExportToCloud,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sync_export_backup_cloud_button"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudUpload,
+                            contentDescription = "Đẩy bản sao lưu lên đám mây",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
+            }
+
+            // Thanh tiến trình nén / giải nén theo thời gian thực
+            AnimatedVisibility(visible = busy) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(neoSecondaryPaperColor())
+                        .border(1.dp, neoInkBorderColor().copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                        .testTag("sync_backup_progress_box"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = uiState.backupRestoreStatusLabel ?: "Đang xử lý...",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${(uiState.backupRestoreProgress * 100f).toInt()}%",
+                            fontSize = 11.sp,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = IosBlue
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { uiState.backupRestoreProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = IosBlue,
+                        trackColor = neoInkBorderColor().copy(alpha = 0.14f)
+                    )
+                }
+            }
+
+            // Thông báo kết quả xuất / khôi phục
+            AnimatedVisibility(visible = !uiState.backupRestoreResultMessage.isNullOrBlank()) {
+                val isErr = uiState.backupRestoreResultIsError
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isErr) MaterialTheme.colorScheme.errorContainer
+                            else IosGreen.copy(alpha = if (isDark) 0.22f else 0.12f)
+                        )
+                        .border(1.dp, neoInkBorderColor().copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                        .testTag("sync_backup_result_banner"),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isErr) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = if (isErr) MaterialTheme.colorScheme.error else IosGreen,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(16.dp)
+                    )
+                    Text(
+                        text = uiState.backupRestoreResultMessage.orEmpty(),
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            // Tiến trình tự động tải lại bộ model gốc VieNeu-TTS sau khi khôi phục trên máy mới
+            val dlState = uiState.vieNeuDownloadState
+            AnimatedVisibility(visible = uiState.autoRedownloadingVieNeu && dlState is VieNeuModelDownloadState.Downloading) {
+                if (dlState is VieNeuModelDownloadState.Downloading) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(IosBlue.copy(alpha = if (isDark) 0.20f else 0.10f))
+                            .border(1.dp, IosBlue.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Tự tải lại mô hình VieNeu-TTS (${dlState.fileIndex}/${dlState.totalFiles}): ${dlState.currentFileName}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${(dlState.overallProgress * 100f).toInt()}%",
+                                fontSize = 10.5.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = IosBlue
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { dlState.overallProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = IosBlue,
+                            trackColor = IosBlue.copy(alpha = 0.18f)
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -261,6 +261,7 @@ private fun EpubCleanNavHost(
     val spacingRepairState by viewModel.spacingRepairState.collectAsStateWithLifecycle()
 
     val libraryBooks by libraryViewModel.books.collectAsStateWithLifecycle()
+    val libraryBookSizesBytes by libraryViewModel.bookSizesBytes.collectAsStateWithLifecycle()
     val libraryCollections by libraryViewModel.collections.collectAsStateWithLifecycle()
     val isImportingLibraryBook by libraryViewModel.isImporting.collectAsStateWithLifecycle()
     val libraryImportFlowState by libraryViewModel.importFlowState.collectAsStateWithLifecycle()
@@ -562,6 +563,31 @@ private fun EpubCleanNavHost(
         }
     )
 
+    // Android SAF launchers cho Sao lưu (ACTION_CREATE_DOCUMENT) và Khôi phục (ACTION_OPEN_DOCUMENT) tệp .zip
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+        onResult = { uri ->
+            if (uri != null) {
+                cloudSyncViewModel.exportBackupToUri(uri)
+            }
+        }
+    )
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                cloudSyncViewModel.importBackupFromUri(
+                    sourceUri = uri,
+                    onDataRestored = {
+                        libraryViewModel.refreshLibrary()
+                        libraryViewModel.refreshVieNeuAssetsAndStatus()
+                    }
+                )
+            }
+        }
+    )
+
     LaunchedEffect(Unit) {
         WdeScraperEngine.ensureInitialized(context)
     }
@@ -716,6 +742,7 @@ private fun EpubCleanNavHost(
                     AppMainTab.BOOK_LIBRARY -> {
                         BookLibraryScreen(
                             books = libraryBooks,
+                            bookSizesBytes = libraryBookSizesBytes,
                             collections = libraryCollections,
                             isImporting = isImportingLibraryBook,
                             importFlowState = libraryImportFlowState,
@@ -797,6 +824,7 @@ private fun EpubCleanNavHost(
                                 }
                             },
                             onDeleteBook = { bookId -> libraryViewModel.deleteBook(bookId) },
+                            onDeleteBooks = { ids -> libraryViewModel.deleteBooks(ids) },
                             onCreateCollection = { name -> libraryViewModel.createCollection(name) },
                             onSetCollectionBooks = { colId, bookIds ->
                                 libraryViewModel.setCollectionBooks(colId, bookIds)
@@ -959,7 +987,15 @@ private fun EpubCleanNavHost(
                 onRequestTranslateRange = { pStart, pEnd, preEnd ->
                     libraryViewModel.requestTranslationForRange(pStart, pEnd, preEnd)
                 },
-                onRetryTranslation = { libraryViewModel.retryTranslation() }
+                onRetryTranslation = { libraryViewModel.retryTranslation() },
+                onToggleBookmark = { chapIdx, chapTitle, paraIdx, excerpt ->
+                    libraryViewModel.toggleBookmarkAt(chapIdx, chapTitle, paraIdx, excerpt)
+                },
+                onDeleteBookmark = { id -> libraryViewModel.deleteBookmark(id) },
+                onAddNote = { chapIdx, chapTitle, paraIdx, excerpt, noteText ->
+                    libraryViewModel.addNoteAt(chapIdx, chapTitle, paraIdx, excerpt, noteText)
+                },
+                onDeleteNote = { id -> libraryViewModel.deleteNote(id) }
             )
         }
 
@@ -1131,7 +1167,16 @@ private fun EpubCleanNavHost(
                         onLibraryChanged = { libraryViewModel.refreshLibrary() }
                     )
                 },
-                onRefreshRemoteFiles = { cloudSyncViewModel.refreshRemoteFiles() }
+                onRefreshRemoteFiles = { cloudSyncViewModel.refreshRemoteFiles() },
+                onExportBackupToDevice = {
+                    backupExportLauncher.launch(cloudSyncViewModel.defaultBackupFileName())
+                },
+                onExportBackupToCloud = {
+                    cloudSyncViewModel.exportBackupToActiveCloud()
+                },
+                onImportBackupFromDevice = {
+                    backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                }
             )
         }
         }

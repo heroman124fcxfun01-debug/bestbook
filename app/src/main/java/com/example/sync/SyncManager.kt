@@ -409,6 +409,45 @@ class SyncManager(
         )
     }
 
+    // -------------------------------------------------------------------------
+    // 3. Local & Cloud Full User-Data Backup / Restore (.zip)
+    // -------------------------------------------------------------------------
+
+    private val backupRestoreManager: BackupRestoreManager by lazy {
+        BackupRestoreManager(appContext, credentialStore)
+    }
+
+    fun buildDefaultBackupFileName(): String = BackupRestoreManager.buildDefaultBackupFileName()
+
+    suspend fun exportBackupToUri(
+        destUri: android.net.Uri,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): BackupExportSummary {
+        return backupRestoreManager.exportBackupToUri(destUri, onProgress)
+    }
+
+    suspend fun exportBackupToActiveCloud(
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): BackupExportSummary {
+        val provider = getActiveProvider()
+            ?: return BackupExportSummary(
+                success = false,
+                message = "Chưa kết nối dịch vụ đám mây nào để đẩy bản sao lưu."
+            )
+        return backupRestoreManager.exportBackupToCloud(
+            provider = provider,
+            providerDisplayName = getActiveProviderType().displayName,
+            onProgress = onProgress
+        )
+    }
+
+    suspend fun importBackupFromUri(
+        sourceUri: android.net.Uri,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): BackupRestoreSummary {
+        return backupRestoreManager.importBackupFromUri(sourceUri, onProgress)
+    }
+
     private fun isSupportedBookFileName(name: String): Boolean {
         val lower = name.lowercase(Locale.ROOT)
         return lower.endsWith(".epub") || lower.endsWith(".pdf")

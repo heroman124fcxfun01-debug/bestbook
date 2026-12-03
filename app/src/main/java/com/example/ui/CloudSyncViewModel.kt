@@ -3,8 +3,11 @@ package com.example.ui
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.vieneu.VieNeuModelDownloadState
+import com.example.audio.vieneu.VieNeuNanoModelManager
 import com.example.sync.CloudFileItem
 import com.example.sync.CloudProviderType
 import com.example.sync.DropboxProvider
@@ -16,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+// ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
 
 data class CloudSyncUiState(
     val activeProvider: CloudProviderType = CloudProviderType.NONE,
@@ -37,7 +42,14 @@ data class CloudSyncUiState(
     val dropboxNotice: ProviderNotice? = null,
     val webDavNotice: ProviderNotice? = null,
     val remoteFiles: List<CloudFileItem> = emptyList(),
-    val isLoadingRemoteFiles: Boolean = false
+    val isLoadingRemoteFiles: Boolean = false,
+    val isBackupRestoreBusy: Boolean = false,
+    val backupRestoreProgress: Float = 0f,
+    val backupRestoreStatusLabel: String? = null,
+    val backupRestoreResultMessage: String? = null,
+    val backupRestoreResultIsError: Boolean = false,
+    val autoRedownloadingVieNeu: Boolean = false,
+    val vieNeuDownloadState: VieNeuModelDownloadState = VieNeuModelDownloadState.NotDownloaded()
 )
 
 class CloudSyncViewModel(application: Application) : AndroidViewModel(application) {
@@ -49,6 +61,17 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         refreshConnectionStates()
+        viewModelScope.launch {
+            VieNeuNanoModelManager.state.collect { dlState ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        vieNeuDownloadState = dlState,
+                        autoRedownloadingVieNeu = cur.autoRedownloadingVieNeu &&
+                            dlState is VieNeuModelDownloadState.Downloading
+                    )
+                }
+            }
+        }
     }
 
     fun refreshConnectionStates() {
@@ -344,4 +367,118 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun getDropboxPlaceholderKeyHint(): String = DropboxProvider.DROPBOX_APP_KEY
+
+    // -------------------------------------------------------------------------
+    // Backup (Export .zip) & Restore (Import .zip)
+    // -------------------------------------------------------------------------
+
+    fun defaultBackupFileName(): String = syncManager.buildDefaultBackupFileName()
+
+    fun exportBackupToUri(destUri: Uri) {
+        if (_uiState.value.isBackupRestoreBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBackupRestoreBusy = true,
+                    backupRestoreProgress = 0.02f,
+                    backupRestoreStatusLabel = "Đang chuẩn bị đóng gói bản sao lưu (.zip)...",
+                    backupRestoreResultMessage = null,
+                    backupRestoreResultIsError = false
+                )
+            }
+            val summary = syncManager.exportBackupToUri(destUri) { progress, label ->
+                _uiState.update {
+                    it.copy(
+                        backupRestoreProgress = progress.coerceIn(0f, 1f),
+                        backupRestoreStatusLabel = label
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isBackupRestoreBusy = false,
+                    backupRestoreProgress = if (summary.success) 1f else 0f,
+                    backupRestoreStatusLabel = null,
+                    backupRestoreResultMessage = summary.message,
+                    backupRestoreResultIsError = !summary.success
+                )
+            }
+        }
+    }
+
+    fun exportBackupToActiveCloud() {
+        if (_uiState.value.isBackupRestoreBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBackupRestoreBusy = true,
+                    backupRestoreProgress = 0.02f,
+                    backupRestoreStatusLabel = "Đang nén bản sao lưu để đẩy lên ${it.activeProvider.displayName}...",
+                    backupRestoreResultMessage = null,
+                    backupRestoreResultIsError = false
+                )
+            }
+            val summary = syncManager.exportBackupToActiveCloud { progress, label ->
+                _uiState.update {
+                    it.copy(
+                        backupRestoreProgress = progress.coerceIn(0f, 1f),
+                        backupRestoreStatusLabel = label
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isBackupRestoreBusy = false,
+                    backupRestoreProgress = if (summary.success) 1f else 0f,
+                    backupRestoreStatusLabel = null,
+                    backupRestoreResultMessage = summary.message,
+                    backupRestoreResultIsError = !summary.success
+                )
+            }
+            if (summary.success) {
+                refreshRemoteFiles()
+            }
+        }
+    }
+
+    fun importBackupFromUri(
+        sourceUri: Uri,
+        onDataRestored: () -> Unit = {}
+    ) {
+        if (_uiState.value.isBackupRestoreBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBackupRestoreBusy = true,
+                    backupRestoreProgress = 0.02f,
+                    backupRestoreStatusLabel = "Đang đọc và giải nén tệp sao lưu (.zip)...",
+                    backupRestoreResultMessage = null,
+                    backupRestoreResultIsError = false,
+                    autoRedownloadingVieNeu = false
+                )
+            }
+            val summary = syncManager.importBackupFromUri(sourceUri) { progress, label ->
+                _uiState.update {
+                    it.copy(
+                        backupRestoreProgress = progress.coerceIn(0f, 1f),
+                        backupRestoreStatusLabel = label
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isBackupRestoreBusy = false,
+                    backupRestoreProgress = if (summary.success) 1f else 0f,
+                    backupRestoreStatusLabel = null,
+                    backupRestoreResultMessage = summary.message,
+                    backupRestoreResultIsError = !summary.success,
+                    autoRedownloadingVieNeu = summary.triggeredVieNeuAutoDownload
+                )
+            }
+            if (summary.success) {
+                refreshConnectionStates()
+                onDataRestored()
+            }
+        }
+    }
 }

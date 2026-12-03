@@ -157,6 +157,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         speed: Float = 1.0f,
         seed: Long = 42L,
         clarityBoost: Boolean = true,
+        noiseScale: Float = DEFAULT_NOISE_SCALE,
         isCancelled: () -> Boolean = { false }
     ): ShortArray {
         val cfgObj = config ?: error("VieNeuNanoOnnxEngine chưa được khởi tạo.")
@@ -185,6 +186,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             speed = speed,
             seed = seed,
             clarityBoost = clarityBoost,
+            noiseScale = noiseScale,
             isCancelled = isCancelled
         )
     }
@@ -198,6 +200,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         speed: Float = 1.0f,
         seed: Long = 42L,
         clarityBoost: Boolean = true,
+        noiseScale: Float = DEFAULT_NOISE_SCALE,
         isCancelled: () -> Boolean = { false }
     ): ShortArray {
         val env = ortEnv ?: error("ORT environment chưa sẵn sàng.")
@@ -220,10 +223,12 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         )
         if (ids.size <= 2 || isCancelled()) return ShortArray(0)
 
-        val safeSteps = steps.coerceIn(4, 24)
+        // Khóa số bước giải mã Flow-Matching ổn định ở mức 10–12 bước Euler và noiseScale = 0.6f
+        val safeSteps = steps.coerceIn(OPTIMAL_MIN_STEPS, OPTIMAL_MAX_STEPS)
         val safeSpeed = speed.coerceIn(0.6f, 2.0f)
         val safeCfg = cfg.coerceIn(0f, 5f)
         val safeSway = sway.coerceIn(-1.0f, 0.5f)
+        val safeNoiseScale = noiseScale.coerceIn(0.3f, 1.0f)
 
         // 1. Text Encoder -> ctx [1, L, D]
         val (ctxData, ctxShape) = runTextEncoder(env, te, ids, voice.styleTokens)
@@ -246,10 +251,10 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         val clampedSecs = min(rawSecs, MAX_CHUNK_SECONDS.toDouble())
         val frames = max(MIN_FRAMES, (clampedSecs * cfgObj.flowFps).roundToInt())
 
-        // 3. Initial Gaussian noise x ~ N(0, 1) of shape [1, 144, T]
+        // 3. Initial Gaussian noise x ~ N(0, noiseScale) of shape [1, 144, T]
         val xSize = LATENT_CHANNELS * frames
         val x = FloatArray(xSize)
-        fillGaussianNoise(x, seed)
+        fillGaussianNoise(x, seed, safeNoiseScale)
         val xShape = longArrayOf(1L, LATENT_CHANNELS.toLong(), frames.toLong())
 
         // Sway time grid matching v3nano.py: tg = u + sway * (cos(pi/2 * u) - 1 + u)
@@ -418,14 +423,19 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         return count
     }
 
-    private fun fillGaussianNoise(target: FloatArray, seed: Long) {
+    private fun fillGaussianNoise(
+        target: FloatArray,
+        seed: Long,
+        noiseScale: Float = DEFAULT_NOISE_SCALE
+    ) {
         val rng = Random(seed)
+        val scale = noiseScale.toDouble()
         var i = 0
         while (i < target.size) {
             var u1 = rng.nextDouble()
             while (u1 <= 1e-12) u1 = rng.nextDouble()
             val u2 = rng.nextDouble()
-            val mag = sqrt(-2.0 * ln(u1))
+            val mag = sqrt(-2.0 * ln(u1)) * scale
             val theta = 2.0 * PI * u2
             target[i] = (mag * cos(theta)).toFloat()
             if (i + 1 < target.size) {
@@ -436,16 +446,94 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
     }
 
     /**
-     * Exact port of `trim_and_fade` from `core_utils.py` + optional gentle Voice Clarity EQ:
-     * 1. Sanitize & optionally apply 2-band biquad EQ (-1.5 dB anti-mud @ 260 Hz, +2.2 dB airy presence @ 3.4 kHz).
-     * 2. 10 ms `mean(|x|)` envelope -> threshold `-45 dB` (`0.0056234`), `keep = 40 ms` each edge.
-     * 3. 15 ms cosine fade-in & fade-out (`0.5 - 0.5 * cos(pi * i / (n - 1))`) and clamp to PCM16.
+     * Chuỗi hậu xử lý DSP chuẩn cho giọng đọc VieNeu-TTS (24000 Hz):
+     * 1. Lọc NaN/Inf trên FloatArray thô từ ONNX (không hard-clip).
+     * 2. Chạy qua chuỗi Biquad EQ 3 dải nối tiếp (HPF 75 Hz -> Low-Shelf 180 Hz +2.5 dB -> High-Shelf 4800 Hz -3.0 dB).
+     * 3. Cắt sạch đuôi nhiễu nền (tail static trim).
+     * 4. Nén đỉnh sóng an toàn Peak Normalization (giữ biên độ tối đa <= 0.92f để dải trầm vừa tăng không vỡ tiếng).
+     * 5. Làm mượt Linear Fade-in / Fade-out 15 ms ở đầu & cuối đoạn -> Chuyển sang ShortArray (PCM 16-bit).
      */
     private fun postProcessToPcm16(
         wav: FloatArray,
         sr: Int,
         clarityBoost: Boolean = true
     ): ShortArray = postProcessWaveformToPcm16(wav, sr, clarityBoost)
+
+    /**
+     * Bộ lọc cân bằng âm sắc chuẩn Audio EQ Cookbook (Robert Bristow-Johnson Biquad Filter)
+     * chạy thuần trên FloatArray (Transposed Direct Form II với trạng thái Double để triệt tiêu sai số lượng tử).
+     */
+    internal class BiquadFilter(
+        private val b0: Double,
+        private val b1: Double,
+        private val b2: Double,
+        private val a1: Double,
+        private val a2: Double
+    ) {
+        fun processInPlace(samples: FloatArray) {
+            if (samples.isEmpty()) return
+            var z1 = 0.0
+            var z2 = 0.0
+            for (i in samples.indices) {
+                val x = samples[i].toDouble()
+                val y = b0 * x + z1
+                z1 = b1 * x - a1 * y + z2
+                z2 = b2 * x - a2 * y
+                samples[i] = y.toFloat()
+            }
+        }
+
+        companion object {
+            /** High-Pass Filter (HPF) chuẩn Audio EQ Cookbook. */
+            fun highPass(sampleRate: Int, cutoffHz: Float, q: Float): BiquadFilter {
+                val w0 = 2.0 * PI * cutoffHz.toDouble() / sampleRate.toDouble()
+                val cosW0 = cos(w0)
+                val sinW0 = sin(w0)
+                val alpha = sinW0 / (2.0 * q.toDouble())
+                val b0 = (1.0 + cosW0) * 0.5
+                val b1 = -(1.0 + cosW0)
+                val b2 = (1.0 + cosW0) * 0.5
+                val a0 = 1.0 + alpha
+                val a1 = -2.0 * cosW0
+                val a2 = 1.0 - alpha
+                return BiquadFilter(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+            }
+
+            /** Low-Shelf Filter chuẩn Audio EQ Cookbook (dạng tham số Q). */
+            fun lowShelf(sampleRate: Int, cutoffHz: Float, q: Float, gainDb: Float): BiquadFilter {
+                val a = Math.pow(10.0, gainDb.toDouble() / 40.0)
+                val w0 = 2.0 * PI * cutoffHz.toDouble() / sampleRate.toDouble()
+                val cosW0 = cos(w0)
+                val sinW0 = sin(w0)
+                val alpha = sinW0 / (2.0 * q.toDouble())
+                val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+                val b0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
+                val b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
+                val b2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)
+                val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+                val a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
+                val a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
+                return BiquadFilter(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+            }
+
+            /** High-Shelf Filter chuẩn Audio EQ Cookbook (dạng tham số Q). */
+            fun highShelf(sampleRate: Int, cutoffHz: Float, q: Float, gainDb: Float): BiquadFilter {
+                val a = Math.pow(10.0, gainDb.toDouble() / 40.0)
+                val w0 = 2.0 * PI * cutoffHz.toDouble() / sampleRate.toDouble()
+                val cosW0 = cos(w0)
+                val sinW0 = sin(w0)
+                val alpha = sinW0 / (2.0 * q.toDouble())
+                val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+                val b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+                val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+                val b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
+                val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+                val a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+                val a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
+                return BiquadFilter(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Asset Config & Constants Loaders
@@ -454,9 +542,23 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
     companion object {
         const val DEFAULT_SAMPLE_RATE = 24_000
         const val DEFAULT_MOBILE_STEPS = 12
+        const val OPTIMAL_MIN_STEPS = 10
+        const val OPTIMAL_MAX_STEPS = 12
+        const val DEFAULT_NOISE_SCALE = 0.6f
+        const val PEAK_CEILING = 0.92f
+        const val FADE_DURATION_MS = 15
+        const val EQ_HPF_FREQ_HZ = 75.0f
+        const val EQ_HPF_Q = 0.707f
+        const val EQ_LOW_SHELF_FREQ_HZ = 180.0f
+        const val EQ_LOW_SHELF_Q = 0.707f
+        const val EQ_LOW_SHELF_GAIN_DB = 2.5f
+        const val EQ_HIGH_SHELF_FREQ_HZ = 4800.0f
+        const val EQ_HIGH_SHELF_Q = 0.707f
+        const val EQ_HIGH_SHELF_GAIN_DB = -3.0f
         const val DEFAULT_CFG = 2.5f
         const val DEFAULT_SWAY = -0.3f
         private const val TRIM_THRESHOLD_LIN = 0.0056234133f // 10^(-45 / 20)
+        private const val TAIL_TRIM_THRESHOLD_LIN = 0.0085f  // ~ -41.4 dB để cắt sạch đuôi xì nền
         private const val LATENT_CHANNELS = 144
         private const val MIN_FRAMES = 2
         private const val MAX_CHUNK_SECONDS = 22.0f
@@ -475,26 +577,35 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         ): ShortArray {
             if (wav.isEmpty()) return ShortArray(0)
 
+            // 1. Làm sạch NaN/Infinite trên FloatArray thô từ ONNX — không hard-clip đỉnh trước EQ & Peak Norm
             for (i in wav.indices) {
                 val v = wav[i]
-                wav[i] = when {
-                    v.isNaN() || v.isInfinite() -> 0f
-                    v > 1f -> 1f
-                    v < -1f -> -1f
-                    else -> v
+                if (v.isNaN() || v.isInfinite()) {
+                    wav[i] = 0f
                 }
             }
 
-            if (clarityBoost && sr >= 16_000) {
-                applyVoiceClarityEqInPlace(wav, sr)
+            // 2. Chạy chuỗi Biquad EQ 3 dải nối tiếp trực tiếp trên FloatArray (24000 Hz)
+            if (sr >= 16_000) {
+                applyThreeBandWarmthEqInPlace(wav, sr)
             }
 
-            // 10 ms mean(|x|) envelope (matches core_utils.py trim_and_fade)
-            val win = max(1, sr / 100)
+            // Tính biên độ lớn nhất toàn đoạn để đặt ngưỡng cắt đuôi nhiễu nền thích ứng
+            var globalMaxAbs = 0f
+            for (v in wav) {
+                val a = abs(v)
+                if (a > globalMaxAbs) globalMaxAbs = a
+            }
+            if (globalMaxAbs <= 1e-6f) return ShortArray(0)
+
+            // 3. Cắt khoảng lặng đầu & cắt sạch đuôi nhiễu rè (static tail) sau khi kết thúc từ cuối cùng
+            val win = max(1, sr / 100) // cửa sổ 10 ms
             val nBlocks = wav.size / win
             var start = 0
             var end = wav.size
             if (nBlocks > 0) {
+                val headThreshold = TRIM_THRESHOLD_LIN
+                val tailThreshold = max(TAIL_TRIM_THRESHOLD_LIN, globalMaxAbs * 0.016f)
                 var firstActive = -1
                 var lastActive = -1
                 for (b in 0 until nBlocks) {
@@ -503,111 +614,83 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                     for (k in 0 until win) {
                         sumAbs += abs(wav[base + k])
                     }
-                    if (sumAbs / win.toFloat() > TRIM_THRESHOLD_LIN) {
-                        if (firstActive == -1) firstActive = b
+                    val meanAbs = sumAbs / win.toFloat()
+                    if (firstActive == -1 && meanAbs > headThreshold) {
+                        firstActive = b
+                    }
+                    if (meanAbs > tailThreshold) {
                         lastActive = b
                     }
                 }
                 if (firstActive >= 0) {
-                    val keep = (sr * 0.04f).roundToInt() // 40 ms natural breath tail
-                    start = max(0, firstActive * win - keep)
-                    end = min(wav.size, (lastActive + 1) * win + keep)
+                    if (lastActive < firstActive) lastActive = firstActive
+                    val keepHead = (sr * 0.025f).roundToInt() // 25 ms biên đầu sạch
+                    val keepTail = (sr * 0.025f).roundToInt() // 25 ms biên đuôi gọn, loại bỏ xì kéo dài
+                    start = max(0, firstActive * win - keepHead)
+                    end = min(wav.size, (lastActive + 1) * win + keepTail)
                 }
             }
 
             val len = (end - start).coerceAtLeast(0)
             if (len == 0) return ShortArray(0)
 
-            // 15 ms cosine fade-in / fade-out (matches core_utils.py)
-            val fade = min((sr * 0.015f).roundToInt(), len / 2)
+            // 4. Peak Normalization: giữ biên độ tối đa <= 0.92f để phần bass +2.5 dB không làm vỡ tiếng
+            var maxAbs = 0f
+            for (i in 0 until len) {
+                val a = abs(wav[start + i])
+                if (a > maxAbs) maxAbs = a
+            }
+            val peakDivisor = if (maxAbs > PEAK_CEILING) maxAbs / PEAK_CEILING else 1.0f
+
+            // 5. Linear Fade-in / Fade-out 15 ms ở đầu & cuối đoạn -> Chuyển sang ShortArray (PCM 16-bit)
+            val fade = min((sr * (FADE_DURATION_MS / 1000f)).roundToInt(), len / 2)
             val pcm = ShortArray(len)
             for (i in 0 until len) {
-                var sample = wav[start + i]
+                var sample = wav[start + i] / peakDivisor
                 if (fade > 1) {
                     if (i < fade) {
-                        val t = i.toDouble() / (fade - 1).toDouble()
-                        sample *= (0.5 - 0.5 * cos(PI * t)).toFloat()
+                        sample *= i.toFloat() / (fade - 1).toFloat()
                     } else if (i >= len - fade) {
-                        val rem = (len - 1 - i).toDouble() / (fade - 1).toDouble()
-                        sample *= (0.5 - 0.5 * cos(PI * rem)).toFloat()
+                        sample *= (len - 1 - i).toFloat() / (fade - 1).toFloat()
                     }
                 }
-                val clamped = sample.coerceIn(-0.99f, 0.99f)
-                pcm[i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+                pcm[i] = (sample * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
             }
             return pcm
         }
 
         /**
-         * Gentle 2-band biquad EQ designed for 24 kHz audiobook speech:
-         * - Band 1: Peaking -1.5 dB @ 260 Hz (Q = 1.1) to remove boxy/muffled low-mid resonance.
-         * - Band 2: High-shelf +2.2 dB @ 3400 Hz (S = 0.75) for clear, airy consonant articulation.
-         * Followed by smooth peak protection if gain nudges peaks near 0 dBFS.
+         * Chuỗi Biquad EQ 3 dải chuẩn Audio EQ Cookbook ở 24000 Hz giúp giọng đọc ấm, dày và tự nhiên:
+         * - Tầng 1: High-Pass Filter 75.0 Hz, Q = 0.707 (triệt tiêu DC offset và tiếng ù siêu trầm).
+         * - Tầng 2: Low-Shelf Filter 180.0 Hz, Q = 0.707, gain = +2.5 dB (tăng độ ấm và độ dày giọng nói).
+         * - Tầng 3: High-Shelf Filter 4800.0 Hz, Q = 0.707, gain = -3.0 dB (làm dịu âm gió s/x/tr, giữ rõ phụ âm cuối).
          */
-        internal fun applyVoiceClarityEqInPlace(wav: FloatArray, sr: Int) {
-            if (wav.size < 8) return
-            // Band 1: Peaking EQ (-1.5 dB @ 260 Hz, Q = 1.1)
-            run {
-                val f0 = 260.0
-                val q = 1.1
-                val a = Math.pow(10.0, -1.5 / 40.0)
-                val w0 = 2.0 * PI * f0 / sr.toDouble()
-                val cosW0 = cos(w0)
-                val alpha = sin(w0) / (2.0 * q)
-                val b0 = 1.0 + alpha * a
-                val b1 = -2.0 * cosW0
-                val b2 = 1.0 - alpha * a
-                val a0 = 1.0 + alpha / a
-                val a1 = -2.0 * cosW0
-                val a2 = 1.0 - alpha / a
-                applyBiquadInPlace(wav, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-            }
-            // Band 2: High-shelf (+2.2 dB @ 3400 Hz, Q = 0.707)
-            run {
-                val f0 = 3400.0
-                val a = Math.pow(10.0, 2.2 / 40.0)
-                val w0 = 2.0 * PI * f0 / sr.toDouble()
-                val cosW0 = cos(w0)
-                val sinW0 = sin(w0)
-                val alpha = sinW0 / 2.0 * sqrt(2.0) // Butterworth shelf slope
-                val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-                val b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
-                val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
-                val b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
-                val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
-                val a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
-                val a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
-                applyBiquadInPlace(wav, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-            }
-            // Smooth peak ceiling at 0.96 so +2.2 dB shelf never clips loud transients
-            var peak = 0f
-            for (v in wav) {
-                val a = abs(v)
-                if (a > peak) peak = a
-            }
-            if (peak > 0.96f) {
-                val scale = 0.96f / peak
-                for (i in wav.indices) wav[i] *= scale
-            }
+        internal fun applyThreeBandWarmthEqInPlace(wav: FloatArray, sr: Int = DEFAULT_SAMPLE_RATE) {
+            if (wav.size < 8 || sr < 16_000) return
+            val stage1Hpf = BiquadFilter.highPass(
+                sampleRate = sr,
+                cutoffHz = EQ_HPF_FREQ_HZ,
+                q = EQ_HPF_Q
+            )
+            val stage2LowShelf = BiquadFilter.lowShelf(
+                sampleRate = sr,
+                cutoffHz = EQ_LOW_SHELF_FREQ_HZ,
+                q = EQ_LOW_SHELF_Q,
+                gainDb = EQ_LOW_SHELF_GAIN_DB
+            )
+            val stage3HighShelf = BiquadFilter.highShelf(
+                sampleRate = sr,
+                cutoffHz = EQ_HIGH_SHELF_FREQ_HZ,
+                q = EQ_HIGH_SHELF_Q,
+                gainDb = EQ_HIGH_SHELF_GAIN_DB
+            )
+            stage1Hpf.processInPlace(wav)
+            stage2LowShelf.processInPlace(wav)
+            stage3HighShelf.processInPlace(wav)
         }
 
-        private fun applyBiquadInPlace(
-            wav: FloatArray,
-            b0: Double,
-            b1: Double,
-            b2: Double,
-            a1: Double,
-            a2: Double
-        ) {
-            var z1 = 0.0
-            var z2 = 0.0
-            for (i in wav.indices) {
-                val x = wav[i].toDouble()
-                val y = b0 * x + z1
-                z1 = b1 * x - a1 * y + z2
-                z2 = b2 * x - a2 * y
-                wav[i] = y.toFloat()
-            }
+        internal fun applyVoiceClarityEqInPlace(wav: FloatArray, sr: Int) {
+            applyThreeBandWarmthEqInPlace(wav, sr)
         }
 
         fun loadConfigFromAssets(context: Context): Config {

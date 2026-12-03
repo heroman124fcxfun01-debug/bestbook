@@ -82,6 +82,33 @@ data class LibraryChapterContent(
     val paragraphs: List<String>
 )
 
+data class ReaderBookmarkItem(
+    val id: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val paragraphIndex: Int,
+    val excerpt: String,
+    val createdAtMillis: Long
+)
+
+data class ReaderNoteItem(
+    val id: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val paragraphIndex: Int,
+    val excerpt: String,
+    val noteText: String,
+    val createdAtMillis: Long
+)
+
+data class BookIllustrationItem(
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val paragraphIndex: Int,
+    val absolutePath: String,
+    val caption: String
+)
+
 enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     BOOK_BROWN("book_brown", "Giấy cổ điển"),
     WARM_CREAM("warm_cream", "Giấy vàng ấm"),
@@ -1425,6 +1452,196 @@ class LibraryManager(
         }
     }
 
+    fun loadBookBookmarks(bookId: String): List<ReaderBookmarkItem> {
+        val raw = loadBookBookmarksJson(bookId)
+        return runCatching {
+            val arr = JSONArray(raw)
+            val result = ArrayList<ReaderBookmarkItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
+                result.add(
+                    ReaderBookmarkItem(
+                        id = id,
+                        chapterIndex = obj.optInt("chapterIndex", 0).coerceAtLeast(0),
+                        chapterTitle = obj.optString("chapterTitle").ifBlank { "Chương ${obj.optInt("chapterIndex", 0) + 1}" },
+                        paragraphIndex = obj.optInt("paragraphIndex", 0).coerceAtLeast(0),
+                        excerpt = obj.optString("excerpt"),
+                        createdAtMillis = obj.optLong("createdAtMillis", 0L)
+                    )
+                )
+            }
+            result.sortedByDescending { it.createdAtMillis }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveBookBookmarks(bookId: String, bookmarks: List<ReaderBookmarkItem>) {
+        val arr = JSONArray()
+        bookmarks.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("chapterIndex", item.chapterIndex)
+                    put("chapterTitle", item.chapterTitle)
+                    put("paragraphIndex", item.paragraphIndex)
+                    put("excerpt", item.excerpt)
+                    put("createdAtMillis", item.createdAtMillis)
+                }
+            )
+        }
+        saveBookBookmarksJson(bookId, arr.toString())
+    }
+
+    fun loadBookNotes(bookId: String): List<ReaderNoteItem> {
+        val file = File(File(booksRootDir, bookId), NOTES_FILE_NAME)
+        if (!file.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            val result = ArrayList<ReaderNoteItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
+                result.add(
+                    ReaderNoteItem(
+                        id = id,
+                        chapterIndex = obj.optInt("chapterIndex", 0).coerceAtLeast(0),
+                        chapterTitle = obj.optString("chapterTitle").ifBlank { "Chương ${obj.optInt("chapterIndex", 0) + 1}" },
+                        paragraphIndex = obj.optInt("paragraphIndex", 0).coerceAtLeast(0),
+                        excerpt = obj.optString("excerpt"),
+                        noteText = obj.optString("noteText"),
+                        createdAtMillis = obj.optLong("createdAtMillis", 0L)
+                    )
+                )
+            }
+            result.sortedByDescending { it.createdAtMillis }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveBookNotes(bookId: String, notes: List<ReaderNoteItem>) {
+        val bookDir = File(booksRootDir, bookId)
+        if (!bookDir.exists()) return
+        val arr = JSONArray()
+        notes.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("chapterIndex", item.chapterIndex)
+                    put("chapterTitle", item.chapterTitle)
+                    put("paragraphIndex", item.paragraphIndex)
+                    put("excerpt", item.excerpt)
+                    put("noteText", item.noteText)
+                    put("createdAtMillis", item.createdAtMillis)
+                }
+            )
+        }
+        runCatching {
+            File(bookDir, NOTES_FILE_NAME).writeText(arr.toString(), Charsets.UTF_8)
+        }
+    }
+
+    /**
+     * Extracts all inline illustrations across all chapters of [book] (plus cover image if present)
+     * for the 4-tab Reader TOC "Hình ảnh" gallery.
+     */
+    fun extractBookIllustrations(
+        book: LibraryBook,
+        toc: List<LibraryChapterMeta>
+    ): List<BookIllustrationItem> {
+        val result = ArrayList<BookIllustrationItem>()
+        val seenPaths = HashSet<String>()
+
+        // Include book cover first if it exists on disk (matching gallery reference)
+        val coverPath = book.coverPath
+        if (!coverPath.isNullOrBlank()) {
+            val coverFile = File(coverPath)
+            if (coverFile.isFile && coverFile.length() > 0L && seenPaths.add(coverFile.absolutePath)) {
+                val introTitle = toc.firstOrNull()?.title?.ifBlank { "Bìa sách" } ?: "Bìa sách"
+                result.add(
+                    BookIllustrationItem(
+                        chapterIndex = 0,
+                        chapterTitle = introTitle,
+                        paragraphIndex = 0,
+                        absolutePath = coverFile.absolutePath,
+                        caption = book.title
+                    )
+                )
+            }
+        }
+
+        // Scan every chapter for embedded [[IMG:path|caption]] tokens
+        for (meta in toc) {
+            val content = loadChapterContent(book.id, meta)
+            content.paragraphs.forEachIndexed { paraIdx, para ->
+                val img = ReaderMediaToken.parseImageParagraph(para) ?: return@forEachIndexed
+                val imgFile = File(img.absolutePath)
+                if (imgFile.isFile && imgFile.length() > 0L) {
+                    val key = "${meta.index}|${imgFile.absolutePath}"
+                    if (seenPaths.add(key)) {
+                        seenPaths.add(imgFile.absolutePath)
+                        result.add(
+                            BookIllustrationItem(
+                                chapterIndex = meta.index,
+                                chapterTitle = content.title.ifBlank { meta.title },
+                                paragraphIndex = paraIdx,
+                                absolutePath = imgFile.absolutePath,
+                                caption = img.caption
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Fallback: any extracted image files inside books/<id>/images not already listed
+        val imagesDir = File(File(booksRootDir, book.id), IMAGES_SUBDIR)
+        if (imagesDir.isDirectory) {
+            imagesDir.listFiles()
+                ?.filter { it.isFile && it.length() > 0L }
+                ?.sortedBy { it.name.lowercase() }
+                ?.forEach { file ->
+                    if (seenPaths.add(file.absolutePath)) {
+                        result.add(
+                            BookIllustrationItem(
+                                chapterIndex = 0,
+                                chapterTitle = book.title,
+                                paragraphIndex = 0,
+                                absolutePath = file.absolutePath,
+                                caption = file.nameWithoutExtension
+                            )
+                        )
+                    }
+                }
+        }
+
+        return result
+    }
+
+    /**
+     * Computes display storage size in bytes for a library book (prefers original archived source file,
+     * falls back to total directory size so every entry in "Kho sách — Cần xử lý" shows an accurate size).
+     */
+    fun getBookStorageSizeBytes(book: LibraryBook): Long {
+        val bookDir = File(booksRootDir, book.id)
+        if (!bookDir.exists()) return 0L
+        val sourceExt = InputFileType.entries
+            .firstOrNull { it.label.equals(book.sourceType, ignoreCase = true) }
+            ?.extension
+        if (sourceExt != null) {
+            val exactSource = File(bookDir, "source.$sourceExt")
+            if (exactSource.isFile && exactSource.length() > 0L) {
+                return exactSource.length()
+            }
+        }
+        val epubSource = File(bookDir, SOURCE_EPUB_FILE_NAME)
+        if (epubSource.isFile && epubSource.length() > 0L) return epubSource.length()
+        val pdfSource = File(bookDir, SOURCE_PDF_FILE_NAME)
+        if (pdfSource.isFile && pdfSource.length() > 0L) return pdfSource.length()
+
+        return runCatching {
+            bookDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
     @Synchronized
     fun createCollection(rawName: String, nowMillis: Long = System.currentTimeMillis()): List<BookCollection> {
         val cleanName = rawName.trim()
@@ -2047,6 +2264,7 @@ class LibraryManager(
         private const val SOURCE_PDF_FILE_NAME = "source.pdf"
         private const val BOOK_MD5_FILE_NAME = "book_md5.txt"
         private const val BOOKMARKS_FILE_NAME = "bookmarks.json"
+        private const val NOTES_FILE_NAME = "notes.json"
         private const val CHARACTER_VOICES_FILE_NAME = "character_voices.json"
         private const val SCANNED_CHARACTERS_FILE_NAME = "scanned_characters.json"
         private const val CUSTOM_FONTS_SUBDIR = "custom_fonts"

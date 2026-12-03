@@ -80,9 +80,9 @@ object ReaderPaperTextureCache {
             hasProceduralGrain = false
         )
         ReaderPaperTheme.VINTAGE_FLORAL -> ReaderPaperPalette(
-            bgColor = Color(0xFFDDC088),
-            inkColor = Color(0xFF23160A),
-            vignetteColor = Color(0xFF4B3214),
+            bgColor = Color(0xFFDFD2B8),
+            inkColor = Color(0xFF282017),
+            vignetteColor = Color(0xFF56432B),
             isDark = false,
             hasProceduralGrain = false
         )
@@ -94,9 +94,9 @@ object ReaderPaperTextureCache {
             hasProceduralGrain = false
         )
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> ReaderPaperPalette(
-            bgColor = Color(0xFFE7CA8C),
-            inkColor = Color(0xFF26190B),
-            vignetteColor = Color(0xFF543C18),
+            bgColor = Color(0xFFECE3CE),
+            inkColor = Color(0xFF241D14),
+            vignetteColor = Color(0xFF594930),
             isDark = false,
             hasProceduralGrain = false
         )
@@ -115,9 +115,9 @@ object ReaderPaperTextureCache {
             hasProceduralGrain = false
         )
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> ReaderPaperPalette(
-            bgColor = Color(0xFFEDE1C8),
-            inkColor = Color(0xFF23180D),
-            vignetteColor = Color(0xFF4A3820),
+            bgColor = Color(0xFFDDC397),
+            inkColor = Color(0xFF2C2318),
+            vignetteColor = Color(0xFF5A3D1D),
             isDark = false,
             hasProceduralGrain = false
         )
@@ -283,10 +283,11 @@ fun ReaderPaperBackgroundLayer(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                // Ultra-light matte veil keeps floral damask subtle so dark ink stays crisp
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x28FFF8EA))
+                        .background(Color(0x14F8F2E4))
                 )
             }
 
@@ -314,7 +315,7 @@ fun ReaderPaperBackgroundLayer(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x1EFFF8E7))
+                        .background(Color(0x0CFDF8EB))
                 )
             }
 
@@ -358,10 +359,11 @@ fun ReaderPaperBackgroundLayer(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                // Gentle bright veil preserves authentic antique tan paper while keeping text contrast sharp
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x14FFFBF2))
+                        .background(Color(0x1AFDF4E2))
                 )
             }
 

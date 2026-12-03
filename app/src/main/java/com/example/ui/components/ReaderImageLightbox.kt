@@ -143,17 +143,11 @@ fun ReaderInlineImageCard(
                     .clip(RoundedCornerShape(8.dp))
                     .border(1.dp, inkColor.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
                     .background(Color.White.copy(alpha = 0.94f))
-                    .pointerInput(entry) {
-                        detectTapGestures(
-                            onTap = { onOpenZoom(entry) },
-                            onDoubleTap = { onOpenZoom(entry) }
-                        )
-                    }
                     .testTag("reader_inline_image")
             ) {
                 Image(
                     bitmap = bmp,
-                    contentDescription = entry.caption.ifBlank { "Hình minh họa trong sách — chạm để phóng to" },
+                    contentDescription = entry.caption.ifBlank { "Hình minh họa trong sách" },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -161,30 +155,25 @@ fun ReaderInlineImageCard(
                         .aspectRatio(aspectRatio, matchHeightConstraintsFirst = false)
                 )
 
-                // Subtle bottom-end zoom hint badge
+                // Dedicated compact corner zoom icon button: ONLY tapping this button opens full-screen zoom.
+                // All other touches on the image pass straight through so left/right edge taps turn pages smoothly.
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xB318181B),
+                    onClick = { onOpenZoom(entry) },
+                    shape = CircleShape,
+                    color = Color(0xCC18181B),
+                    shadowElevation = 3.dp,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
+                        .align(Alignment.TopEnd)
                         .padding(8.dp)
+                        .size(36.dp)
+                        .testTag("reader_inline_image_zoom_button")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.ZoomIn,
                             contentDescription = "Phóng to hình ảnh",
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "Phóng to",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }

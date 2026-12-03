@@ -97,6 +97,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
      */
     fun playChapterQueue(
         items: List<ChapterParagraphItem>,
+        bookId: String? = null,
         steps: Int,
         cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
         clarityBoost: Boolean = true,
@@ -140,9 +141,13 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                 val channel = Channel<RenderedChapterChunk>(capacity = CHAPTER_PREFETCH_CAPACITY)
 
                 coroutineScope {
-                    // Producer chạy ngầm trên Dispatchers.IO: tách cụm 10–14 từ & tổng hợp sẵn vào hàng đợi
+                    // Producer chạy ngầm trên Dispatchers.IO:
+                    // Áp dụng "Sửa cách đọc" trên cửa sổ đệm nhỏ 1–2 câu trong RAM, giải phóng ngay sau khi đọc,
+                    // đồng thời giữ nguyên 100% văn bản gốc để đồng bộ highlight trên màn hình đọc.
                     val producer = launch(Dispatchers.IO) {
                         val voiceCache = HashMap<String, VieNeuVoiceData>(4)
+                        var pronunciationRevision = PronunciationDictionaryManager.currentRevision()
+                        var pronunciationWindow = PronunciationDictionaryManager.createWindowForBook(appContext, bookId)
                         try {
                             for (item in items) {
                                 if (!isActive || cancelFlag.get()) return@launch
@@ -167,7 +172,23 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                     val rawSentence = item.sentences[sentIdx].trim()
                                     if (rawSentence.isEmpty()) continue
 
-                                    val smartChunks = buildSmartSubChunksForSentence(rawSentence)
+                                    // Tự động cập nhật quy tắc "Sửa cách đọc" nếu người dùng vừa thêm/sửa/xóa khi đang nghe
+                                    val latestRev = PronunciationDictionaryManager.currentRevision()
+                                    if (latestRev != pronunciationRevision) {
+                                        pronunciationWindow.clear()
+                                        pronunciationWindow = PronunciationDictionaryManager.createWindowForBook(appContext, bookId)
+                                        pronunciationRevision = latestRev
+                                    }
+
+                                    // Biến đổi chỉ trên cửa sổ đệm 1–2 câu (không chạm vào chữ hiển thị gốc rawSentence)
+                                    val spokenSentence = pronunciationWindow.consumeWithLookahead(
+                                        paragraphIndex = item.paragraphIndex,
+                                        sentences = item.sentences,
+                                        sentenceIndex = sentIdx
+                                    )
+                                    if (spokenSentence.isBlank()) continue
+
+                                    val smartChunks = buildSmartSubChunksForSentence(spokenSentence)
                                     if (smartChunks.isEmpty()) continue
 
                                     val isLastSentenceOfParagraph = sentIdx == item.sentences.lastIndex
@@ -209,6 +230,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                         } catch (t: Throwable) {
                             channel.close(t)
                             return@launch
+                        } finally {
+                            pronunciationWindow.clear()
                         }
                         channel.close()
                     }
@@ -485,6 +508,41 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         }
         playSentences(
             sentences = listOf(sampleText),
+            sentenceIndexOffset = 0,
+            voiceName = voiceName,
+            steps = steps,
+            cfg = cfg,
+            clarityBoost = clarityBoost,
+            speed = speed,
+            sentencePauseMs = VieNeuTextNormalizer.SENTENCE_PAUSE_MS,
+            onSynthesizingChanged = onSynthesizingChanged,
+            onSentenceStarted = { _, _ -> },
+            onCompleted = onCompleted,
+            onError = onError
+        )
+    }
+
+    /**
+     * Đọc thử trực tiếp một cụm từ tùy chọn (dùng cho nút nghe thử ▶ trong bảng "Sửa cách đọc").
+     */
+    fun previewCustomText(
+        text: String,
+        voiceName: String,
+        steps: Int,
+        cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
+        clarityBoost: Boolean = true,
+        speed: Float,
+        onSynthesizingChanged: (Boolean) -> Unit,
+        onCompleted: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            onCompleted()
+            return
+        }
+        playSentences(
+            sentences = listOf(clean),
             sentenceIndexOffset = 0,
             voiceName = voiceName,
             steps = steps,

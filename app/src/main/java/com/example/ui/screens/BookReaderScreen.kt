@@ -98,11 +98,14 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -147,6 +150,8 @@ import androidx.core.content.ContextCompat
 import android.net.Uri
 import com.example.R
 import com.example.audio.AmbientSoundTrack
+import com.example.audio.vieneu.PronunciationDictionaryManager
+import com.example.audio.vieneu.PronunciationScope
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.audio.vieneu.VieNeuVoiceRepository
@@ -176,6 +181,7 @@ import com.example.ui.components.ComicImageReaderView
 import com.example.ui.components.NativePdfReaderView
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.PronunciationDictionarySheetContent
 import com.example.ui.components.ReaderAudioSettingsSheetContent
 import com.example.ui.components.ReaderImageCache
 import com.example.ui.components.ReaderImageLightboxDialog
@@ -355,7 +361,28 @@ fun BookReaderScreen(
     var showAudioBar by remember { mutableStateOf(false) }
     var isTtsReadingModeActive by remember { mutableStateOf(false) }
     var showAudioSettingsSheet by remember { mutableStateOf(false) }
+    var showPronunciationSheet by remember { mutableStateOf(false) }
     var showPillVoicePickerSheet by remember { mutableStateOf(false) }
+
+    val allPronunciationRules by PronunciationDictionaryManager.rulesFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            PronunciationDictionaryManager.ensureLoaded(context)
+        }
+    }
+    val currentBookId = activeBook?.id
+    val bookPronunciationRules = remember(allPronunciationRules, currentBookId) {
+        if (currentBookId.isNullOrBlank()) {
+            emptyList()
+        } else {
+            allPronunciationRules.filter {
+                it.scope == PronunciationScope.THIS_BOOK && it.bookId == currentBookId
+            }
+        }
+    }
+    val globalPronunciationRules = remember(allPronunciationRules) {
+        allPronunciationRules.filter { it.scope == PronunciationScope.ALL_BOOKS }
+    }
     var zoomedImageEntry by remember { mutableStateOf<ReaderMediaToken.ImageEntry?>(null) }
     var paragraphActionTarget by remember { mutableStateOf<Int?>(null) }
     var pendingNoteTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
@@ -659,6 +686,10 @@ fun BookReaderScreen(
     BackHandler {
         when {
             zoomedImageEntry != null -> zoomedImageEntry = null
+            showPronunciationSheet -> {
+                BookAudioPlaybackService.stopPreview(context)
+                showPronunciationSheet = false
+            }
             showPillVoicePickerSheet -> showPillVoicePickerSheet = false
             showAudioSettingsSheet -> {
                 showAudioSettingsSheet = false
@@ -1744,10 +1775,80 @@ fun BookReaderScreen(
                     onUpdateVieNeuCloneVoiceName = onUpdateVieNeuCloneVoiceName,
                     onCreateClonedVieNeuVoice = onCreateClonedVieNeuVoice,
                     onSaveClonedVieNeuVoice = onSaveClonedVieNeuVoice,
+                    pronunciationRuleCount = bookPronunciationRules.size + globalPronunciationRules.size,
+                    onOpenPronunciationDictionary = {
+                        BookAudioPlaybackService.stopPreview(context)
+                        showPronunciationSheet = true
+                    },
                     onClose = {
                         BookAudioPlaybackService.stopPreview(context)
                         showAudioSettingsSheet = false
                         onHideCharacterPicker()
+                    }
+                )
+            }
+        }
+    }
+
+    // 6.5 Cửa sổ trượt từ dưới lên "Sửa cách đọc" (Pronunciation Dictionary)
+    if (showPronunciationSheet) {
+        val pronunciationSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val isDarkSheet = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.red < 0.25f
+        val sheetContainerColor = if (isDarkSheet) Color(0xFF18181B) else Color(0xFFF2F2F7)
+        ModalBottomSheet(
+            onDismissRequest = {
+                BookAudioPlaybackService.stopPreview(context)
+                showPronunciationSheet = false
+            },
+            sheetState = pronunciationSheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = sheetContainerColor,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(
+                    color = if (isDarkSheet) Color(0xFF52525B) else Color(0xFFC7C7CC)
+                )
+            }
+        ) {
+            val currentDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = currentDensity.density,
+                    fontScale = currentDensity.fontScale.coerceAtMost(1.0f)
+                )
+            ) {
+                PronunciationDictionarySheetContent(
+                    bookId = currentBookId,
+                    bookRules = bookPronunciationRules,
+                    globalRules = globalPronunciationRules,
+                    isPreviewingPhrase = audioPlaybackState.activePreviewTag == BookAudioPlaybackService.PRONUNCIATION_PREVIEW_TAG,
+                    isSynthesizingPreview = audioPlaybackState.isSynthesizingAi,
+                    onSaveRule = { sourceText, spokenText, scope, editingRuleId ->
+                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            PronunciationDictionaryManager.upsertRule(
+                                context = context,
+                                sourceText = sourceText,
+                                spokenText = spokenText,
+                                scope = scope,
+                                bookId = currentBookId,
+                                editingRuleId = editingRuleId
+                            )
+                        }
+                    },
+                    onDeleteRule = { ruleId ->
+                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            PronunciationDictionaryManager.deleteRule(context, ruleId)
+                        }
+                    },
+                    onPreviewPhrase = { phrase ->
+                        BookAudioPlaybackService.previewPronunciationPhrase(
+                            context = context,
+                            phraseText = phrase
+                        )
+                    },
+                    onClose = {
+                        BookAudioPlaybackService.stopPreview(context)
+                        showPronunciationSheet = false
                     }
                 )
             }

@@ -1205,6 +1205,27 @@ class LibraryManager(
                 paragraphs = listOf("(Không tìm thấy tệp nội dung chương này.)")
             )
         }
+        val bookImagesDir = File(File(booksRootDir, bookId), IMAGES_SUBDIR)
+        var lazyImageIndex: Map<String, String>? = null
+        fun resolveChapterImagePath(rawPath: String): String? {
+            val direct = File(rawPath)
+            if (com.example.pipeline.EpubImagePathResolver.isDecodableImageFile(direct)) {
+                return direct.absolutePath
+            }
+            if (!bookImagesDir.isDirectory) return null
+            val idx = lazyImageIndex ?: buildLocalImageDirIndex(bookImagesDir).also { lazyImageIndex = it }
+            val resolved = com.example.pipeline.EpubImagePathResolver.resolveFromIndex(
+                rawSrc = rawPath,
+                chapterRelativeDir = "OEBPS/Text",
+                index = idx
+            ) ?: return null
+            val resolvedFile = File(resolved)
+            return if (com.example.pipeline.EpubImagePathResolver.isDecodableImageFile(resolvedFile)) {
+                resolvedFile.absolutePath
+            } else {
+                null
+            }
+        }
         return runCatching {
             val obj = JSONObject(chapFile.readText(Charsets.UTF_8))
             val title = ReaderMediaToken.normalizeUnicodeNfc(obj.optString("title").ifBlank { chapterMeta.title })
@@ -1213,12 +1234,17 @@ class LibraryManager(
             for (i in 0 until arr.length()) {
                 val raw = arr.optString(i).trim()
                 if (raw.isNotEmpty()) {
-                    val normalized = if (ReaderMediaToken.isImageParagraph(raw)) {
-                        raw
+                    if (ReaderMediaToken.isImageParagraph(raw)) {
+                        val parsed = ReaderMediaToken.parseImageParagraph(raw)
+                        if (parsed != null) {
+                            val validPath = resolveChapterImagePath(parsed.absolutePath)
+                            if (validPath != null) {
+                                paragraphs.add(ReaderMediaToken.formatImageToken(validPath, parsed.caption))
+                            }
+                        }
                     } else {
-                        ReaderMediaToken.normalizeUnicodeNfc(raw)
+                        paragraphs.add(ReaderMediaToken.normalizeUnicodeNfc(raw))
                     }
-                    paragraphs.add(normalized)
                 }
             }
             LibraryChapterContent(
@@ -2426,11 +2452,13 @@ class LibraryManager(
 
         /**
          * Extracts readable paragraphs AND preserved embedded images (`[[IMG:path|caption]]`)
-         * in exact DOM order, resolving relative EPUB/PDF `src` paths against [imageFileMap].
+         * in exact DOM order, resolving relative EPUB/PDF `src` paths (`../`, `./`, `OEBPS/Images/`, `%20`, case)
+         * against [imageFileMap].
          */
         fun extractParagraphsWithImagesFromXhtmlFile(
             file: File,
-            imageFileMap: Map<String, String>
+            imageFileMap: Map<String, String>,
+            chapterRelativeDir: String = "OEBPS/Text"
         ): List<String> {
             if (!file.exists()) return emptyList()
             val doc = Jsoup.parse(file, "UTF-8")
@@ -2438,10 +2466,30 @@ class LibraryManager(
                 return com.example.pipeline.EpubXhtmlTextExtractor.extractParagraphs(doc)
             }
             return com.example.pipeline.EpubXhtmlTextExtractor.extractParagraphsWithImages(doc) { rawSrc ->
-                val decoded = runCatching { java.net.URLDecoder.decode(rawSrc, "UTF-8") }.getOrDefault(rawSrc)
-                val baseName = decoded.substringAfterLast('/').substringBefore('?').substringBefore('#')
-                imageFileMap[baseName] ?: imageFileMap[baseName.lowercase()]
+                com.example.pipeline.EpubImagePathResolver.resolveFromIndex(
+                    rawSrc = rawSrc,
+                    chapterRelativeDir = chapterRelativeDir,
+                    index = imageFileMap
+                )
             }
+        }
+
+        private fun buildLocalImageDirIndex(imagesDir: File): Map<String, String> {
+            if (!imagesDir.exists() || !imagesDir.isDirectory) return emptyMap()
+            val map = LinkedHashMap<String, String>()
+            imagesDir.walkTopDown()
+                .filter { it.isFile && it.length() > 0L }
+                .forEach { file ->
+                    val rel = runCatching { file.relativeTo(imagesDir).path.replace('\\', '/') }
+                        .getOrDefault(file.name)
+                    com.example.pipeline.EpubImagePathResolver.indexImagePath(
+                        index = map,
+                        relativePathFromRoot = "OEBPS/Images/$rel",
+                        value = file.absolutePath,
+                        opfBaseRelativeDir = "OEBPS"
+                    )
+                }
+            return map
         }
 
         private fun copyBookImagesToPermanentDir(
@@ -2451,14 +2499,30 @@ class LibraryManager(
             if (!sourceDir.exists() || !sourceDir.isDirectory) return emptyMap()
             destImagesDir.mkdirs()
             val map = LinkedHashMap<String, String>()
-            sourceDir.listFiles()
-                ?.filter { it.isFile && it.length() > 0L }
-                ?.forEach { src ->
-                    val dest = File(destImagesDir, src.name)
+            val usedDestNames = HashSet<String>()
+            sourceDir.walkTopDown()
+                .filter { it.isFile && it.length() > 0L }
+                .sortedBy { it.relativeTo(sourceDir).path }
+                .forEach { src ->
+                    if (!com.example.pipeline.EpubImagePathResolver.isDecodableImageFile(src)) {
+                        return@forEach
+                    }
+                    val relPath = runCatching { src.relativeTo(sourceDir).path.replace('\\', '/') }
+                        .getOrDefault(src.name)
+                    var destName = src.name
+                    if (!usedDestNames.add(destName.lowercase())) {
+                        destName = relPath.replace('/', '_')
+                        usedDestNames.add(destName.lowercase())
+                    }
+                    val dest = File(destImagesDir, destName)
                     runCatching {
                         src.copyTo(dest, overwrite = true)
-                        map[src.name] = dest.absolutePath
-                        map[src.name.lowercase()] = dest.absolutePath
+                        com.example.pipeline.EpubImagePathResolver.indexImagePath(
+                            index = map,
+                            relativePathFromRoot = "OEBPS/Images/$relPath",
+                            value = dest.absolutePath,
+                            opfBaseRelativeDir = "OEBPS"
+                        )
                     }
                 }
             return map

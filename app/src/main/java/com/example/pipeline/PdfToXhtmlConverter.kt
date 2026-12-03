@@ -7,8 +7,11 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
@@ -17,6 +20,9 @@ import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
+
+// ==================== PHẦN 4: NHẬP & ĐÓNG GÓI SÁCH (Import EPUB, PDF, TXT, MOBI, AZW3, FB2, CBZ, CBR và lưu tệp) ====================
 
 object PdfToXhtmlConverter {
 
@@ -30,8 +36,26 @@ object PdfToXhtmlConverter {
     private val sentenceTerminalChars = setOf('.', '!', '?', ':', ';', '…', '”', '"', '»', ')', ']')
 
     private const val MIN_IMAGE_EDGE_PX = 48
-    private const val MAX_RENDER_PAGE_WIDTH_PX = 1280
-    private const val MAX_STORED_IMAGE_EDGE_PX = 1800
+    private const val MIN_HIGH_RES_RENDER_WIDTH_PX = 1800
+    private const val MAX_STORED_IMAGE_EDGE_PX = 2400
+
+    private val SPECIAL_COLOR_SPACES = setOf(
+        "DeviceCMYK",
+        "DeviceN",
+        "Separation",
+        "Indexed"
+    )
+
+    private val SPECIAL_IMAGE_FILTERS = setOf(
+        "JPXDecode",
+        "JBIG2Decode",
+        "CCITTFaxDecode"
+    )
+
+    private data class PageImageExtractionResult(
+        val savedFileNames: List<String>,
+        val needsPdfRendererFallback: Boolean
+    )
 
     private sealed class ChapterBlock {
         data class Text(val content: String) : ChapterBlock()
@@ -51,6 +75,12 @@ object PdfToXhtmlConverter {
         val imagesDir = (outputImagesDir ?: File(outputTextDir.parentFile ?: outputTextDir, "Images")).apply {
             mkdirs()
         }
+
+        // Độ phân giải render tối thiểu gấp 2x chiều rộng màn hình (sắc nét cho biểu đồ & hình minh họa PDF)
+        val screenWidthPx = runCatching {
+            context.applicationContext.resources.displayMetrics.widthPixels
+        }.getOrDefault(1080).coerceAtLeast(900)
+        val targetRenderWidthPx = (screenWidthPx * 2).coerceIn(MIN_HIGH_RES_RENDER_WIDTH_PX, MAX_STORED_IMAGE_EDGE_PX)
 
         val rendererPfd = runCatching {
             ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -105,7 +135,7 @@ object PdfToXhtmlConverter {
                 val repeatingHeaders = topLineFreq.filterValues { it >= repeatThreshold }.keys
                 val repeatingFooters = bottomLineFreq.filterValues { it >= repeatThreshold }.keys
 
-                // Pass 2: Stream page-by-page, extract text AND embedded images/diagrams in order
+                // Pass 2: Stream page-by-page, extract text AND crisp illustrations/diagrams
                 val chapters = mutableListOf<ChapterDescriptor>()
                 var currentChapterTitle = bookTitle
                 val currentBlocks = mutableListOf<ChapterBlock>()
@@ -195,40 +225,65 @@ object PdfToXhtmlConverter {
                         }
                     }
 
-                    // Extract embedded illustrations, charts, and diagrams from this PDF page
+                    // Trích xuất hình minh họa / biểu đồ từ trang PDF:
+                    // Nếu gặp ảnh nén đặc biệt (CMYK, JPEG2000, JBIG2, mặt nạ alpha, vector) hoặc bóc ảnh thô lỗi,
+                    // dùng trực tiếp Android PdfRenderer để render trang thành PNG độ phân giải cao (>= 2x màn hình).
                     val page = document.getPage(pageNum - 1)
-                    val extractedOnPage = extractPageEmbeddedImages(
+                    val extraction = extractPageEmbeddedImages(
                         resources = page.resources,
                         imagesDir = imagesDir,
                         pageNum = pageNum,
                         nextIndex = { ++globalImageIndex }
                     )
 
-                    if (extractedOnPage.isNotEmpty()) {
-                        flushParagraph()
-                        extractedOnPage.forEach { fileName ->
-                            currentBlocks.add(
-                                ChapterBlock.Image(
-                                    relativeHref = "../Images/$fileName",
-                                    caption = "Hình minh họa — Trang $pageNum"
-                                )
+                    val hasVisualVectors = extraction.savedFileNames.isEmpty() &&
+                        (nonEmptyTextChars < 35 || pageHasSignificantVectorGraphics(page))
+
+                    if (extraction.needsPdfRendererFallback || hasVisualVectors) {
+                        val renderedName = if (pdfRenderer != null && pageNum - 1 < pdfRenderer.pageCount) {
+                            renderPdfPageToCrispPng(
+                                renderer = pdfRenderer,
+                                pageIndex = pageNum - 1,
+                                imagesDir = imagesDir,
+                                pageNum = pageNum,
+                                imageSeq = ++globalImageIndex,
+                                targetWidthPx = targetRenderWidthPx
                             )
+                        } else {
+                            null
                         }
-                    } else if (nonEmptyTextChars < 35 && pdfRenderer != null && pageNum - 1 < pdfRenderer.pageCount) {
-                        // Full-page vector diagram, chart, or scanned illustration page -> render crisply
-                        val renderedName = renderPdfPageToImage(
-                            renderer = pdfRenderer,
-                            pageIndex = pageNum - 1,
-                            imagesDir = imagesDir,
-                            pageNum = pageNum,
-                            imageSeq = ++globalImageIndex
-                        )
+
                         if (renderedName != null) {
+                            // Nếu đã render trọn trang sắc nét bằng PdfRenderer khi bóc ảnh thô lỗi/CMYK/vector,
+                            // xóa các ảnh lẻ một phần (nếu có) để tránh lặp hình trên cùng trang.
+                            extraction.savedFileNames.forEach { partial ->
+                                runCatching { File(imagesDir, partial).delete() }
+                            }
                             flushParagraph()
                             currentBlocks.add(
                                 ChapterBlock.Image(
                                     relativeHref = "../Images/$renderedName",
-                                    caption = "Trang hình minh họa $pageNum"
+                                    caption = ""
+                                )
+                            )
+                        } else if (extraction.savedFileNames.isNotEmpty()) {
+                            flushParagraph()
+                            extraction.savedFileNames.forEach { fileName ->
+                                currentBlocks.add(
+                                    ChapterBlock.Image(
+                                        relativeHref = "../Images/$fileName",
+                                        caption = ""
+                                    )
+                                )
+                            }
+                        }
+                    } else if (extraction.savedFileNames.isNotEmpty()) {
+                        flushParagraph()
+                        extraction.savedFileNames.forEach { fileName ->
+                            currentBlocks.add(
+                                ChapterBlock.Image(
+                                    relativeHref = "../Images/$fileName",
+                                    caption = ""
                                 )
                             )
                         }
@@ -265,34 +320,58 @@ object PdfToXhtmlConverter {
         pageNum: Int,
         nextIndex: () -> Int,
         visitedForms: MutableSet<Any> = HashSet()
-    ): List<String> {
-        if (resources == null) return emptyList()
+    ): PageImageExtractionResult {
+        if (resources == null) return PageImageExtractionResult(emptyList(), false)
         val savedNames = mutableListOf<String>()
-        val xObjectNames = runCatching { resources.xObjectNames }.getOrNull() ?: return emptyList()
+        var needsFallback = false
+        val xObjectNames = runCatching { resources.xObjectNames }.getOrNull()
+            ?: return PageImageExtractionResult(emptyList(), false)
 
         for (name in xObjectNames) {
-            val xObject = runCatching { resources.getXObject(name) }.getOrNull() ?: continue
+            val xObject = runCatching { resources.getXObject(name) }.getOrNull()
+            if (xObject == null) {
+                needsFallback = true
+                continue
+            }
             when (xObject) {
                 is PDImageXObject -> {
                     if (xObject.width < MIN_IMAGE_EDGE_PX || xObject.height < MIN_IMAGE_EDGE_PX) {
                         continue
                     }
-                    // Skip tiny decorative horizontal rules / thin bars
+                    // Bỏ qua đường kẻ ngang/dọc trang trí quá mỏng
                     val aspect = xObject.width.toFloat() / xObject.height.coerceAtLeast(1).toFloat()
                     if (aspect > 18f || aspect < 0.055f) continue
 
-                    val bitmap = runCatching { xObject.image }.getOrNull() ?: continue
+                    // Phát hiện ảnh nén đặc biệt (CMYK, JPEG2000, JBIG2, mặt nạ alpha/stencil)
+                    // để ưu tiên render trực tiếp qua PdfRenderer tránh vỡ màu hoặc khung xanh thay thế
+                    if (requiresPdfRendererDecoding(xObject)) {
+                        needsFallback = true
+                        continue
+                    }
+
+                    val bitmap = runCatching { xObject.image }.getOrNull()
+                    if (bitmap == null) {
+                        needsFallback = true
+                        continue
+                    }
                     try {
+                        // Loại bỏ mảng màu đơn sắc hoặc dải màu nền phẳng không có chi tiết minh họa thật
+                        if (isUniformOrFlatGradientBitmap(bitmap)) {
+                            needsFallback = true
+                            continue
+                        }
                         val seq = nextIndex()
                         val scaled = downscaleIfHuge(bitmap)
-                        val fileName = "pdf_p%04d_%04d.jpg".format(pageNum, seq)
+                        val fileName = "pdf_p%04d_%04d.png".format(pageNum, seq)
                         val outFile = File(imagesDir, fileName)
-                        val saved = saveBitmapCrisp(scaled, outFile)
+                        val saved = saveBitmapCrispPng(scaled, outFile)
                         if (scaled !== bitmap) {
                             scaled.recycle()
                         }
                         if (saved) {
                             savedNames.add(fileName)
+                        } else {
+                            needsFallback = true
                         }
                     } finally {
                         if (!bitmap.isRecycled) {
@@ -303,49 +382,214 @@ object PdfToXhtmlConverter {
                 is PDFormXObject -> {
                     val key = xObject.cosObject
                     if (visitedForms.add(key)) {
-                        savedNames.addAll(
-                            extractPageEmbeddedImages(
-                                resources = xObject.resources,
-                                imagesDir = imagesDir,
-                                pageNum = pageNum,
-                                nextIndex = nextIndex,
-                                visitedForms = visitedForms
-                            )
+                        val nested = extractPageEmbeddedImages(
+                            resources = xObject.resources,
+                            imagesDir = imagesDir,
+                            pageNum = pageNum,
+                            nextIndex = nextIndex,
+                            visitedForms = visitedForms
                         )
+                        savedNames.addAll(nested.savedFileNames)
+                        if (nested.needsPdfRendererFallback) {
+                            needsFallback = true
+                        } else if (nested.savedFileNames.isEmpty()) {
+                            // PDFormXObject không chứa ảnh raster -> nhiều khả năng là biểu đồ/hình vẽ vector
+                            needsFallback = true
+                        }
                     }
                 }
             }
         }
-        return savedNames
+        return PageImageExtractionResult(savedNames, needsFallback)
     }
 
-    private fun renderPdfPageToImage(
+    /**
+     * Kiểm tra XObject ảnh có dùng không gian màu CMYK/DeviceN/Indexed, nén JPEG2000/JBIG2,
+     * hoặc mặt nạ mềm (SoftMask / Stencil) mà bộ bóc ảnh thô PDFBox-Android thường giải mã sai màu.
+     */
+    private fun requiresPdfRendererDecoding(xObject: PDImageXObject): Boolean {
+        if (runCatching { xObject.isStencil }.getOrDefault(false)) return true
+        if (runCatching { xObject.softMask != null }.getOrDefault(false)) return true
+
+        val csName = runCatching { xObject.colorSpace?.name }.getOrNull()
+        if (csName != null && csName in SPECIAL_COLOR_SPACES) return true
+        val numComponents = runCatching { xObject.colorSpace?.numberOfComponents }.getOrNull() ?: 3
+        if (numComponents >= 4) return true
+
+        val filterObj = runCatching { xObject.cosObject.getDictionaryObject(COSName.FILTER) }.getOrNull()
+        when (filterObj) {
+            is COSName -> if (filterObj.name in SPECIAL_IMAGE_FILTERS) return true
+            is COSArray -> {
+                for (i in 0 until filterObj.size()) {
+                    val item = filterObj.getObject(i)
+                    if (item is COSName && item.name in SPECIAL_IMAGE_FILTERS) return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Kiểm tra nhanh xem bitmap trích xuất thô có phải chỉ là khung nền phẳng / gradient đơn điệu
+     * (không chứa nét vẽ hay chi tiết ảnh thật) hay không.
+     */
+    private fun isUniformOrFlatGradientBitmap(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return true
+        val grid = 12
+        var edgeSamples = 0
+        var totalPairs = 0
+        val colorBuckets = HashSet<Int>(32)
+
+        for (gy in 0 until grid) {
+            val y = ((gy + 0.5f) / grid * h).toInt().coerceIn(0, h - 1)
+            var prevPixel = 0
+            for (gx in 0 until grid) {
+                val x = ((gx + 0.5f) / grid * w).toInt().coerceIn(0, w - 1)
+                val px = bitmap.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                colorBuckets.add(((r shr 5) shl 6) or ((g shr 5) shl 3) or (b shr 5))
+                if (gx > 0) {
+                    totalPairs++
+                    val diff = abs(r - Color.red(prevPixel)) +
+                        abs(g - Color.green(prevPixel)) +
+                        abs(b - Color.blue(prevPixel))
+                    if (diff >= 36) edgeSamples++
+                }
+                prevPixel = px
+            }
+        }
+        // Chỉ có 1–2 tông màu phẳng hoặc hoàn toàn không có biên tương phản nội bộ
+        return colorBuckets.size <= 2 || (totalPairs > 0 && edgeSamples == 0)
+    }
+
+    /**
+     * Phát hiện trang PDF có chứa biểu đồ / sơ đồ vector vẽ trực tiếp bằng lệnh path/curve/shading.
+     */
+    private fun pageHasSignificantVectorGraphics(page: PDPage): Boolean {
+        return runCatching {
+            val bytes = page.contents?.use { input ->
+                val maxRead = 64 * 1024
+                val buf = ByteArray(maxRead)
+                var total = 0
+                while (total < maxRead) {
+                    val n = input.read(buf, total, maxRead - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                String(buf, 0, total, Charsets.ISO_8859_1)
+            } ?: return@runCatching false
+
+            val curveAndPathOps = Regex("""(?:^|\s)(?:c|v|y|re|sh)(?:\s|$)""").findAll(bytes).count()
+            val strokeFillOps = Regex("""(?:^|\s)(?:S|s|f|F|f\*|B|B\*|b|b\*)(?:\s|$)""").findAll(bytes).count()
+            curveAndPathOps >= 10 && strokeFillOps >= 6
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Render trực tiếp trang PDF bằng `android.graphics.pdf.PdfRenderer` thành tệp PNG sắc nét
+     * (độ phân giải tối thiểu 2x chiều rộng màn hình) và cắt gọn viền trắng dư thừa xung quanh.
+     */
+    private fun renderPdfPageToCrispPng(
         renderer: PdfRenderer,
         pageIndex: Int,
         imagesDir: File,
         pageNum: Int,
-        imageSeq: Int
+        imageSeq: Int,
+        targetWidthPx: Int
     ): String? {
         return runCatching {
             renderer.openPage(pageIndex).use { page ->
                 val srcW = page.width.coerceAtLeast(1)
                 val srcH = page.height.coerceAtLeast(1)
-                val scale = (MAX_RENDER_PAGE_WIDTH_PX.toFloat() / srcW.toFloat()).coerceIn(1.0f, 2.2f)
-                val targetW = (srcW * scale).toInt().coerceIn(320, MAX_STORED_IMAGE_EDGE_PX)
-                val targetH = (srcH * scale).toInt().coerceIn(320, MAX_STORED_IMAGE_EDGE_PX)
+                val desiredScale = (targetWidthPx.toFloat() / srcW.toFloat()).coerceIn(2.0f, 3.5f)
+                var targetW = (srcW * desiredScale).toInt().coerceAtLeast(640)
+                var targetH = (srcH * desiredScale).toInt().coerceAtLeast(640)
+                val maxEdge = maxOf(targetW, targetH)
+                if (maxEdge > MAX_STORED_IMAGE_EDGE_PX) {
+                    val down = MAX_STORED_IMAGE_EDGE_PX.toFloat() / maxEdge.toFloat()
+                    targetW = (targetW * down).toInt().coerceAtLeast(320)
+                    targetH = (targetH * down).toInt().coerceAtLeast(320)
+                }
+
                 val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                 try {
                     val canvas = Canvas(bmp)
                     canvas.drawColor(Color.WHITE)
                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    val fileName = "pdf_page_%04d_%04d.jpg".format(pageNum, imageSeq)
+
+                    val cropped = cropExcessWhiteMargins(bmp, paddingPx = 28)
+                    val fileName = "pdf_page_%04d_%04d.png".format(pageNum, imageSeq)
                     val outFile = File(imagesDir, fileName)
-                    if (saveBitmapCrisp(bmp, outFile)) fileName else null
+                    val saved = try {
+                        saveBitmapCrispPng(cropped, outFile)
+                    } finally {
+                        if (cropped !== bmp && !cropped.isRecycled) {
+                            cropped.recycle()
+                        }
+                    }
+                    if (saved) fileName else null
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
             }
         }.getOrNull()
+    }
+
+    /**
+     * Cắt gọn phần viền trắng rỗng quá rộng ở 4 cạnh trang PDF đã render để hình minh họa/biểu đồ
+     * hiển thị to, sắc nét và cân đối trong khung đọc sách.
+     */
+    private fun cropExcessWhiteMargins(src: Bitmap, paddingPx: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 64 || h < 64) return src
+
+        val step = 4
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        val rowBuf = IntArray(w)
+
+        var y = 0
+        while (y < h) {
+            src.getPixels(rowBuf, 0, w, 0, y, w, 1)
+            var x = 0
+            while (x < w) {
+                val px = rowBuf[x]
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                if (r < 246 || g < 246 || b < 246) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+                x += step
+            }
+            y += step
+        }
+
+        if (maxX <= minX || maxY <= minY) return src
+        val left = (minX - paddingPx).coerceAtLeast(0)
+        val top = (minY - paddingPx).coerceAtLeast(0)
+        val right = (maxX + paddingPx + step).coerceAtMost(w)
+        val bottom = (maxY + paddingPx + step).coerceAtMost(h)
+        val cropW = right - left
+        val cropH = bottom - top
+
+        // Chỉ cắt nếu thực sự loại bỏ được viền trắng đáng kể và vùng ảnh còn đủ kích thước hợp lệ
+        if (cropW < 80 || cropH < 80) return src
+        if (cropW >= w - 16 && cropH >= h - 16) return src
+
+        return runCatching {
+            Bitmap.createBitmap(src, left, top, cropW, cropH)
+        }.getOrDefault(src)
     }
 
     private fun downscaleIfHuge(src: Bitmap): Bitmap {
@@ -357,7 +601,7 @@ object PdfToXhtmlConverter {
         return Bitmap.createScaledBitmap(src, w, h, true)
     }
 
-    private fun saveBitmapCrisp(bitmap: Bitmap, outFile: File): Boolean {
+    private fun saveBitmapCrispPng(bitmap: Bitmap, outFile: File): Boolean {
         return runCatching {
             val flattened = if (bitmap.hasAlpha()) {
                 val rgb = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
@@ -370,7 +614,7 @@ object PdfToXhtmlConverter {
             }
             try {
                 FileOutputStream(outFile).use { fos ->
-                    flattened.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                    flattened.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 }
             } finally {
                 if (flattened !== bitmap && !flattened.isRecycled) {

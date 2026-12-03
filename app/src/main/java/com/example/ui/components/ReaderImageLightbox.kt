@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -83,13 +82,19 @@ object ReaderImageCache {
         }
     }
 
+    fun getCachedBitmap(filePath: String, maxEdgePx: Int): ImageBitmap? {
+        val cacheKey = "$filePath@$maxEdgePx"
+        val cached = bitmapCache.get(cacheKey)
+        return if (cached != null && !cached.isRecycled) cached.asImageBitmap() else null
+    }
+
     suspend fun loadBitmap(filePath: String, maxEdgePx: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         val cacheKey = "$filePath@$maxEdgePx"
         bitmapCache.get(cacheKey)?.let { cached ->
             if (!cached.isRecycled) return@withContext cached.asImageBitmap()
         }
         val file = File(filePath)
-        if (!file.exists() || !file.isFile) return@withContext null
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return@withContext null
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(filePath, bounds)
@@ -110,9 +115,17 @@ object ReaderImageCache {
     }
 }
 
+private sealed interface InlineImageLoadState {
+    data object Loading : InlineImageLoadState
+    data class Loaded(val bitmap: ImageBitmap) : InlineImageLoadState
+    data object Failed : InlineImageLoadState
+}
+
 /**
- * Renders an inline EPUB/PDF illustration, diagram, or chart with responsive fit (`max-width: 100%; height: auto; margin: 12dp auto;`),
- * crisp rendering, caption support, and tap / double-tap to launch the interactive Zoom Lightbox.
+ * Renders an inline EPUB/PDF illustration, diagram, or chart with responsive fit.
+ * - Corrupted or missing images are hidden cleanly (renders nothing — zero placeholder/blue/error box).
+ * - Image container and caption are 100% pass-through for touch events so left/right edge taps always
+ *   turn pages smoothly; ONLY the dedicated top-right magnifying glass button captures clicks for zoom.
  */
 @Composable
 fun ReaderInlineImageCard(
@@ -123,9 +136,29 @@ fun ReaderInlineImageCard(
     modifier: Modifier = Modifier,
     maxHeightDp: Dp = 440.dp
 ) {
-    val imageBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = entry.absolutePath) {
-        value = ReaderImageCache.loadBitmap(entry.absolutePath, maxEdgePx = 1400)
+    val initialState = remember(entry.absolutePath) {
+        ReaderImageCache.getCachedBitmap(entry.absolutePath, maxEdgePx = 1400)
+            ?.let { InlineImageLoadState.Loaded(it) }
+            ?: InlineImageLoadState.Loading
     }
+    val loadState by produceState<InlineImageLoadState>(
+        initialValue = initialState,
+        key1 = entry.absolutePath
+    ) {
+        if (value is InlineImageLoadState.Loaded) return@produceState
+        val decoded = ReaderImageCache.loadBitmap(entry.absolutePath, maxEdgePx = 1400)
+        value = if (decoded != null) {
+            InlineImageLoadState.Loaded(decoded)
+        } else {
+            InlineImageLoadState.Failed
+        }
+    }
+
+    // Hide missing/corrupted images cleanly (never draw a broken-image or blue/grey placeholder box)
+    val loaded = loadState as? InlineImageLoadState.Loaded ?: return
+    val bmp = loaded.bitmap
+    val aspectRatio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat())
+        .coerceIn(0.45f, 3.0f)
 
     Column(
         modifier = modifier
@@ -133,85 +166,45 @@ fun ReaderInlineImageCard(
             .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        val bmp = imageBitmap
-        if (bmp != null) {
-            val aspectRatio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat())
-                .coerceIn(0.45f, 3.0f)
-            Box(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, inkColor.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.94f))
+                .testTag("reader_inline_image")
+        ) {
+            Image(
+                bitmap = bmp,
+                contentDescription = entry.caption.ifBlank { "Hình minh họa trong sách" },
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, inkColor.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
-                    .background(Color.White.copy(alpha = 0.94f))
-                    .testTag("reader_inline_image")
-            ) {
-                Image(
-                    bitmap = bmp,
-                    contentDescription = entry.caption.ifBlank { "Hình minh họa trong sách" },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = maxHeightDp)
-                        .aspectRatio(aspectRatio, matchHeightConstraintsFirst = false)
-                )
+                    .heightIn(max = maxHeightDp)
+                    .aspectRatio(aspectRatio, matchHeightConstraintsFirst = false)
+            )
 
-                // Dedicated compact corner zoom icon button: ONLY tapping this button opens full-screen zoom.
-                // All other touches on the image pass straight through so left/right edge taps turn pages smoothly.
-                Surface(
-                    onClick = { onOpenZoom(entry) },
-                    shape = CircleShape,
-                    color = Color(0xCC18181B),
-                    shadowElevation = 3.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(36.dp)
-                        .testTag("reader_inline_image_zoom_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.ZoomIn,
-                            contentDescription = "Phóng to hình ảnh",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
-        } else {
-            val fileExists = remember(entry.absolutePath) { File(entry.absolutePath).exists() }
-            if (!fileExists) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, inkColor.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
+            // Dedicated compact corner zoom icon button: ONLY tapping this button opens full-screen zoom.
+            // All other touches on the image pass straight through so left/right edge taps turn pages smoothly.
+            Surface(
+                onClick = { onOpenZoom(entry) },
+                shape = CircleShape,
+                color = Color(0xCC18181B),
+                shadowElevation = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(36.dp)
+                    .testTag("reader_inline_image_zoom_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.BrokenImage,
-                        contentDescription = null,
-                        tint = inkColor.copy(alpha = 0.45f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Không tải được hình minh họa",
-                        fontSize = 13.sp,
-                        color = inkColor.copy(alpha = 0.6f),
-                        fontFamily = fontFamily
+                        imageVector = Icons.Rounded.ZoomIn,
+                        contentDescription = "Phóng to hình ảnh",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(160.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(inkColor.copy(alpha = 0.06f))
-                )
             }
         }
 

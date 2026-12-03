@@ -143,5 +143,33 @@ class CloudSyncUnitTest {
 
         assertTrue(CloudSyncSecurity.parseCloudTimestamp("2026-12-01T14:30:00.000Z") > 0L)
         assertTrue(CloudSyncSecurity.parseCloudTimestamp("Tue, 01 Dec 2026 14:30:00 GMT") > 0L)
+        assertTrue(
+            "Pronunciation dictionary must be included in .zip backup",
+            com.example.sync.BackupRestoreManager.shouldIncludeUserFile(
+                com.example.audio.vieneu.PronunciationDictionaryManager.FILE_NAME
+            )
+        )
+
+        val sampleRules = listOf(
+            com.example.audio.vieneu.PronunciationRule(
+                id = "b1",
+                sourceText = "TP.HCM",
+                spokenText = "Sài Gòn",
+                scope = com.example.audio.vieneu.PronunciationScope.THIS_BOOK,
+                bookId = "book_1"
+            ),
+            com.example.audio.vieneu.PronunciationRule(
+                id = "b2",
+                sourceText = "[chú thích]",
+                spokenText = "",
+                scope = com.example.audio.vieneu.PronunciationScope.ALL_BOOKS
+            )
+        )
+        val encoded = com.example.audio.vieneu.PronunciationDictionaryManager.serializeJson(sampleRules)
+        val decoded = com.example.audio.vieneu.PronunciationDictionaryManager.parseJson(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals(com.example.audio.vieneu.PronunciationScope.THIS_BOOK, decoded[0].scope)
+        assertEquals("book_1", decoded[0].bookId)
+        assertEquals("", decoded[1].spokenText)
     }
 }

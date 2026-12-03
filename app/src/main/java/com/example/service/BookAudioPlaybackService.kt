@@ -27,6 +27,7 @@ import com.example.audio.BilingualContextDetector
 import com.example.audio.DetectedLanguage
 import com.example.audio.StoryCharacterScanner
 import com.example.audio.VietnameseTtsTextNormalizer
+import com.example.audio.vieneu.PronunciationDictionaryManager
 import com.example.audio.vieneu.VieNeuNanoModelManager
 import com.example.audio.vieneu.VieNeuNanoStreamPlayer
 import com.example.audio.vieneu.VieNeuVoiceRepository
@@ -302,6 +303,21 @@ class BookAudioPlaybackService : Service() {
                     speed = speed,
                     previewTag = previewTag
                 )
+            }
+
+            ACTION_PREVIEW_PRONUNCIATION_PHRASE -> {
+                val previewTag = intent.getStringExtra(EXTRA_PREVIEW_TAG) ?: PRONUNCIATION_PREVIEW_TAG
+                if (isPreviewingVoice && activePreviewTag == previewTag) {
+                    stopVoicePreviewInternal(publish = true)
+                    return START_NOT_STICKY
+                }
+                val phraseText = intent.getStringExtra(EXTRA_PREVIEW_TEXT).orEmpty().trim()
+                if (phraseText.isNotEmpty()) {
+                    previewPronunciationPhraseSample(
+                        phraseText = phraseText,
+                        previewTag = previewTag
+                    )
+                }
             }
 
             ACTION_RELEASE_VIENEU_ENGINE -> {
@@ -887,6 +903,7 @@ class BookAudioPlaybackService : Service() {
             val interParagraphPauseMs = (activePrefs.sentencePauseMs + 140).coerceIn(220, 950)
             vieNeuPlayer.playChapterQueue(
                 items = chapterQueue,
+                bookId = activeBookId,
                 steps = activePrefs.vieNeuSteps,
                 cfg = activePrefs.vieNeuCfg,
                 clarityBoost = activePrefs.vieNeuClarityBoost,
@@ -1026,7 +1043,8 @@ class BookAudioPlaybackService : Service() {
         pauseMs: Long,
         idPrefix: String,
         fallbackProfile: ReaderVoiceProfile,
-        isCharacterOverride: Boolean
+        isCharacterOverride: Boolean,
+        applyPronunciationRules: Boolean = true
     ) {
         if (sentences.isEmpty()) return
         val clampedPauseMs = pauseMs.coerceIn(
@@ -1047,33 +1065,46 @@ class BookAudioPlaybackService : Service() {
             voices = cachedOfflineEnVoices,
             profile = fallbackProfile
         )
+        val pronunciationWindow = if (applyPronunciationRules) {
+            PronunciationDictionaryManager.createWindowForBook(applicationContext, activeBookId)
+        } else {
+            null
+        }
 
         var lastUttId = ""
         var enqueuedFirstUtterance = false
         var currentVoiceIsEnglish = false
 
-        sentences.forEachIndexed { idx, sentence ->
-            if (idx > 0 && clampedPauseMs > 0L) {
-                val silenceId = "${idPrefix}_pause_$idx"
-                runCatching {
-                    engine.playSilentUtterance(clampedPauseMs, TextToSpeech.QUEUE_ADD, silenceId)
-                }
-            }
+        try {
+            sentences.forEachIndexed { idx, sentence ->
+                val spokenSentence = pronunciationWindow?.consumeWithLookahead(
+                    paragraphIndex = speakingParagraphIndex,
+                    sentences = sentences,
+                    sentenceIndex = idx
+                ) ?: sentence
+                if (spokenSentence.isBlank()) return@forEachIndexed
 
-            val spans = BilingualContextDetector.segmentForSystemTts(sentence, applicationContext)
-            val hasEnglishSpan = spans.any { it.language == DetectedLanguage.EN }
-
-            if (!hasEnglishSpan) {
-                // Câu thuần tiếng Việt -> đọc trực tiếp như luồng chuẩn
-                if (currentVoiceIsEnglish) {
-                    restoreVietnameseVoice(engine, activeViVoice)
-                    currentVoiceIsEnglish = false
+                if (enqueuedFirstUtterance && clampedPauseMs > 0L) {
+                    val silenceId = "${idPrefix}_pause_$idx"
+                    runCatching {
+                        engine.playSilentUtterance(clampedPauseMs, TextToSpeech.QUEUE_ADD, silenceId)
+                    }
                 }
-                val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                val uttId = "${idPrefix}_s$idx"
-                lastUttId = uttId
-                utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
-                val cleanSentence = spans.firstOrNull()?.text ?: sentence
+
+                val spans = BilingualContextDetector.segmentForSystemTts(spokenSentence, applicationContext)
+                val hasEnglishSpan = spans.any { it.language == DetectedLanguage.EN }
+
+                if (!hasEnglishSpan) {
+                    // Câu thuần tiếng Việt -> đọc trực tiếp như luồng chuẩn (giữ nguyên câu gốc cho highlight)
+                    if (currentVoiceIsEnglish) {
+                        restoreVietnameseVoice(engine, activeViVoice)
+                        currentVoiceIsEnglish = false
+                    }
+                    val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    val uttId = "${idPrefix}_s$idx"
+                    lastUttId = uttId
+                    utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
+                    val cleanSentence = spans.firstOrNull()?.text ?: spokenSentence
                 val status = runCatching {
                     engine.speak(cleanSentence, queueMode, params, uttId)
                 }.getOrDefault(TextToSpeech.ERROR)
@@ -1131,10 +1162,13 @@ class BookAudioPlaybackService : Service() {
                 lastUttId = uttId
                 utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
                 runCatching {
-                    engine.speak(adaptedSentence.ifBlank { sentence }, queueMode, params, uttId)
+                    engine.speak(adaptedSentence.ifBlank { spokenSentence }, queueMode, params, uttId)
                 }
                 enqueuedFirstUtterance = true
             }
+        }
+        } finally {
+            pronunciationWindow?.clear()
         }
 
         // Luôn khôi phục lại giọng tiếng Việt chính sau khi xếp hàng xong để giữ đồng bộ trạng thái engine
@@ -1338,6 +1372,122 @@ class BookAudioPlaybackService : Service() {
     }
 
     /**
+     * Nghe thử trực tiếp cụm từ thay thế trong bảng "Sửa cách đọc".
+     * Ưu tiên dùng giọng VieNeu-TTS đang chọn (khi mô hình đã sẵn sàng),
+     * tự động dự phòng bằng giọng Hệ thống nếu máy đang ở chế độ TTS hệ thống hoặc chưa tải model AI.
+     */
+    private fun previewPronunciationPhraseSample(
+        phraseText: String,
+        previewTag: String
+    ) {
+        val cleanPhrase = phraseText.trim()
+        if (cleanPhrase.isEmpty()) return
+
+        val canUseVieNeu = VieNeuNanoModelManager.areAllModelsReady(applicationContext)
+        val preferVieNeu = activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO || canUseVieNeu
+
+        if (preferVieNeu && canUseVieNeu) {
+            if (isPlaying) {
+                pausePlayback()
+            }
+            stopVoicePreviewInternal(publish = false)
+            activeParagraphGeneration += 1L
+            paragraphFinalUtteranceId = ""
+            lastPlaybackNotice = null
+            isPreviewingVoice = true
+            activePreviewTag = previewTag
+            isSynthesizingAi = true
+            publishState()
+
+            vieNeuPlayer.previewCustomText(
+                text = cleanPhrase,
+                voiceName = activePrefs.vieNeuVoiceName,
+                steps = activePrefs.vieNeuSteps.coerceIn(
+                    LibraryManager.MIN_VIENEU_STEPS,
+                    LibraryManager.MAX_VIENEU_STEPS
+                ),
+                cfg = activePrefs.vieNeuCfg,
+                clarityBoost = activePrefs.vieNeuClarityBoost,
+                speed = activePrefs.speechRate.coerceIn(0.70f, 1.80f),
+                onSynthesizingChanged = { synth ->
+                    mainHandler.post {
+                        if (activePreviewTag == previewTag) {
+                            isSynthesizingAi = synth
+                            publishState()
+                        }
+                    }
+                },
+                onCompleted = {
+                    mainHandler.post {
+                        if (activePreviewTag == previewTag) {
+                            isPreviewingVoice = false
+                            activePreviewTag = null
+                            isSynthesizingAi = false
+                            publishState()
+                        }
+                    }
+                },
+                onError = { errMsg ->
+                    mainHandler.post {
+                        if (activePreviewTag == previewTag) {
+                            isPreviewingVoice = false
+                            activePreviewTag = null
+                            isSynthesizingAi = false
+                            lastPlaybackNotice = errMsg
+                            publishState()
+                        }
+                    }
+                }
+            )
+            return
+        }
+
+        val engine = ttsEngine
+        if (engine == null || !isTtsReady) {
+            lastPlaybackNotice = if (activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO) {
+                "Vui lòng tải 4 tệp mô hình VieNeu v3 Nano trước khi nghe thử cụm từ."
+            } else {
+                "Bộ đọc giọng hệ thống đang khởi tạo, vui lòng thử lại."
+            }
+            publishState()
+            return
+        }
+
+        if (isPlaying) {
+            pausePlayback()
+        }
+        stopVoicePreviewInternal(publish = false)
+        activeParagraphGeneration += 1L
+        paragraphFinalUtteranceId = ""
+        lastPlaybackNotice = null
+
+        val profile = activePrefs.voiceProfile
+        applyVoiceConfiguration(
+            engine = engine,
+            profile = profile,
+            isCharacterOverride = false,
+            pitchOverride = activePrefs.resolvePlaybackPitch(profile),
+            rateOverride = activePrefs.resolvePlaybackRate(profile),
+            systemVoiceOverride = activePrefs.selectedSystemVoiceName,
+            force = true
+        )
+        enqueueSentencesWithNaturalPauses(
+            engine = engine,
+            sentences = listOf(cleanPhrase),
+            pauseMs = activePrefs.sentencePauseMs.toLong(),
+            idPrefix = "pron_preview_${System.nanoTime()}",
+            fallbackProfile = profile,
+            isCharacterOverride = false,
+            applyPronunciationRules = false
+        )
+        previewFinalUtteranceId = paragraphFinalUtteranceId
+        paragraphFinalUtteranceId = ""
+        isPreviewingVoice = true
+        activePreviewTag = previewTag
+        publishState()
+    }
+
+    /**
      * Đọc mẫu giọng Hệ thống. Bấm lần 1 -> phát, bấm lần 2 -> tắt ngay.
      */
     private fun previewVoiceSample(
@@ -1391,7 +1541,8 @@ class BookAudioPlaybackService : Service() {
             pauseMs = pauseMs,
             idPrefix = "preview_${System.nanoTime()}",
             fallbackProfile = profile,
-            isCharacterOverride = false
+            isCharacterOverride = false,
+            applyPronunciationRules = false
         )
         // Chuyển final utterance sang previewFinalUtteranceId để tự tắt trạng thái nút nghe thử khi đọc xong
         previewFinalUtteranceId = paragraphFinalUtteranceId
@@ -1786,11 +1937,14 @@ class BookAudioPlaybackService : Service() {
         private const val ACTION_REFRESH_VOICES = "com.example.service.AUDIO_REFRESH_VOICES"
         private const val ACTION_PREVIEW_VOICE = "com.example.service.AUDIO_PREVIEW_VOICE"
         private const val ACTION_PREVIEW_VIENEU_VOICE = "com.example.service.AUDIO_PREVIEW_VIENEU_VOICE"
+        private const val ACTION_PREVIEW_PRONUNCIATION_PHRASE = "com.example.service.AUDIO_PREVIEW_PRONUNCIATION_PHRASE"
         private const val ACTION_RELEASE_VIENEU_ENGINE = "com.example.service.AUDIO_RELEASE_VIENEU_ENGINE"
         private const val ACTION_STOP_PREVIEW = "com.example.service.AUDIO_STOP_PREVIEW"
         private const val ACTION_PREVIEW_AMBIENT = "com.example.service.AUDIO_PREVIEW_AMBIENT"
         private const val ACTION_SET_SLEEP_TIMER = "com.example.service.AUDIO_SET_SLEEP_TIMER"
         private const val ACTION_STOP = "com.example.service.AUDIO_STOP"
+
+        const val PRONUNCIATION_PREVIEW_TAG = "pronunciation_phrase_preview"
 
         private const val EXTRA_BOOK_ID = "extra_book_id"
         private const val EXTRA_CHAPTER_INDEX = "extra_chapter_index"
@@ -1803,6 +1957,7 @@ class BookAudioPlaybackService : Service() {
         private const val EXTRA_VIENEU_VOICE_NAME = "extra_vieneu_voice_name"
         private const val EXTRA_VIENEU_STEPS = "extra_vieneu_steps"
         private const val EXTRA_PREVIEW_TAG = "extra_preview_tag"
+        private const val EXTRA_PREVIEW_TEXT = "extra_preview_text"
         private const val EXTRA_AMBIENT_PREVIEW_ACTIVE = "extra_ambient_preview_active"
         private const val EXTRA_SLEEP_TIMER_MINUTES = "extra_sleep_timer_minutes"
 
@@ -1916,6 +2071,21 @@ class BookAudioPlaybackService : Service() {
                 putExtra(EXTRA_VIENEU_VOICE_NAME, voiceName)
                 putExtra(EXTRA_VIENEU_STEPS, steps)
                 putExtra(EXTRA_VOICE_RATE, speed)
+                putExtra(EXTRA_PREVIEW_TAG, previewTag)
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+
+        fun previewPronunciationPhrase(
+            context: Context,
+            phraseText: String,
+            previewTag: String = PRONUNCIATION_PREVIEW_TAG
+        ) {
+            val clean = phraseText.trim()
+            if (clean.isEmpty()) return
+            val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
+                action = ACTION_PREVIEW_PRONUNCIATION_PHRASE
+                putExtra(EXTRA_PREVIEW_TEXT, clean)
                 putExtra(EXTRA_PREVIEW_TAG, previewTag)
             }
             runCatching { context.applicationContext.startService(intent) }

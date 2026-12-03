@@ -1,5 +1,9 @@
 package com.example
 
+import com.example.audio.vieneu.PronunciationDictionaryManager
+import com.example.audio.vieneu.PronunciationRule
+import com.example.audio.vieneu.PronunciationScope
+import com.example.audio.vieneu.SentencePronunciationWindow
 import com.example.audio.vieneu.VieNeuAudioDecoder
 import com.example.audio.vieneu.VieNeuPhonemizer
 import com.example.audio.vieneu.VieNeuTextNormalizer
@@ -453,5 +457,83 @@ class VieNeuNanoUnitTest {
         assertEquals(listOf("Minh Thư"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.NORTH).map { it.name })
         assertEquals(listOf("Ái Hân", "Adam"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.SOUTH).map { it.name })
         assertEquals(listOf("Ái Hân", "Adam"), filterVieNeuVoices(voices, "", VieNeuVoiceFilter.STORY).map { it.name })
+    }
+
+    @Test
+    fun testPronunciationWindowPriorityAndLowRamLookahead() {
+        val bookRules = listOf(
+            PronunciationRule(
+                id = "b1",
+                sourceText = "TP.HCM",
+                spokenText = "Sài Gòn",
+                scope = PronunciationScope.THIS_BOOK,
+                bookId = "book_1"
+            ),
+            PronunciationRule(
+                id = "b2",
+                sourceText = "[chú thích]",
+                spokenText = "",
+                scope = PronunciationScope.THIS_BOOK,
+                bookId = "book_1"
+            )
+        )
+        val globalRules = listOf(
+            PronunciationRule(
+                id = "g1",
+                sourceText = "TP.HCM",
+                spokenText = "thành phố Hồ Chí Minh",
+                scope = PronunciationScope.ALL_BOOKS
+            ),
+            PronunciationRule(
+                id = "g2",
+                sourceText = "n ày",
+                spokenText = "này",
+                scope = PronunciationScope.ALL_BOOKS
+            ),
+            PronunciationRule(
+                id = "g3",
+                sourceText = "hã y",
+                spokenText = "hãy",
+                scope = PronunciationScope.ALL_BOOKS
+            ),
+            PronunciationRule(
+                id = "g4",
+                sourceText = "ha y",
+                spokenText = "hay",
+                scope = PronunciationScope.ALL_BOOKS
+            )
+        )
+
+        val window = SentencePronunciationWindow(bookRules = bookRules, globalRules = globalRules)
+
+        // 1. THIS_BOOK ưu tiên hơn ALL_BOOKS, giữ nguyên dấu câu, bỏ qua từ có spokenText trống
+        assertEquals(
+            "Chuyến đi Sài Gòn, hôm này thật hay.",
+            window.applyToSentence("Chuyến đi tp.hcm [chú thích], hôm N ày thật ha y.")
+        )
+
+        // 2. Khớp trọn từ không phân biệt hoa thường (không làm hỏng từ chứa chuỗi con)
+        assertEquals(
+            "hãy đọc thật hay nhưng không đổi ăn ày hay thay thế.",
+            window.applyToSentence("HÃ Y đọc thật ha y nhưng không đổi ăn ày hay thay thế.")
+        )
+
+        // 3. Cửa sổ đệm trượt tối đa 2 câu phía trước & giải phóng ngay câu cũ khỏi RAM
+        val sentences = listOf(
+            "Câu 1 ở TP.HCM.",
+            "Câu 2 hôm n ày.",
+            "Câu 3 thật ha y.",
+            "Câu 4 hã y nghe.",
+            "Câu 5 kết thúc."
+        )
+        assertEquals("Câu 1 ở Sài Gòn.", window.consumeWithLookahead(0, sentences, 0))
+        assertTrue("Lookahead buffer must hold at most 2 sentences", window.bufferedSentenceCount <= 2)
+        assertEquals("Câu 2 hôm này.", window.consumeWithLookahead(0, sentences, 1))
+        assertTrue("Lookahead buffer must hold at most 2 sentences", window.bufferedSentenceCount <= 2)
+        assertEquals("Câu 5 kết thúc.", window.consumeWithLookahead(0, sentences, 4))
+        assertEquals("No upcoming sentences left at tail", 0, window.bufferedSentenceCount)
+
+        window.clear()
+        assertEquals(0, window.bufferedSentenceCount)
     }
 }

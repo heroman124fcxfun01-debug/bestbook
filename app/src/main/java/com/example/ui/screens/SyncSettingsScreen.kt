@@ -586,7 +586,7 @@ private fun BackupAndRestoreZipCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Gồm sách, giọng cá nhân, từ điển CleanBook & cài đặt (không nén model ONNX gốc)",
+                        text = "Gồm sách, giọng cá nhân, từ điển CleanBook, Sửa cách đọc & cài đặt (không nén model ONNX gốc)",
                         fontSize = 11.sp,
                         lineHeight = 14.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

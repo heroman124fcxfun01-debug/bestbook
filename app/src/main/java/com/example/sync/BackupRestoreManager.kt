@@ -2,6 +2,7 @@ package com.example.sync
 
 import android.content.Context
 import android.net.Uri
+import com.example.audio.vieneu.PronunciationDictionaryManager
 import com.example.audio.vieneu.VieNeuNanoModelManager
 import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.AppDatabase
@@ -202,7 +203,8 @@ class BackupRestoreManager(
         }.getOrDefault(0)
         val replaceRuleCount = runCatching { CustomReplaceManager(appContext).getRules().size }.getOrDefault(0)
         val errorRuleCount = runCatching { ErrorMemoryManager(appContext).getRuleCount() }.getOrDefault(0)
-        val totalDictRules = replaceRuleCount + errorRuleCount
+        val pronunciationRuleCount = runCatching { PronunciationDictionaryManager.getTotalRuleCount(appContext) }.getOrDefault(0)
+        val totalDictRules = replaceRuleCount + errorRuleCount + pronunciationRuleCount
 
         val totalSteps = (filesToPack.size + USER_PREFS_NAMES.size + 3).coerceAtLeast(1)
         var completedSteps = 0
@@ -265,6 +267,7 @@ class BackupRestoreManager(
                 put("customVoiceCount", customVoiceCount)
                 put("customReplaceRuleCount", replaceRuleCount)
                 put("errorMemoryRuleCount", errorRuleCount)
+                put("pronunciationRuleCount", pronunciationRuleCount)
                 put("includedFileCount", filesToPack.size)
                 put("excluded", "VieNeu-TTS base .onnx weights & temporary caches")
             }
@@ -282,7 +285,7 @@ class BackupRestoreManager(
             bookCount = books.size,
             customVoiceCount = customVoiceCount,
             dictionaryRuleCount = totalDictRules,
-            message = "Xuất $defaultName thành công ($sizeText): ${books.size} sách, $customVoiceCount giọng cá nhân, $totalDictRules mục từ điển CleanBook."
+            message = "Xuất $defaultName thành công ($sizeText): ${books.size} sách, $customVoiceCount giọng cá nhân, $totalDictRules mục từ điển (CleanBook & Sửa cách đọc)."
         )
     }
 
@@ -433,9 +436,12 @@ class BackupRestoreManager(
                 restoredSync = restoreSyncAccountConfig(credentialStore, restoredSyncConfigJson!!)
             }
 
-            // Bước 7: Xóa cache giọng đọc cũ để tải lại toàn bộ giọng tùy chỉnh & đồng bộ dịch vụ âm thanh
-            onProgress(0.95f, "Đang cập nhật danh sách sách & giọng đọc...")
+            // Bước 7: Xóa cache giọng đọc cũ & tải lại từ điển "Sửa cách đọc", đồng bộ dịch vụ âm thanh
+            onProgress(0.95f, "Đang cập nhật danh sách sách, giọng đọc & từ điển...")
             VieNeuVoiceRepository.clearCache()
+            val restoredPronunciationRules = runCatching {
+                PronunciationDictionaryManager.reloadFromDisk(appContext).size
+            }.getOrDefault(0)
             val restoredCustomVoices = runCatching {
                 VieNeuVoiceRepository.loadVoiceCatalog(appContext).count { it.isCustom }
             }.getOrDefault(0)
@@ -443,8 +449,10 @@ class BackupRestoreManager(
                 LibraryManager(appContext).loadLibraryIndex().first.size
             }.getOrDefault(0)
             val restoredDictRules = runCatching {
-                CustomReplaceManager(appContext).getRules().size + ErrorMemoryManager(appContext).getRuleCount()
-            }.getOrDefault(0)
+                CustomReplaceManager(appContext).getRules().size +
+                    ErrorMemoryManager(appContext).getRuleCount() +
+                    restoredPronunciationRules
+            }.getOrDefault(restoredPronunciationRules)
 
             runCatching { BookAudioPlaybackService.syncSettings(appContext) }
 
@@ -460,7 +468,7 @@ class BackupRestoreManager(
 
             onProgress(1f, "Khôi phục dữ liệu hoàn tất")
             val summaryMsg = buildString {
-                append("Khôi phục thành công: $restoredBooks sách, $restoredCustomVoices giọng cá nhân, $restoredDictRules mục từ điển CleanBook.")
+                append("Khôi phục thành công: $restoredBooks sách, $restoredCustomVoices giọng cá nhân, $restoredDictRules mục từ điển (CleanBook & Sửa cách đọc).")
                 if (autoTriggeredDownload) {
                     append("\nPhát hiện chưa có mô hình gốc VieNeu-TTS trên máy — đang tự động tải lại (giữ nguyên toàn bộ giọng đã khôi phục).")
                 }
@@ -562,7 +570,8 @@ class BackupRestoreManager(
         )
 
         private val INCLUDED_ROOT_FILES = setOf(
-            "error_memory_lib.json"
+            "error_memory_lib.json",
+            PronunciationDictionaryManager.FILE_NAME
         )
 
         private val USER_AUDIO_EXTENSIONS = setOf(

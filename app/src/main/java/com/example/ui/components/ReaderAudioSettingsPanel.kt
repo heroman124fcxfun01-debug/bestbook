@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Spellcheck
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -147,6 +149,8 @@ fun ReaderAudioSettingsSheetContent(
     onUpdateVieNeuCloneVoiceName: (String) -> Unit = {},
     onCreateClonedVieNeuVoice: () -> Unit = {},
     onSaveClonedVieNeuVoice: () -> Unit = {},
+    pronunciationRuleCount: Int = 0,
+    onOpenPronunciationDictionary: () -> Unit = {},
     onClose: () -> Unit
 ) {
     var narratorDropdownExpanded by remember { mutableStateOf(false) }
@@ -422,6 +426,93 @@ fun ReaderAudioSettingsSheetContent(
                 isPreviewPlaying = activePreviewTag == "reader_advanced_preview",
                 sectionEnabled = true
             )
+            }
+
+            // =================================================================
+            // 2.5 THƯ VIỆN "SỬA CÁCH ĐỌC" (Tùy chỉnh phát âm cho giọng đọc)
+            // =================================================================
+            AudioSectionBlock(
+                icon = Icons.Rounded.Spellcheck,
+                title = "Sửa cách đọc",
+                subtitle = if (pronunciationRuleCount > 0) {
+                    "Đang áp dụng $pronunciationRuleCount quy tắc phát âm • Chữ trên trang giữ nguyên"
+                } else {
+                    "Đổi cách giọng đọc phát âm từ viết tắt, tên riêng hoặc chữ tách lỗi"
+                }
+            ) {
+                NeoBrutalistPressBox(
+                    onClick = onOpenPronunciationDictionary,
+                    isPill = false,
+                    cornerRadius = 14.dp,
+                    shadowOffset = 3.dp,
+                    pressDepth = 2.dp,
+                    borderWidth = 1.5.dp,
+                    containerColor = itemBg,
+                    borderColor = borderCol,
+                    shadowColor = neoHardShadowColor(),
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("open_pronunciation_dictionary_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(IosBlue.copy(alpha = 0.14f))
+                                    .border(1.dp, borderCol, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Spellcheck,
+                                    contentDescription = null,
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Mở bảng Sửa cách đọc",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (pronunciationRuleCount > 0) {
+                                        "$pronunciationRuleCount mục đã lưu (Chỉ cuốn này & Mọi sách)"
+                                    } else {
+                                        "Vd. TP.HCM → thành phố Hồ Chí Minh"
+                                    },
+                                    fontSize = 10.sp,
+                                    color = secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Mở bảng Sửa cách đọc",
+                            tint = IosBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
 
             // =================================================================

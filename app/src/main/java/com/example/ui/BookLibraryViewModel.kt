@@ -1787,6 +1787,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 VieNeuNanoModelManager.refreshStatus(app)
                 val catalog = VieNeuVoiceRepository.loadVoiceCatalog(app)
                 _vieNeuVoices.value = catalog
+                com.example.audio.vieneu.PronunciationDictionaryManager.reloadFromDisk(app)
             }
         }
     }

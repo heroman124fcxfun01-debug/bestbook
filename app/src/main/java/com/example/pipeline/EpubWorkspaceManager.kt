@@ -130,17 +130,29 @@ object EpubWorkspaceManager {
         }
 
         // 3. Preserve valid images only (explicitly exclude old CSS and embedded fonts!)
-        val imageMap = mutableMapOf<String, String>() // original filename -> normalized relative path
+        // Chuẩn hóa đầy đủ đường dẫn tương đối (OEBPS/Images/, ../, ./, chữ hoa/thường, %20) và lọc bỏ tệp ảnh hỏng
+        val imageMap = LinkedHashMap<String, String>()
         val imageRelativePaths = mutableListOf<String>()
+        val opfBaseRelDir = opfFile?.parentFile?.let { base ->
+            runCatching { base.relativeTo(unpackedDir).path.replace('\\', '/') }.getOrDefault("")
+        }.orEmpty()
         var imgCounter = 0
         unpackedDir.walkTopDown()
             .filter { it.isFile && it.extension.lowercase() in imageExtensions }
+            .sortedBy { it.relativeTo(unpackedDir).path }
             .forEach { imgFile ->
+                if (!EpubImagePathResolver.isDecodableImageFile(imgFile)) return@forEach
                 imgCounter++
                 val safeName = "img_%04d.%s".format(imgCounter, imgFile.extension.lowercase())
                 val destImg = File(imagesDir, safeName)
                 imgFile.copyTo(destImg, overwrite = true)
-                imageMap[imgFile.name] = "../Images/$safeName"
+                val relFromRoot = imgFile.relativeTo(unpackedDir).path.replace('\\', '/')
+                EpubImagePathResolver.indexImagePath(
+                    index = imageMap,
+                    relativePathFromRoot = relFromRoot,
+                    value = "../Images/$safeName",
+                    opfBaseRelativeDir = opfBaseRelDir
+                )
                 imageRelativePaths.add("Images/$safeName")
             }
 
@@ -154,26 +166,47 @@ object EpubWorkspaceManager {
                 .charset(Charsets.UTF_8)
                 .prettyPrint(false)
 
-            // Rewire preserved image sources (both <img> and <svg><image>)
+            val chapterRelDir = srcChapter.parentFile?.let { parent ->
+                runCatching { parent.relativeTo(unpackedDir).path.replace('\\', '/') }.getOrDefault("")
+            }.orEmpty()
+
+            // Rewire preserved image sources (both <img> and <svg><image>) using full relative path normalization
             doc.select("img[src]").forEach { img ->
                 val rawSrc = img.attr("src")
-                val baseImgName = rawSrc.substringAfterLast('/').substringBefore('?')
-                val mapped = imageMap[baseImgName]
+                val mapped = EpubImagePathResolver.resolveFromIndex(
+                    rawSrc = rawSrc,
+                    chapterRelativeDir = chapterRelDir,
+                    index = imageMap
+                )
                 if (mapped != null) {
                     img.attr("src", mapped)
                 } else {
+                    val parentFig = img.closest("figure")
                     img.remove()
+                    if (parentFig != null &&
+                        parentFig.select("img, image").isEmpty() &&
+                        parentFig.text().trim().isEmpty()
+                    ) {
+                        parentFig.remove()
+                    }
                 }
             }
             doc.select("image").forEach { svgImg ->
                 val rawHref = svgImg.attr("xlink:href").ifBlank { svgImg.attr("href") }
                 if (rawHref.isNotBlank()) {
-                    val baseImgName = rawHref.substringAfterLast('/').substringBefore('?')
-                    val mapped = imageMap[baseImgName]
+                    val mapped = EpubImagePathResolver.resolveFromIndex(
+                        rawSrc = rawHref,
+                        chapterRelativeDir = chapterRelDir,
+                        index = imageMap
+                    )
                     if (mapped != null) {
                         if (svgImg.hasAttr("xlink:href")) svgImg.attr("xlink:href", mapped)
                         if (svgImg.hasAttr("href")) svgImg.attr("href", mapped)
+                    } else {
+                        svgImg.remove()
                     }
+                } else {
+                    svgImg.remove()
                 }
             }
 

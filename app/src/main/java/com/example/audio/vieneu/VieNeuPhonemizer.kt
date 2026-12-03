@@ -82,19 +82,33 @@ object VieNeuPhonemizer {
     fun phonemize(
         normalizedText: String,
         emotionTags: Map<String, String> = DEFAULT_EMOTION_TAGS,
-        context: Context? = null
+        context: Context? = null,
+        vocab: Map<String, Int>? = null
     ): String {
         if (normalizedText.isBlank()) return ""
 
-        // Always normalize to precomposed Unicode (NFC) first so combining tone/vowel marks
-        // never break syllable boundaries or corrupt vowels (e.g. "lúc", "chúc", "đúng").
+        // Luôn chuẩn hóa toàn bộ văn bản đầu vào sang Unicode dựng sẵn NFC trước khi chuyển âm vị G2P
         val nfcInput = Normalizer.normalize(normalizedText, Normalizer.Form.NFC)
 
-        // Map `<|emotion_k|>` tags to single circled-digit tokens (matching v3nano.py)
+        // Đồng bộ danh sách dấu câu hợp lệ trực tiếp từ bảng vocab của config.json (nếu có)
+        val allowedPunctFromVocab: Set<Char> = if (vocab != null) {
+            buildSet {
+                for (k in vocab.keys) {
+                    if (k.length == 1) {
+                        val c = k[0]
+                        if (c in ALLOWED_PUNCT) add(c)
+                    }
+                }
+            }.ifEmpty { ALLOWED_PUNCT }
+        } else {
+            ALLOWED_PUNCT
+        }
+
+        // Map `<|emotion_k|>` tags to single circled-digit tokens (matching v3nano.py / config.json)
         val withEmotions = EMOTION_TAG_REGEX.replace(nfcInput) { m ->
             val tag = m.value
             val mapped = emotionTags[tag] ?: DEFAULT_EMOTION_TAGS[tag] ?: ""
-            if (mapped.isNotEmpty()) " $mapped " else " "
+            if (mapped.isNotEmpty() && (vocab == null || mapped in vocab)) " $mapped " else " "
         }
 
         val bilingualTokens = BilingualContextDetector.analyzeTokens(withEmotions, context)
@@ -104,8 +118,10 @@ object VieNeuPhonemizer {
         for (tok in bilingualTokens) {
             when {
                 tok.isEmotionTag -> {
-                    if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
-                    out.append(tok.text)
+                    if (vocab == null || tok.text in vocab) {
+                        if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
+                        out.append(tok.text)
+                    }
                 }
                 !tok.isWord -> {
                     for (ch in tok.text) {
@@ -114,7 +130,7 @@ object VieNeuPhonemizer {
                             '–', '—' -> '-'
                             else -> ch
                         }
-                        if (mapped in ALLOWED_PUNCT) {
+                        if (mapped in allowedPunctFromVocab) {
                             out.append(mapped)
                         }
                     }
@@ -135,18 +151,28 @@ object VieNeuPhonemizer {
                 }
             }
         }
-        return out.toString().trim()
+        val rawPhonemes = out.toString().trim()
+        if (vocab == null) return rawPhonemes
+
+        // Lọc chặt chỉ giữ các ký tự âm vị có mặt trong vocab của config.json để không bao giờ phát sinh token lạ
+        val filtered = StringBuilder(rawPhonemes.length)
+        for (ch in rawPhonemes) {
+            if (ch.toString() in vocab) {
+                filtered.append(ch)
+            }
+        }
+        return filtered.toString().replace(Regex("\\s+"), " ").trim()
     }
 
     /**
      * Encodes an IPA phoneme string into token IDs `[bos, ..., eos]`
-     * strictly using `config.json`'s vocab map.
+     * strictly using `config.json`'s vocab map and special token IDs (`bos_id`, `eos_id`).
      */
     fun encodeToIds(
         phonemes: String,
         vocab: Map<String, Int>,
-        bosId: Int = 1,
-        eosId: Int = 2
+        bosId: Int = vocab["<bos>"] ?: 1,
+        eosId: Int = vocab["<eos>"] ?: 2
     ): LongArray {
         val ids = ArrayList<Long>(phonemes.length + 2)
         ids.add(bosId.toLong())
@@ -170,10 +196,10 @@ object VieNeuPhonemizer {
         vocab: Map<String, Int>,
         emotionTags: Map<String, String> = DEFAULT_EMOTION_TAGS,
         context: Context? = null,
-        bosId: Int = 1,
-        eosId: Int = 2
+        bosId: Int = vocab["<bos>"] ?: 1,
+        eosId: Int = vocab["<eos>"] ?: 2
     ): PhonemeVocabAudit {
-        val phonemes = phonemize(sampleText, emotionTags, context)
+        val phonemes = phonemize(sampleText, emotionTags, context, vocab = vocab)
         val ids = ArrayList<Long>(phonemes.length + 2)
         val unknown = mutableListOf<String>()
         val breakdown = StringBuilder(phonemes.length * 6)

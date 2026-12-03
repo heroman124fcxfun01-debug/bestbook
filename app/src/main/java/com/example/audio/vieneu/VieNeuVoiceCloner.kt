@@ -115,7 +115,7 @@ object VieNeuVoiceCloner {
         audioUri: Uri,
         voiceName: String,
         enableNoiseReduction: Boolean = true,
-        preferredSteps: Int = 12,
+        preferredSteps: Int = VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
         onProgress: (statusText: String, progress: Float) -> Unit
     ): ClonedVoiceDraft = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
@@ -133,8 +133,11 @@ object VieNeuVoiceCloner {
             }
         }
 
-        // 1b. Only download/run neural denoiser (denoiser.onnx) when user enables Noise Reduction!
-        val denoiserReady = if (enableNoiseReduction) {
+        // 1b. Tự động nhận diện `denoiser.onnx` nếu đã có trong thư mục model, hoặc tải bổ sung khi bật lọc nhiễu
+        val denoiserFile = VieNeuNanoModelManager.getModelFile(appContext, VieNeuNanoModelManager.FILE_DENOISER)
+        val denoiserReady = if (denoiserFile.exists() && denoiserFile.isFile && denoiserFile.length() >= 16_384L) {
+            true
+        } else if (enableNoiseReduction) {
             VieNeuNanoModelManager.ensureDenoiserDownloadedOptional(appContext) { status, dlProg ->
                 onProgress(status, (0.48f + dlProg * 0.10f).coerceIn(0.48f, 0.58f))
             }
@@ -167,15 +170,13 @@ object VieNeuVoiceCloner {
         }
 
         try {
-            // 2a. Neural speech denoising (Resemble-Enhance ONNX @ 44.1 kHz) ONLY when Noise Reduction is ON
+            // 2a. Tự động lọc nhiễu bằng `denoiser.onnx` (nếu có trong thư mục model) trước khi qua codec_encoder & reference_encoder
             var workingSamples = decoded.samples
             var workingSr = decoded.sampleRate
             var usedNeuralDenoiser = false
-            if (enableNoiseReduction && denoiserReady) {
-                onProgress("Đang khử tạp âm phòng bằng AI (Denoiser 44.1 kHz)...", 0.65f)
-                val denoiserPath = VieNeuNanoModelManager
-                    .getModelFile(appContext, VieNeuNanoModelManager.FILE_DENOISER)
-                    .absolutePath
+            if (denoiserReady) {
+                onProgress("Đang khử nhiễu âm thanh mẫu bằng denoiser.onnx (44.1 kHz)...", 0.65f)
+                val denoiserPath = denoiserFile.absolutePath
                 val denoisedPair = runCatching {
                     VieNeuOnnxDenoiser.denoise(
                         samples = workingSamples,

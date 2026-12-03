@@ -152,29 +152,42 @@ object VieNeuTextNormalizer {
         val pauseAfterMs: Int
     )
 
-    const val SMART_SUBCHUNK_MIN_WORDS = 10
-    const val SMART_SUBCHUNK_MAX_WORDS = 14
+    const val MAX_NATURAL_SENTENCE_WORDS = 30
     const val CLAUSE_PAUSE_MS = 120
     const val SENTENCE_PAUSE_MS = 300
 
-    private val SMART_CONJUNCTIONS = setOf("nhưng", "mà", "nên", "thì", "và")
-    private val RE_SMART_SENTENCE_SPLIT = Regex("(?<=[.!?…][\"”'»)]?)\\s+")
-    private val RE_DASH_PAD = Regex("\\s*([—–])\\s*")
-    private val RE_OPEN_PAREN_PAD = Regex("(?<!\\s)\\(")
-    private val RE_CLOSE_PAREN_PAD = Regex("\\)(?!\\s|$|[.,!?;:])")
+    private const val DOT_GUARD = '\uE010'
+    private val RE_NUMERIC_DOT = Regex("(?<=\\d)\\.(?=\\d)")
+    private val RE_ABBR_DOT = Regex("(?i)\\b(?:TP|TS|ThS|PGS|GS|BS|KS|Mr|Mrs|Ms|Dr|St|No|vs)\\.")
+    private val RE_INITIAL_DOT = Regex("\\b([A-ZĐ])\\.(?=[A-ZĐ])")
+    private val RE_NATURAL_SENTENCE_SPLIT = Regex("(?<=[.!?…][\"”'»)]?)\\s+")
+    private val RE_COMMA_LIKE_SPLIT = Regex("(?<=[,;:])\\s+")
 
     /**
-     * Chia nhỏ cụm đọc thông minh (Smart Sub-chunking) trước khi đưa vào model ONNX:
-     * - Tự động tách các câu dài thành cụm ngắn tối đa [minWords]–[maxWords] từ (mặc định 10–14 từ)
-     *   tại các điểm ngắt tự nhiên: dấu phẩy, chấm phẩy, hai chấm, dấu ngoặc, dấu gạch ngang,
-     *   hoặc trước các từ nối ("nhưng", "mà", "nên", "thì", "và").
-     * - Gắn khoảng lặng sạch [CLAUSE_PAUSE_MS] (120 ms) giữa các cụm ngắt và
-     *   [SENTENCE_PAUSE_MS] (300 ms) khi kết thúc câu chấm.
+     * Tách đoạn văn thành các câu tự nhiên trọn vẹn kết thúc bằng `.`, `?`, `!`, `...`/`…` hoặc `\n`.
+     * Tuyệt đối KHÔNG băm câu theo từ nối (`và, thì, mà, nên...`) và KHÔNG chèn dấu phẩy giả lập.
+     * Chỉ tách theo dấu phẩy `,` (hoặc `;`, `:`) khi một câu đơn lẻ quá dài trên [maxWordsPerSentence] từ (mặc định 30 từ).
      */
-    fun splitIntoSmartSubChunks(
+    fun splitParagraphIntoNaturalSentences(
         rawText: String,
-        minWords: Int = SMART_SUBCHUNK_MIN_WORDS,
-        maxWords: Int = SMART_SUBCHUNK_MAX_WORDS,
+        maxWordsPerSentence: Int = MAX_NATURAL_SENTENCE_WORDS
+    ): List<String> {
+        return splitIntoNaturalSentences(
+            rawText = rawText,
+            maxWords = maxWordsPerSentence
+        ).map { it.text }
+    }
+
+    /**
+     * Tách văn bản thành danh sách câu tự nhiên kèm thời lượng nghỉ sau mỗi câu/vế:
+     * - Chuẩn hóa Unicode dựng sẵn NFC trước khi tách.
+     * - Bảo vệ số thập phân (`3.14`, `10.000`) và từ viết tắt có dấu chấm (`TP.HCM`, `Mr.`).
+     * - Đọc trọn vẹn từng câu tự nhiên để `duration_predictor.onnx` tự tính trường độ và ngắt nghỉ chuẩn.
+     * - Chỉ tách tại dấu phẩy `,` nếu câu dài quá [maxWords] từ (mặc định 30 từ).
+     */
+    fun splitIntoNaturalSentences(
+        rawText: String,
+        maxWords: Int = MAX_NATURAL_SENTENCE_WORDS,
         finalPauseMs: Int = SENTENCE_PAUSE_MS
     ): List<SmartSubChunk> {
         val cleaned = Normalizer.normalize(rawText, Normalizer.Form.NFC)
@@ -183,49 +196,40 @@ object VieNeuTextNormalizer {
             .trim()
         if (cleaned.isEmpty()) return emptyList()
 
-        val safeMax = maxWords.coerceIn(8, 16)
-        val safeMin = minWords.coerceIn(6, safeMax)
+        val safeMax = maxWords.coerceAtLeast(16)
         val result = mutableListOf<SmartSubChunk>()
-
         val paragraphs = cleaned.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
-        paragraphs.forEachIndexed { paraIdx, para ->
-            val sentences = splitByRegexKeepDelimiter(para, RE_SMART_SENTENCE_SPLIT)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
 
-            sentences.forEachIndexed { sentIdx, sentence ->
-                val isLastSentenceOverall =
-                    (paraIdx == paragraphs.lastIndex) && (sentIdx == sentences.lastIndex)
+        paragraphs.forEachIndexed { paraIdx, para ->
+            // Bảo vệ các dấu chấm không phải kết thúc câu (số thập phân, viết tắt TP.HCM, Mr., J.K.)
+            var protected = RE_NUMERIC_DOT.replace(para, DOT_GUARD.toString())
+            protected = RE_ABBR_DOT.replace(protected) { m -> m.value.dropLast(1) + DOT_GUARD }
+            protected = RE_INITIAL_DOT.replace(protected) { m -> "${m.groupValues[1]}$DOT_GUARD" }
+
+            val rawSentences = splitByRegexKeepDelimiter(protected, RE_NATURAL_SENTENCE_SPLIT)
+                .map { it.replace(DOT_GUARD, '.').trim() }
+                .filter { it.isNotEmpty() && it.any { ch -> ch.isLetterOrDigit() } }
+
+            rawSentences.forEachIndexed { sentIdx, sentence ->
+                val isLastOverall = (paraIdx == paragraphs.lastIndex) && (sentIdx == rawSentences.lastIndex)
                 val endsWithSentencePunc = sentence.trimEnd('"', '”', '\'', '»', ')')
                     .lastOrNull() in setOf('.', '!', '?', '…')
-                val sentenceEndPause = when {
-                    endsWithSentencePunc -> SENTENCE_PAUSE_MS
-                    isLastSentenceOverall -> finalPauseMs
-                    else -> SENTENCE_PAUSE_MS
+                val endPause = if (endsWithSentencePunc || !isLastOverall) SENTENCE_PAUSE_MS else finalPauseMs
+
+                val parts = if (countWords(sentence) > safeMax) {
+                    splitOverlongSentenceAtNaturalComma(sentence, safeMax)
+                } else {
+                    listOf(sentence)
                 }
 
-                val parts = splitLongSentenceIntoSmartClauses(
-                    sentence = sentence,
-                    minWords = safeMin,
-                    maxWords = safeMax
-                )
                 parts.forEachIndexed { partIdx, part ->
-                    val isLastPart = partIdx == parts.lastIndex
-                    val preparedText = if (!isLastPart) {
-                        val trimmed = part.trim()
-                        if (trimmed.isNotEmpty() && trimmed.last() !in setOf(',', '.', '!', '?', ';', ':', '…')) {
-                            "$trimmed,"
-                        } else {
-                            trimmed
-                        }
-                    } else {
-                        part.trim()
-                    }
-                    if (countWords(preparedText) > 0) {
+                    val trimmedPart = part.trim()
+                    if (countWords(trimmedPart) > 0) {
+                        val isLastPart = partIdx == parts.lastIndex
                         result.add(
                             SmartSubChunk(
-                                text = preparedText,
-                                pauseAfterMs = if (isLastPart) sentenceEndPause else CLAUSE_PAUSE_MS
+                                text = trimmedPart,
+                                pauseAfterMs = if (isLastPart) endPause else CLAUSE_PAUSE_MS
                             )
                         )
                     }
@@ -235,160 +239,73 @@ object VieNeuTextNormalizer {
         return result
     }
 
-    private fun splitLongSentenceIntoSmartClauses(
+    /**
+     * Tương thích ngược cho caller cũ: ủy quyền trực tiếp sang [splitIntoNaturalSentences]
+     * (không băm nhỏ 10–14 từ theo từ nối, không chèn dấu phẩy giả lập).
+     */
+    fun splitIntoSmartSubChunks(
+        rawText: String,
+        minWords: Int = MAX_NATURAL_SENTENCE_WORDS,
+        maxWords: Int = MAX_NATURAL_SENTENCE_WORDS,
+        finalPauseMs: Int = SENTENCE_PAUSE_MS
+    ): List<SmartSubChunk> {
+        return splitIntoNaturalSentences(
+            rawText = rawText,
+            maxWords = maxWords.coerceAtLeast(MAX_NATURAL_SENTENCE_WORDS),
+            finalPauseMs = finalPauseMs
+        )
+    }
+
+    /**
+     * Chỉ chạy khi một câu đơn lẻ dài vượt quá [maxWords] từ (trên 30 từ):
+     * - Ưu tiên tách tại các dấu phẩy `,` (hoặc `;`, `:`) sẵn có trong câu gốc để giữ nguyên cấu trúc tự nhiên.
+     * - Không bao giờ tự chèn thêm dấu phẩy giả hoặc cắt ở từ nối.
+     * - Chỉ nếu một vế đơn lẻ vẫn vượt quá [maxWords] mà không có dấu phẩy nào mới tách cân bằng theo ranh giới từ.
+     */
+    private fun splitOverlongSentenceAtNaturalComma(
         sentence: String,
-        minWords: Int,
         maxWords: Int
     ): List<String> {
-        if (countWords(sentence) <= maxWords) {
-            return listOf(sentence.trim())
+        if (countWords(sentence) <= maxWords) return listOf(sentence.trim())
+
+        val rawClauses = splitByRegexKeepDelimiter(sentence, RE_COMMA_LIKE_SPLIT)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        if (rawClauses.size <= 1) {
+            return splitOversizedSentenceByWords(sentence, maxWords)
         }
 
-        // Chuẩn hóa khoảng trắng quanh dấu ngoặc & dấu gạch ngang dài để phát hiện điểm ngắt chính xác
-        val padded = sentence
-            .replace(RE_DASH_PAD, " $1 ")
-            .replace(RE_OPEN_PAREN_PAD, " (")
-            .replace(RE_CLOSE_PAREN_PAD, ") ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val grouped = mutableListOf<String>()
+        val buf = StringBuilder()
+        var bufWords = 0
 
-        val tokens = padded.split(' ').filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return emptyList()
-
-        val tokenWords = IntArray(tokens.size) { i -> countWords(tokens[i]) }
-        val result = mutableListOf<String>()
-        var idx = 0
-
-        while (idx < tokens.size) {
-            // Bỏ qua các dấu gạch ngang / dấu ngắt đứng trơ ở đầu cụm mới
-            while (idx < tokens.size && isStandaloneSeparatorToken(tokens[idx])) {
-                idx++
-            }
-            if (idx >= tokens.size) break
-
-            var remainingWords = 0
-            for (k in idx until tokens.size) remainingWords += tokenWords[k]
-            if (remainingWords <= maxWords) {
-                val tail = sanitizeSmartClauseText(tokens.subList(idx, tokens.size).joinToString(" "))
-                if (countWords(tail) > 0) result.add(tail)
-                break
-            }
-
-            // Tìm biên tối đa maxEnd sao cho tổng số từ trong [idx, maxEnd) <= maxWords
-            var maxEnd = idx
-            var wordsAcc = 0
-            while (maxEnd < tokens.size) {
-                val nextW = tokenWords[maxEnd]
-                if (wordsAcc + nextW > maxWords && maxEnd > idx) break
-                wordsAcc += nextW
-                maxEnd++
-            }
-            if (maxEnd <= idx) maxEnd = idx + 1
-
-            // Ưu tiên 1: Điểm ngắt dấu câu (, ; : ( ) — – -)
-            var bestPuncInPreferred = -1
-            var bestPuncFallback = -1
-            // Ưu tiên 2: Điểm ngắt trước từ nối tiếng Việt ("nhưng", "mà", "nên", "thì", "và")
-            var bestConjInPreferred = -1
-            var bestConjFallback = -1
-
-            var curWords = 0
-            for (k in idx until maxEnd) {
-                val tok = tokens[k]
-                // Kiểm tra ngắt TRƯỚC token k (dấu mở ngoặc "(" hoặc từ nối)
-                if (k > idx && curWords >= 4) {
-                    val startsWithOpenParen = tok.startsWith("(") && tok.length > 1
-                    val isOpenParenTok = tok == "("
-                    if (startsWithOpenParen || isOpenParenTok) {
-                        if (curWords in minWords..maxWords) {
-                            bestPuncInPreferred = k
-                        } else {
-                            bestPuncFallback = k
-                        }
-                    } else if (curWords >= 5 && isVietnameseConjunctionToken(tok)) {
-                        if (curWords in minWords..maxWords) {
-                            bestConjInPreferred = k
-                        } else {
-                            bestConjFallback = k
-                        }
-                    }
+        for (clause in rawClauses) {
+            val cWords = countWords(clause)
+            if (cWords > maxWords) {
+                if (buf.isNotEmpty()) {
+                    grouped.add(buf.toString().trim())
+                    buf.setLength(0)
+                    bufWords = 0
                 }
-
-                curWords += tokenWords[k]
-
-                // Kiểm tra ngắt SAU token k (dấu phẩy, chấm phẩy, hai chấm, đóng ngoặc, gạch ngang)
-                if (curWords >= 4) {
-                    val splitAfter = k + 1
-                    if (splitAfter < tokens.size && isTrailingClausePunctuation(tok)) {
-                        if (curWords in minWords..maxWords) {
-                            bestPuncInPreferred = splitAfter
-                        } else {
-                            bestPuncFallback = splitAfter
-                        }
-                    }
-                }
+                grouped.addAll(splitOversizedSentenceByWords(clause, maxWords))
+            } else if (buf.isEmpty()) {
+                buf.append(clause)
+                bufWords = cWords
+            } else if (bufWords + cWords <= maxWords) {
+                buf.append(' ').append(clause)
+                bufWords += cWords
+            } else {
+                grouped.add(buf.toString().trim())
+                buf.setLength(0)
+                buf.append(clause)
+                bufWords = cWords
             }
-
-            val chosenEnd = when {
-                bestPuncInPreferred > idx -> bestPuncInPreferred
-                bestConjInPreferred > idx -> bestConjInPreferred
-                bestPuncFallback > idx -> bestPuncFallback
-                bestConjFallback > idx -> bestConjFallback
-                else -> {
-                    // Cân bằng đuôi để tránh tách thành cụm thừa chỉ 1-4 từ ở cuối câu
-                    val wordsAfterMax = remainingWords - wordsAcc
-                    if (wordsAfterMax in 1..4 && remainingWords <= maxWords + 4 && remainingWords >= 8) {
-                        val targetHalf = (remainingWords + 1) / 2
-                        var splitIdx = idx
-                        var w = 0
-                        while (splitIdx < maxEnd && w < targetHalf) {
-                            w += tokenWords[splitIdx]
-                            splitIdx++
-                        }
-                        splitIdx.coerceIn(idx + 1, maxEnd)
-                    } else {
-                        maxEnd
-                    }
-                }
-            }
-
-            val piece = sanitizeSmartClauseText(tokens.subList(idx, chosenEnd).joinToString(" "))
-            if (countWords(piece) > 0) {
-                result.add(piece)
-            }
-            idx = chosenEnd
         }
-
-        return result
-    }
-
-    private fun isStandaloneSeparatorToken(token: String): Boolean {
-        return token == "-" || token == "–" || token == "—" || token == ";" || token == ":" || token == ","
-    }
-
-    private fun isTrailingClausePunctuation(token: String): Boolean {
-        if (token.isEmpty()) return false
-        if (token == "-" || token == "–" || token == "—") return true
-        val last = token.last()
-        return last == ',' || last == ';' || last == ':' || last == ')' || last == '—' || last == '–'
-    }
-
-    private fun isVietnameseConjunctionToken(token: String): Boolean {
-        val core = token
-            .trim { !it.isLetter() }
-            .lowercase(Locale("vi", "VN"))
-        return core in SMART_CONJUNCTIONS
-    }
-
-    private fun sanitizeSmartClauseText(text: String): String {
-        return text
-            .replace(Regex("^[\\s—–\\-;:,(]+"), "")
-            .replace(Regex("[\\s—–\\-(]+$"), "")
-            .replace("(", " ")
-            .replace(")", " ")
-            .replace(Regex("\\s+([,;:.!?])"), "$1")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        if (buf.isNotEmpty()) {
+            grouped.add(buf.toString().trim())
+        }
+        return grouped.filter { countWords(it) > 0 }
     }
 
     /**

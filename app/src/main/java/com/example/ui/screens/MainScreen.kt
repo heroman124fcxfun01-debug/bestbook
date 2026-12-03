@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,9 +49,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -70,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,18 +82,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -116,6 +123,14 @@ import com.example.ui.theme.IosAmberPillInk
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosGreenSoft
+import com.example.ui.theme.IosInfoIconDark
+import com.example.ui.theme.IosInfoIconLight
+import com.example.ui.theme.IosLegalBorderDark
+import com.example.ui.theme.IosLegalBorderLight
+import com.example.ui.theme.IosLegalCardDark
+import com.example.ui.theme.IosLegalCardLight
+import com.example.ui.theme.IosLegalDividerDark
+import com.example.ui.theme.IosLegalDividerLight
 import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosOrangeSoft
 import com.example.ui.theme.IosRed
@@ -147,12 +162,14 @@ fun MainScreen(
     onLearnErrorsFromHistory: (CleanedFileHistory) -> Unit,
     onDeleteHistoryFile: (String) -> Unit,
     onClearAllHistory: () -> Unit,
+    onOpenBookLibraryClick: () -> Unit = {},
     onDismissError: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
     var selectedHistoryItem by remember { mutableStateOf<CleanedFileHistory?>(null) }
     var isHistorySearchOpen by remember { mutableStateOf(false) }
     var historySearchQuery by remember { mutableStateOf("") }
+    var isLegalInfoExpanded by remember { mutableStateOf(false) }
 
     val filteredRecentFiles = remember(recentFiles, historySearchQuery) {
         val q = historySearchQuery.trim()
@@ -497,7 +514,77 @@ fun MainScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 3.5. Hàng nút "Thư viện sách" (viên thuốc 3D) + nút tròn nổi khối 3D kiểu iOS "!" (Thông tin pháp lý & Phần mềm)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Ios3DSurfacePillButton(
+                    text = "Thư viện sách",
+                    height = 38.dp,
+                    onClick = onOpenBookLibraryClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("main_book_library_button"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoStories,
+                            contentDescription = null,
+                            tint = if (isDark) MaterialTheme.colorScheme.primary else IosBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Ios3DCircleIconButton(
+                    onClick = { isLegalInfoExpanded = !isLegalInfoExpanded },
+                    size = 38.dp,
+                    highlighted = isLegalInfoExpanded,
+                    highlightBg = IosOrange,
+                    modifier = Modifier.testTag("legal_software_info_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PriorityHigh,
+                        contentDescription = "Thông tin pháp lý và phần mềm",
+                        tint = when {
+                            isLegalInfoExpanded -> NeoInkLight
+                            isDark -> IosInfoIconDark
+                            else -> IosInfoIconLight
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Thẻ nổi xổ xuống kiểu iPhone (5 mục pháp lý & phần mềm mã nguồn mở, khóa fontScale = 0.9f)
+            AnimatedVisibility(
+                visible = isLegalInfoExpanded,
+                enter = expandVertically(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                LegalSoftwareExpandableCard(
+                    isDark = isDark,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             // 4. "Tất cả các file" + Circular 3D Inked Search Stamp + Layered Paper Stack Empty State
             Column(
@@ -1579,6 +1666,174 @@ private fun CleanbookBatchProgressDialog(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("cleanbook_batch_done_button")
                     )
+                }
+            }
+        }
+    }
+}
+
+private data class LegalSoftwareSection(
+    val id: String,
+    val title: String,
+    val content: String
+)
+
+private val BOOKTIFLO_LEGAL_SECTIONS = listOf(
+    LegalSoftwareSection(
+        id = "privacy_policy",
+        title = "Chính sách quyền riêng tư (Privacy Policy)",
+        content = "BookTiFlo vận hành 100% ngoại tuyến (Offline) ngay trên thiết bị của bạn. " +
+            "Ứng dụng không thu thập, lưu trữ trên máy chủ hay chia sẻ bất kỳ dữ liệu cá nhân, " +
+            "lịch sử đọc sách hoặc tệp tin nào cho bên thứ ba. Mọi tệp sách, từ điển sửa lỗi và " +
+            "thiết lập cá nhân chỉ lưu cục bộ trong bộ nhớ máy và sẽ bị xóa hoàn toàn khi bạn gỡ cài đặt ứng dụng."
+    ),
+    LegalSoftwareSection(
+        id = "terms_of_use",
+        title = "Điều khoản sử dụng (Terms of Use)",
+        content = "BookTiFlo là phần mềm công cụ hỗ trợ làm sạch định dạng, đọc sách và chuyển văn bản " +
+            "thành giọng nói (TTS) phục vụ mục đích cá nhân. Ứng dụng không cung cấp, lưu trữ hay phân phối " +
+            "kho sách có bản quyền. Người dùng tự chịu trách nhiệm pháp lý đối với nguồn gốc và quyền sở hữu " +
+            "các tệp EPUB/PDF tự nhập vào ứng dụng, đồng thời cam kết không sử dụng tính năng giọng đọc AI " +
+            "để mạo danh hoặc vi phạm pháp luật."
+    ),
+    LegalSoftwareSection(
+        id = "dmca_copyright",
+        title = "Tuyên bố bản quyền nội dung & Khiếu nại (DMCA)",
+        content = "Mọi tệp tài liệu được xử lý trong BookTiFlo đều do người dùng chủ động nạp từ bộ nhớ " +
+            "thiết bị cá nhân. Nếu có bất kỳ thắc mắc hoặc yêu cầu hỗ trợ liên quan đến bản quyền và kỹ thuật, " +
+            "vui lòng liên hệ trực tiếp qua email: [support@booktiflo.app]."
+    ),
+    LegalSoftwareSection(
+        id = "open_source_licenses",
+        title = "Phần mềm & Thư viện mã nguồn mở (Open-Source Licenses)",
+        content = "BookTiFlo được phát triển dựa trên các công nghệ và thư viện mã nguồn mở uy tín sau:\n" +
+            "• ONNX Runtime (Microsoft Corporation) — Engine chạy mô hình trí tuệ nhân tạo ngoại tuyến trên thiết bị, cấp phép theo MIT License.\n" +
+            "• VieNeu-TTS & VieNeu-TTS-v3-Nano (Phạm Nguyễn Ngọc Bảo / pnnbao97) — Mô hình tổng hợp giọng nói tiếng Việt tự nhiên Offline, cấp phép theo Apache License 2.0.\n" +
+            "• Jetpack Compose & AndroidX Libraries (Google / AOSP) — Bộ khung giao diện người dùng và quản lý tệp Android, cấp phép theo Apache License 2.0.\n" +
+            "• Kotlin & Kotlinx Coroutines (JetBrains s.r.o.) — Ngôn ngữ lập trình và xử lý đa luồng tối ưu hiệu năng, cấp phép theo Apache License 2.0.\n" +
+            "• Jsoup & Bộ phân tích XML/PDF cục bộ — Xử lý, làm sạch cấu trúc HTML/XHTML chuẩn EPUB, cấp phép theo MIT License."
+    ),
+    LegalSoftwareSection(
+        id = "version_info",
+        title = "Thông tin phiên bản",
+        content = "BookTiFlo — Trình làm sạch, biên tập & đọc sách điện tử Offline (Tích hợp giọng đọc AI cục bộ). " +
+            "Toàn văn giấy phép mã nguồn mở được lưu trữ đầy đủ trong gói cài đặt của ứng dụng."
+    )
+)
+
+/**
+ * Thẻ nổi kiểu iPhone (iOS Expandable Card) bo góc 16.dp hiển thị 5 mục Thông tin pháp lý & Phần mềm,
+ * khóa `fontScale = 0.9f`, ngăn cách bằng đường kẻ mảnh `0.5.dp`, chạm vào từng tiêu đề để xổ/thu gọn chi tiết.
+ */
+@Composable
+private fun LegalSoftwareExpandableCard(
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var expandedSectionId by remember { mutableStateOf<String?>(null) }
+    val cardShape = RoundedCornerShape(16.dp)
+    val cardBackground = if (isDark) IosLegalCardDark else IosLegalCardLight
+    val cardBorder = if (isDark) IosLegalBorderDark else IosLegalBorderLight
+    val dividerColor = if (isDark) IosLegalDividerDark else IosLegalDividerLight
+    val currentDensity = LocalDensity.current
+
+    CompositionLocalProvider(
+        LocalDensity provides Density(
+            density = currentDensity.density,
+            fontScale = 0.9f
+        )
+    ) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = if (isDark) 4.dp else 6.dp,
+                    shape = cardShape,
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.14f)
+                )
+                .testTag("legal_software_expandable_card"),
+            shape = cardShape,
+            color = cardBackground,
+            border = BorderStroke(0.6.dp, cardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                BOOKTIFLO_LEGAL_SECTIONS.forEachIndexed { index, section ->
+                    val isExpanded = expandedSectionId == section.id
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (isExpanded) 180f else 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "legal_chevron_${section.id}"
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                expandedSectionId = if (isExpanded) null else section.id
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp)
+                            .testTag("legal_section_${section.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = section.title,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isExpanded) "Thu gọn" else "Mở rộng",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .rotate(chevronRotation)
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Text(
+                                text = section.content,
+                                fontSize = 10.5.sp,
+                                lineHeight = 15.5.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 7.dp, bottom = 2.dp)
+                            )
+                        }
+                    }
+
+                    if (index < BOOKTIFLO_LEGAL_SECTIONS.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = dividerColor,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                    }
                 }
             }
         }

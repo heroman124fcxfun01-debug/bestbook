@@ -7,6 +7,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -868,8 +871,8 @@ fun BookReaderScreen(
                             contentPadding = PaddingValues(
                                 start = pageMarginDp,
                                 end = pageMarginDp,
-                                top = 56.dp,
-                                bottom = 68.dp
+                                top = 20.dp,
+                                bottom = 92.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
                         ) {
@@ -1111,7 +1114,7 @@ fun BookReaderScreen(
                                             .padding(
                                                 start = pageMarginDp,
                                                 end = pageMarginDp,
-                                                top = 56.dp,
+                                                top = 20.dp,
                                                 bottom = 8.dp
                                             ),
                                         verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
@@ -1257,162 +1260,175 @@ fun BookReaderScreen(
             }
         }
 
-        // 2. Auto-hiding Swiss Neo-Brutalist 3D Keycap Top Toolbar (32dp square 3D keycaps)
+        // 2. Bố cục điều khiển 1 tay: Nút Quay lại (<) góc dưới trái & cột dọc 4 icon sát mép phải nửa dưới màn hình
+        // Tự động trượt mượt lên cao hơn mép trên của thanh viên thuốc phát nhạc khi trình nghe TTS mở ra (chống đè icon).
+        val sideControlsBottomPadding by animateDpAsState(
+            targetValue = if (showAudioBar) 82.dp else 44.dp,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "reader_side_controls_bottom_padding"
+        )
+
+        // 2a. Nút Quay lại (<) đặt ở góc dưới bên trái (không cần với tay lên đỉnh màn hình)
         AnimatedVisibility(
             visible = showTopChrome || showAppearancePopover,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut(),
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .statusBarsPadding()
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 12.dp, bottom = sideControlsBottomPadding)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Reader3DKeycapButton(
+                onClick = ::exitReader,
+                containerColor = keycapBg,
+                borderColor = keycapBorder,
+                shadowColor = keycapShadow,
+                modifier = Modifier.testTag("reader_back_button")
             ) {
-                // Control 1: 3D Keycap Back (<)
+                Icon(
+                    imageVector = Icons.Rounded.ArrowBackIosNew,
+                    contentDescription = "Quay lại thư viện",
+                    tint = keycapIconTint,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // 2b. Cột dọc 4 nút chức năng sát mép tay phải (Mục lục | + | Tai nghe | Cài đặt)
+        // Không gắn clickable/background lên Column để khoảng trống giữa các nút xuyên thấu hoàn toàn thao tác chạm mép phải lật trang.
+        AnimatedVisibility(
+            visible = showTopChrome || showAppearancePopover,
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 12.dp, bottom = sideControlsBottomPadding)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                // ☰ Mục lục
                 Reader3DKeycapButton(
-                    onClick = ::exitReader,
-                    containerColor = keycapBg,
+                    onClick = {
+                        showAppearancePopover = false
+                        showTocSheet = true
+                    },
+                    containerColor = if (showTocSheet) IosOrange else keycapBg,
                     borderColor = keycapBorder,
                     shadowColor = keycapShadow,
-                    modifier = Modifier.testTag("reader_back_button")
+                    modifier = Modifier.testTag("reader_toc_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowBackIosNew,
-                        contentDescription = "Quay lại thư viện",
-                        tint = keycapIconTint,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Mục lục",
+                        tint = if (showTocSheet) NeoInkLight else keycapIconTint,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 
-                // Controls 2..5: ☰ TOC | + Appearance | 🎧 Listen TTS | ⚙️ Audio Settings
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // + Tùy chỉnh chữ, lề và kiểu lật trang
+                Reader3DKeycapButton(
+                    onClick = { showAppearancePopover = !showAppearancePopover },
+                    containerColor = if (showAppearancePopover) IosBlue else keycapBg,
+                    borderColor = keycapBorder,
+                    shadowColor = keycapShadow,
+                    modifier = Modifier.testTag("reader_appearance_button")
                 ) {
-                    Reader3DKeycapButton(
-                        onClick = {
-                            showAppearancePopover = false
-                            showTocSheet = true
-                        },
-                        containerColor = if (showTocSheet) IosOrange else keycapBg,
-                        borderColor = keycapBorder,
-                        shadowColor = keycapShadow,
-                        modifier = Modifier.testTag("reader_toc_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Menu,
-                            contentDescription = "Mục lục",
-                            tint = if (showTocSheet) NeoInkLight else keycapIconTint,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Tùy chỉnh chữ, lề và kiểu lật trang",
+                        tint = if (showAppearancePopover) Color.White else keycapIconTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
 
-                    Reader3DKeycapButton(
-                        onClick = { showAppearancePopover = !showAppearancePopover },
-                        containerColor = if (showAppearancePopover) IosBlue else keycapBg,
-                        borderColor = keycapBorder,
-                        shadowColor = keycapShadow,
-                        modifier = Modifier.testTag("reader_appearance_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Tùy chỉnh chữ, lề và kiểu lật trang",
-                            tint = if (showAppearancePopover) Color.White else keycapIconTint,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // 🎧 Headphones 3D keycap (expands neatly with live bars when playing!)
-                    val audioActive = showAudioBar || isAnyAudioPlaying
-                    NeoBrutalistPressBox(
-                        onClick = {
-                            showAppearancePopover = false
-                            if (!showAudioBar) {
-                                showAudioBar = true
-                                isTtsReadingModeActive = true
-                                if (!isPlayingAudio) {
-                                    val startIdx = if (speakingParagraphIndex in readerState.paragraphs.indices) {
-                                        speakingParagraphIndex
-                                    } else {
-                                        currentVisibleParagraphIndex()
-                                    }
-                                    playFromParagraph(startIdx)
+                // 🎧 Tai nghe (Nghe sách) — giữ thẳng hàng cột 34dp, hiện sóng âm nhỏ phía dưới icon khi đang phát
+                val audioActive = showAudioBar || isAnyAudioPlaying
+                NeoBrutalistPressBox(
+                    onClick = {
+                        showAppearancePopover = false
+                        if (!showAudioBar) {
+                            showAudioBar = true
+                            isTtsReadingModeActive = true
+                            if (!isPlayingAudio) {
+                                val startIdx = if (speakingParagraphIndex in readerState.paragraphs.indices) {
+                                    speakingParagraphIndex
+                                } else {
+                                    currentVisibleParagraphIndex()
                                 }
-                            } else {
-                                showAudioBar = false
-                                if (!isPlayingAudio) {
-                                    isTtsReadingModeActive = false
-                                }
+                                playFromParagraph(startIdx)
                             }
-                        },
-                        cornerRadius = 9.dp,
-                        shadowOffset = 2.dp,
-                        pressDepth = 2.dp,
-                        borderWidth = 1.5.dp,
-                        containerColor = if (audioActive) IosBlue else keycapBg,
-                        borderColor = keycapBorder,
-                        shadowColor = keycapShadow,
-                        modifier = Modifier
-                            .height(34.dp)
-                            .widthIn(min = 34.dp)
-                            .testTag("reader_audio_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = if (isAnyAudioPlaying) 8.dp else 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Headphones,
-                                contentDescription = "Nghe đọc sách",
-                                tint = if (audioActive) Color.White else keycapIconTint,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            if (isAnyAudioPlaying) {
-                                AnimatedAudioPlayingBars(
-                                    color = Color.White,
-                                    maxHeight = 12.dp,
-                                    barWidth = 2.2.dp,
-                                    modifier = Modifier.testTag("reader_audio_running_indicator")
-                                )
+                        } else {
+                            showAudioBar = false
+                            if (!isPlayingAudio) {
+                                isTtsReadingModeActive = false
                             }
                         }
-                    }
-
-                    // ⚙️ Audio Settings 3D Keycap
-                    val settingsActive = showAudioSettingsSheet ||
-                        readerPrefs.isAnyAmbientActive ||
-                        readerState.characterVoiceAssignments.isNotEmpty()
-                    Reader3DKeycapButton(
-                        onClick = {
-                            showAppearancePopover = false
-                            showTocSheet = false
-                            showAudioSettingsSheet = true
-                        },
-                        containerColor = if (settingsActive) IosOrange else keycapBg,
-                        borderColor = keycapBorder,
-                        shadowColor = keycapShadow,
-                        modifier = Modifier.testTag("reader_audio_settings_button")
+                    },
+                    cornerRadius = 9.dp,
+                    shadowOffset = 2.dp,
+                    pressDepth = 2.dp,
+                    borderWidth = 1.5.dp,
+                    containerColor = if (audioActive) IosBlue else keycapBg,
+                    borderColor = keycapBorder,
+                    shadowColor = keycapShadow,
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(if (isAnyAudioPlaying) 44.dp else 34.dp)
+                        .testTag("reader_audio_button")
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Cài đặt nghe sách",
-                            tint = if (settingsActive) NeoInkLight else keycapIconTint,
-                            modifier = Modifier.size(17.dp)
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = "Nghe đọc sách",
+                            tint = if (audioActive) Color.White else keycapIconTint,
+                            modifier = Modifier.size(18.dp)
                         )
+                        if (isAnyAudioPlaying) {
+                            AnimatedAudioPlayingBars(
+                                color = Color.White,
+                                maxHeight = 9.dp,
+                                barWidth = 2.dp,
+                                modifier = Modifier.testTag("reader_audio_running_indicator")
+                            )
+                        }
                     }
+                }
+
+                // ⚙️ Cài đặt nghe sách
+                val settingsActive = showAudioSettingsSheet ||
+                    readerPrefs.isAnyAmbientActive ||
+                    readerState.characterVoiceAssignments.isNotEmpty()
+                Reader3DKeycapButton(
+                    onClick = {
+                        showAppearancePopover = false
+                        showTocSheet = false
+                        showAudioSettingsSheet = true
+                    },
+                    containerColor = if (settingsActive) IosOrange else keycapBg,
+                    borderColor = keycapBorder,
+                    shadowColor = keycapShadow,
+                    modifier = Modifier.testTag("reader_audio_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Cài đặt nghe sách",
+                        tint = if (settingsActive) NeoInkLight else keycapIconTint,
+                        modifier = Modifier.size(17.dp)
+                    )
                 }
             }
         }
 
-        // 2b. Thông báo viên thuốc gọn nhẹ khi đang tải gói ngôn ngữ dịch ML Kit ngoại tuyến hoặc dịch trang hiện tại
+        // 2c. Thông báo viên thuốc gọn nhẹ khi đang tải gói ngôn ngữ dịch ML Kit ngoại tuyến hoặc dịch trang hiện tại
         val showTranslationStatusPill = readerPrefs.translationMode.isActive &&
             when (readerState.translationStatus) {
                 is ReaderTranslationStatus.DetectingLanguage,
@@ -1429,7 +1445,7 @@ fun BookReaderScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = if (showTopChrome) 54.dp else 10.dp, start = 16.dp, end = 16.dp)
+                .padding(top = 10.dp, start = 16.dp, end = 16.dp)
         ) {
             ReaderTranslationStatusPill(
                 status = readerState.translationStatus,
@@ -1438,7 +1454,7 @@ fun BookReaderScreen(
             )
         }
 
-        // 3. Thẻ điều khiển Nghe Sách Mini nổi khối 3D ở PHÍA DƯỚI GIỮA MÀN HÌNH
+        // 3. Thanh điều khiển Nghe Sách Mini dạng viên thuốc bo tròn gọn nhẹ (Stadium / Capsule Pill) ở phía dưới giữa màn hình
         AnimatedVisibility(
             visible = showAudioBar,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -1446,7 +1462,7 @@ fun BookReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             IosFloatingAudioPill(
                 isDarkReaderPaper = isDarkReaderPaper,
@@ -1510,7 +1526,7 @@ fun BookReaderScreen(
             )
         }
 
-        // 4. Floating 3D Paper Popover for "+" (Font, A-/A+ Cỡ chữ, Lật trang, Lề/Giãn dòng, 4 thẻ vuông màu giấy)
+        // 4. Floating 3D Paper Popover for "+" (mở gọn ngay cạnh cột nút dọc bên phải, trên thanh phát nhạc)
         if (showAppearancePopover) {
             Box(
                 modifier = Modifier
@@ -1523,12 +1539,10 @@ fun BookReaderScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(top = 52.dp, end = 14.dp)
-                        .align(Alignment.TopCenter),
-                    contentAlignment = Alignment.TopEnd
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .padding(end = 56.dp, bottom = sideControlsBottomPadding, start = 14.dp),
+                    contentAlignment = Alignment.BottomEnd
                 ) {
                     IosReaderAppearancePopover(
                         prefs = readerPrefs,
@@ -2620,11 +2634,10 @@ private fun findActiveSentenceRange(paragraph: String, sentence: String): IntRan
 }
 
 /**
- * Thẻ điều khiển Nghe Sách Mini nổi khối 3D (Swiss Neo-Brutalist Art-Paper Floating Card)
- * đặt gọn gàng ở phía dưới giữa màn hình:
- * - 3 nút phím vuông nổi khối 3D: Lùi | Phát/Tạm dừng (Xanh Cobalt #1D5CD6) | Tiến
- * - Nút viên thuốc 3D chỉnh Tốc độ (1.0x...) & Giọng đọc (Nữ 1, Nam...)
- * - Nút Đồng hồ hẹn giờ tự tắt & Nút Dừng X
+ * Thanh điều khiển Nghe Sách Mini dạng viên thuốc bo tròn mềm mại (Stadium / Capsule Pill, 34dp radius),
+ * thu gọn chiều ngang tối giản kiểu iPhone với viền mực mảnh đặc trưng:
+ * - Cụm phát: Lùi (|<) | Phát/Tạm dừng (Xanh Cobalt #1D5CD6) | Tiến (>|)
+ * - Tốc độ (1.0x), Giọng đọc, Hẹn giờ tự tắt và nút Đóng (X)
  */
 @Composable
 private fun IosFloatingAudioPill(
@@ -2642,7 +2655,8 @@ private fun IosFloatingAudioPill(
     onSelectSleepTimerMinutes: (Int) -> Unit,
     onStopAndClose: () -> Unit
 ) {
-    val cardShape = RoundedCornerShape(16.dp)
+    val pillRadius = 34.dp
+    val cardShape = RoundedCornerShape(pillRadius)
     val cardBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else Color(0xFFFAF7F0)
     val keyBg = if (isDarkReaderPaper) Color(0xFF28282E) else Color(0xFFF3EFE6)
     val inkColor = if (isDarkReaderPaper) Color(0xFFF4F1EA) else NeoInkLight
@@ -2651,382 +2665,357 @@ private fun IosFloatingAudioPill(
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showTimerMenu by remember { mutableStateOf(false) }
 
-    Column(
+    Row(
         modifier = Modifier
-            .padding(end = 3.dp, bottom = 3.dp)
+            .widthIn(max = 344.dp)
+            .padding(end = 2.5.dp, bottom = 2.5.dp)
             .neoHardOffsetShadow(
-                cornerRadius = 16.dp,
-                offsetX = 3.dp,
-                offsetY = 3.dp,
+                cornerRadius = pillRadius,
+                offsetX = 2.5.dp,
+                offsetY = 2.5.dp,
                 shadowColor = shadowColor
             )
             .clip(cardShape)
             .background(cardBg)
             .border(
-                width = 1.5.dp,
+                width = 1.25.dp,
                 color = borderColor,
                 shape = cardShape
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 9.dp, vertical = 7.dp)
             .testTag("reader_floating_audio_pill"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Row 1: 3 Tactile 3D Keycaps (Lùi | Phát/Tạm dừng Xanh Cobalt | Tiến) + Speed + Voice + Timer + Stop
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        NeoBrutalistPressBox(
+            onClick = onPrevParagraph,
+            isPill = true,
+            shadowOffset = 1.5.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.25.dp,
+            containerColor = keyBg,
+            borderColor = borderColor,
+            shadowColor = shadowColor,
+            modifier = Modifier
+                .size(30.dp)
+                .testTag("audio_prev_button")
         ) {
-            NeoBrutalistPressBox(
-                onClick = onPrevParagraph,
-                cornerRadius = 9.dp,
-                shadowOffset = 2.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = keyBg,
-                borderColor = borderColor,
-                shadowColor = shadowColor,
-                modifier = Modifier
-                    .size(34.dp)
-                    .testTag("audio_prev_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Lùi đoạn",
-                    tint = inkColor,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            NeoBrutalistPressBox(
-                onClick = onTogglePlayPause,
-                cornerRadius = 10.dp,
-                shadowOffset = 2.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = IosBlue,
-                borderColor = borderColor,
-                shadowColor = shadowColor,
-                modifier = Modifier
-                    .size(36.dp)
-                    .testTag("audio_play_pause_button")
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            NeoBrutalistPressBox(
-                onClick = onNextParagraph,
-                cornerRadius = 9.dp,
-                shadowOffset = 2.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = keyBg,
-                borderColor = borderColor,
-                shadowColor = shadowColor,
-                modifier = Modifier
-                    .size(34.dp)
-                    .testTag("audio_next_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Tới đoạn",
-                    tint = inkColor,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(20.dp)
-                    .background(borderColor.copy(alpha = 0.28f))
+            Icon(
+                imageVector = Icons.Rounded.SkipPrevious,
+                contentDescription = "Lùi đoạn",
+                tint = inkColor,
+                modifier = Modifier.size(16.dp)
             )
+        }
 
-            // 3D Speed Pill (xổ lên danh sách chọn số tốc độ bước 0.1)
-            Box {
-                NeoBrutalistPressBox(
-                    onClick = { showSpeedMenu = true },
-                    isPill = true,
-                    shadowOffset = 2.dp,
-                    pressDepth = 2.dp,
-                    borderWidth = 1.5.dp,
-                    containerColor = if (showSpeedMenu) IosOrange else keyBg,
-                    borderColor = borderColor,
-                    shadowColor = shadowColor,
-                    modifier = Modifier
-                        .height(31.dp)
-                        .testTag("audio_speed_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 8.dp, end = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = LibraryManager.formatSpeechRate(speechRate),
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (showSpeedMenu) NeoInkLight else inkColor,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.UnfoldMore,
-                            contentDescription = "Chọn tốc độ đọc",
-                            tint = if (showSpeedMenu) NeoInkLight else inkColor.copy(alpha = 0.72f),
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                }
+        NeoBrutalistPressBox(
+            onClick = onTogglePlayPause,
+            isPill = true,
+            shadowOffset = 1.5.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.25.dp,
+            containerColor = IosBlue,
+            borderColor = borderColor,
+            shadowColor = shadowColor,
+            modifier = Modifier
+                .size(34.dp)
+                .testTag("audio_play_pause_button")
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                tint = Color.White,
+                modifier = Modifier.size(19.dp)
+            )
+        }
 
-                Neo3DDropdownMenu(
-                    expanded = showSpeedMenu,
-                    onDismissRequest = { showSpeedMenu = false },
-                    containerColor = cardBg,
-                    borderColor = borderColor,
-                    shadowColor = shadowColor,
-                    modifier = Modifier
-                        .width(136.dp)
-                        .testTag("audio_speed_menu")
-                ) {
-                    val speedOptions = LibraryManager.SPEECH_RATE_PICKER_OPTIONS
-                    val speedScrollState = rememberScrollState()
-                    val density = LocalDensity.current
-                    LaunchedEffect(showSpeedMenu) {
-                        if (showSpeedMenu) {
-                            val selectedIndex = speedOptions
-                                .indexOfFirst { kotlin.math.abs(it - speechRate) < 0.05f }
-                                .takeIf { it >= 0 }
-                                ?: speedOptions.indexOf(1.0f).coerceAtLeast(0)
-                            val itemHeightPx = with(density) { 48.dp.roundToPx() }
-                            speedScrollState.scrollTo(((selectedIndex - 2).coerceAtLeast(0)) * itemHeightPx)
-                        }
-                    }
+        NeoBrutalistPressBox(
+            onClick = onNextParagraph,
+            isPill = true,
+            shadowOffset = 1.5.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.25.dp,
+            containerColor = keyBg,
+            borderColor = borderColor,
+            shadowColor = shadowColor,
+            modifier = Modifier
+                .size(30.dp)
+                .testTag("audio_next_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SkipNext,
+                contentDescription = "Tới đoạn",
+                tint = inkColor,
+                modifier = Modifier.size(16.dp)
+            )
+        }
 
-                    Text(
-                        text = "Tốc độ đọc",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = inkColor.copy(alpha = 0.65f),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                    HorizontalDivider(
-                        thickness = 0.8.dp,
-                        color = borderColor.copy(alpha = 0.18f)
-                    )
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 264.dp)
-                            .verticalScroll(speedScrollState)
-                    ) {
-                        speedOptions.forEach { rateOption ->
-                            val isSelected = kotlin.math.abs(rateOption - speechRate) < 0.04f
-                            val rateLabel = LibraryManager.formatSpeechRate(rateOption)
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = rateLabel,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                            color = if (isSelected) IosBlue else inkColor
-                                        )
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = "Đang chọn",
-                                                tint = IosBlue,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        } else if (kotlin.math.abs(rateOption - 1.0f) < 0.01f) {
-                                            Text(
-                                                text = "Chuẩn",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = inkColor.copy(alpha = 0.52f)
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    showSpeedMenu = false
-                                    onSelectSpeed(rateOption)
-                                },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .background(if (isSelected) IosBlue.copy(alpha = 0.12f) else Color.Transparent)
-                                    .testTag("audio_speed_option_$rateLabel")
-                            )
-                        }
-                    }
-                }
-            }
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 1.dp)
+                .width(1.dp)
+                .height(18.dp)
+                .background(borderColor.copy(alpha = 0.24f))
+        )
 
-            // 3D Voice Pill (mở cửa sổ chọn giọng đọc thay vì tự chuyển giọng)
+        // Speed Pill (xổ lên danh sách chọn số tốc độ bước 0.1)
+        Box {
             NeoBrutalistPressBox(
-                onClick = onOpenVoicePicker,
+                onClick = { showSpeedMenu = true },
                 isPill = true,
-                shadowOffset = 2.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = keyBg,
+                shadowOffset = 1.5.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.25.dp,
+                containerColor = if (showSpeedMenu) IosOrange else keyBg,
                 borderColor = borderColor,
                 shadowColor = shadowColor,
                 modifier = Modifier
-                    .height(31.dp)
-                    .widthIn(max = 104.dp)
-                    .testTag("audio_voice_button")
+                    .height(28.dp)
+                    .testTag("audio_speed_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 9.dp, end = 6.dp),
+                    modifier = Modifier.padding(start = 7.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     Text(
-                        text = voiceLabel,
-                        fontSize = 11.5.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = inkColor,
+                        text = LibraryManager.formatSpeechRate(speechRate),
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (showSpeedMenu) NeoInkLight else inkColor,
                         maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        softWrap = false
                     )
                     Icon(
                         imageVector = Icons.Rounded.UnfoldMore,
-                        contentDescription = "Chọn giọng đọc",
-                        tint = inkColor.copy(alpha = 0.72f),
-                        modifier = Modifier.size(13.dp)
+                        contentDescription = "Chọn tốc độ đọc",
+                        tint = if (showSpeedMenu) NeoInkLight else inkColor.copy(alpha = 0.72f),
+                        modifier = Modifier.size(11.dp)
                     )
                 }
             }
 
-            // 3D Sleep Timer Keycap/Pill
-            Box {
-                NeoBrutalistPressBox(
-                    onClick = { showTimerMenu = true },
-                    isPill = true,
-                    shadowOffset = 2.dp,
-                    pressDepth = 2.dp,
-                    borderWidth = 1.5.dp,
-                    containerColor = if (sleepTimerActive) IosOrange else keyBg,
-                    borderColor = borderColor,
-                    shadowColor = shadowColor,
-                    modifier = Modifier
-                        .height(31.dp)
-                        .testTag("audio_sleep_timer_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = if (sleepTimerBadge != null) 8.dp else 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Timer,
-                            contentDescription = "Hẹn giờ tự tắt nghe sách",
-                            tint = if (sleepTimerActive) NeoInkLight else inkColor,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        if (sleepTimerBadge != null) {
-                            Text(
-                                text = sleepTimerBadge,
-                                fontSize = 10.5.sp,
-                                lineHeight = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = NeoInkLight,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-
-                Neo3DDropdownMenu(
-                    expanded = showTimerMenu,
-                    onDismissRequest = { showTimerMenu = false },
-                    containerColor = cardBg,
-                    borderColor = borderColor,
-                    shadowColor = shadowColor
-                ) {
-                    val options = listOf(
-                        BookAudioPlaybackService.SLEEP_TIMER_OFF to "Tắt hẹn giờ",
-                        15 to "Tắt sau 15 phút",
-                        30 to "Tắt sau 30 phút",
-                        45 to "Tắt sau 45 phút",
-                        60 to "Tắt sau 60 phút",
-                        BookAudioPlaybackService.SLEEP_TIMER_END_OF_CHAPTER to "Tắt khi hết chương này"
-                    )
-                    options.forEach { (mins, label) ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = inkColor
-                                )
-                            },
-                            onClick = {
-                                showTimerMenu = false
-                                onSelectSleepTimerMinutes(mins)
-                            }
-                        )
-                    }
-                }
-            }
-
-            // 3D Stop Keycap
-            NeoBrutalistPressBox(
-                onClick = onStopAndClose,
-                cornerRadius = 9.dp,
-                shadowOffset = 2.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = keyBg,
+            Neo3DDropdownMenu(
+                expanded = showSpeedMenu,
+                onDismissRequest = { showSpeedMenu = false },
+                containerColor = cardBg,
                 borderColor = borderColor,
                 shadowColor = shadowColor,
                 modifier = Modifier
-                    .size(31.dp)
-                    .testTag("audio_stop_button")
+                    .width(136.dp)
+                    .testTag("audio_speed_menu")
             ) {
+                val speedOptions = LibraryManager.SPEECH_RATE_PICKER_OPTIONS
+                val speedScrollState = rememberScrollState()
+                val density = LocalDensity.current
+                LaunchedEffect(showSpeedMenu) {
+                    if (showSpeedMenu) {
+                        val selectedIndex = speedOptions
+                            .indexOfFirst { kotlin.math.abs(it - speechRate) < 0.05f }
+                            .takeIf { it >= 0 }
+                            ?: speedOptions.indexOf(1.0f).coerceAtLeast(0)
+                        val itemHeightPx = with(density) { 48.dp.roundToPx() }
+                        speedScrollState.scrollTo(((selectedIndex - 2).coerceAtLeast(0)) * itemHeightPx)
+                    }
+                }
+
+                Text(
+                    text = "Tốc độ đọc",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = inkColor.copy(alpha = 0.65f),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+                HorizontalDivider(
+                    thickness = 0.8.dp,
+                    color = borderColor.copy(alpha = 0.18f)
+                )
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 264.dp)
+                        .verticalScroll(speedScrollState)
+                ) {
+                    speedOptions.forEach { rateOption ->
+                        val isSelected = kotlin.math.abs(rateOption - speechRate) < 0.04f
+                        val rateLabel = LibraryManager.formatSpeechRate(rateOption)
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = rateLabel,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (isSelected) IosBlue else inkColor
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Đang chọn",
+                                            tint = IosBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    } else if (kotlin.math.abs(rateOption - 1.0f) < 0.01f) {
+                                        Text(
+                                            text = "Chuẩn",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = inkColor.copy(alpha = 0.52f)
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                showSpeedMenu = false
+                                onSelectSpeed(rateOption)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .background(if (isSelected) IosBlue.copy(alpha = 0.12f) else Color.Transparent)
+                                .testTag("audio_speed_option_$rateLabel")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Voice Pill thu gọn (mở cửa sổ chọn giọng đọc)
+        NeoBrutalistPressBox(
+            onClick = onOpenVoicePicker,
+            isPill = true,
+            shadowOffset = 1.5.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.25.dp,
+            containerColor = keyBg,
+            borderColor = borderColor,
+            shadowColor = shadowColor,
+            modifier = Modifier
+                .height(28.dp)
+                .widthIn(max = 78.dp)
+                .testTag("audio_voice_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 7.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = voiceLabel,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = inkColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
                 Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Dừng đọc sách",
-                    tint = inkColor,
-                    modifier = Modifier.size(14.dp)
+                    imageVector = Icons.Rounded.UnfoldMore,
+                    contentDescription = "Chọn giọng đọc",
+                    tint = inkColor.copy(alpha = 0.72f),
+                    modifier = Modifier.size(12.dp)
                 )
             }
         }
 
-        // Micro hint: tap any paragraph in the book text to jump audio playback directly there
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        // Sleep Timer Pill
+        Box {
+            NeoBrutalistPressBox(
+                onClick = { showTimerMenu = true },
+                isPill = true,
+                shadowOffset = 1.5.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.25.dp,
+                containerColor = if (sleepTimerActive) IosOrange else keyBg,
+                borderColor = borderColor,
+                shadowColor = shadowColor,
+                modifier = Modifier
+                    .height(28.dp)
+                    .testTag("audio_sleep_timer_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = if (sleepTimerBadge != null) 7.dp else 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = "Hẹn giờ tự tắt nghe sách",
+                        tint = if (sleepTimerActive) NeoInkLight else inkColor,
+                        modifier = Modifier.size(13.5.dp)
+                    )
+                    if (sleepTimerBadge != null) {
+                        Text(
+                            text = sleepTimerBadge,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = NeoInkLight,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            Neo3DDropdownMenu(
+                expanded = showTimerMenu,
+                onDismissRequest = { showTimerMenu = false },
+                containerColor = cardBg,
+                borderColor = borderColor,
+                shadowColor = shadowColor
+            ) {
+                val options = listOf(
+                    BookAudioPlaybackService.SLEEP_TIMER_OFF to "Tắt hẹn giờ",
+                    15 to "Tắt sau 15 phút",
+                    30 to "Tắt sau 30 phút",
+                    45 to "Tắt sau 45 phút",
+                    60 to "Tắt sau 60 phút",
+                    BookAudioPlaybackService.SLEEP_TIMER_END_OF_CHAPTER to "Tắt khi hết chương này"
+                )
+                options.forEach { (mins, label) ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = inkColor
+                            )
+                        },
+                        onClick = {
+                            showTimerMenu = false
+                            onSelectSleepTimerMinutes(mins)
+                        }
+                    )
+                }
+            }
+        }
+
+        // Stop & Close Circle Button (X)
+        NeoBrutalistPressBox(
+            onClick = onStopAndClose,
+            isPill = true,
+            shadowOffset = 1.5.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.25.dp,
+            containerColor = keyBg,
+            borderColor = borderColor,
+            shadowColor = shadowColor,
+            modifier = Modifier
+                .size(28.dp)
+                .testTag("audio_stop_button")
         ) {
             Icon(
-                imageVector = Icons.Rounded.TouchApp,
-                contentDescription = null,
-                tint = inkColor.copy(alpha = 0.58f),
-                modifier = Modifier.size(11.dp)
-            )
-            Text(
-                text = "Chạm vào đoạn văn bất kỳ để phát từ đoạn đó",
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = inkColor.copy(alpha = 0.62f),
-                maxLines = 1
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Dừng đọc sách",
+                tint = inkColor,
+                modifier = Modifier.size(13.5.dp)
             )
         }
     }

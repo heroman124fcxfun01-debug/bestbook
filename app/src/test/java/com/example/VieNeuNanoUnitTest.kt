@@ -536,4 +536,134 @@ class VieNeuNanoUnitTest {
         window.clear()
         assertEquals(0, window.bufferedSentenceCount)
     }
+
+    @Test
+    fun testNaturalSentenceSplittingPreservesWholeSentencesAndAvoidsFakeCommas() {
+        // 1. Câu 22 từ chứa đầy đủ từ nối ("nhưng", "mà", "nên", "thì", "và") -> KHÔNG được băm nhỏ hay chèn phẩy giả
+        val mediumSentence =
+            "Trời hôm nay có mưa nhỏ nhưng không khí vẫn mát mẻ mà lại dễ chịu nên mọi người thì đi dạo và trò chuyện."
+        val mediumChunks = VieNeuTextNormalizer.splitIntoNaturalSentences(mediumSentence)
+        assertEquals(
+            "Câu <= 30 từ có từ nối phải giữ nguyên 1 câu trọn vẹn: $mediumChunks",
+            1,
+            mediumChunks.size
+        )
+        assertEquals(mediumSentence, mediumChunks.first().text)
+
+        // 2. Đoạn nhiều câu kết thúc bằng . ? ! ... và xuống dòng -> tách đúng theo ranh giới câu tự nhiên
+        val paragraph = "Anh ấy dừng lại... Có thật không?\nQuá tuyệt vời! Giá 3.14 tại TP.HCM rất ổn."
+        val sentences = VieNeuTextNormalizer.splitParagraphIntoNaturalSentences(paragraph)
+        assertEquals(4, sentences.size)
+        assertEquals("Anh ấy dừng lại...", sentences[0])
+        assertEquals("Có thật không?", sentences[1])
+        assertEquals("Quá tuyệt vời!", sentences[2])
+        assertEquals("Giá 3.14 tại TP.HCM rất ổn.", sentences[3])
+
+        // 3. Câu siêu dài > 30 từ có dấu phẩy tự nhiên -> chỉ tách tại dấu phẩy sẵn có, không chèn thêm phẩy giả
+        val overlongSentence =
+            "Trong khu vườn cổ tích nằm bên sườn đồi ngập tràn ánh nắng ban mai, " +
+                "những bông hoa dại rung rinh trong làn gió nhẹ mang theo hương thơm dịu mát, " +
+                "tiếng suối róc rách chảy qua khe đá rêu phong tạo nên một bản nhạc thiên nhiên êm đềm."
+        assertTrue(VieNeuTextNormalizer.countWords(overlongSentence) > 30)
+        val splitOverlong = VieNeuTextNormalizer.splitIntoNaturalSentences(overlongSentence, maxWords = 30)
+        assertTrue("Expected overlong >30-word sentence to split at natural commas", splitOverlong.size >= 2)
+        assertTrue(
+            "Each piece should stay <= 30 words: $splitOverlong",
+            splitOverlong.all { VieNeuTextNormalizer.countWords(it.text) <= 30 }
+        )
+    }
+
+    @Test
+    fun testVocabFilteredPhonemizerAndStandardV3NanoConstants() {
+        val vocab = loadConfigVocab()
+        val rawText = "Xin chào ★☆ №1 — \"Hôm nay\" trời đẹp!"
+        val nfd = java.text.Normalizer.normalize(rawText, java.text.Normalizer.Form.NFD)
+        val ipa = VieNeuPhonemizer.phonemize(nfd, vocab = vocab)
+        assertTrue("IPA output must not be empty", ipa.isNotBlank())
+        val unknown = ipa.filter { it.toString() !in vocab }
+        assertEquals("Vocab-filtered IPA must contain zero unknown tokens", "", unknown)
+
+        assertEquals(16, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
+        assertEquals(3.0f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG, 1e-5f)
+        assertEquals(0.667f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE, 1e-5f)
+        assertEquals(0.8f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W, 1e-5f)
+        assertEquals(24_000, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_SAMPLE_RATE)
+        assertEquals(false, com.example.audio.vieneu.VieNeuNanoOnnxEngine.ENABLE_WARMTH_EQ)
+    }
+
+    @Test
+    fun testLoadConstantsFromNpzFileParsesNumpyFloat32Arrays() {
+        fun buildNpyFloat32(values: FloatArray, shape: String): ByteArray {
+            val headerDict = "{'descr': '<f4', 'fortran_order': False, 'shape': $shape, }"
+            val preamble = 10
+            val padLen = (16 - ((preamble + headerDict.length + 1) % 16)) % 16
+            val fullHeader = headerDict + " ".repeat(padLen) + "\n"
+            val headerBytes = fullHeader.toByteArray(Charsets.US_ASCII)
+            val bb = java.nio.ByteBuffer.allocate(preamble + headerBytes.size + values.size * 4)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            bb.put(0x93.toByte())
+            bb.put("NUMPY".toByteArray(Charsets.US_ASCII))
+            bb.put(1.toByte())
+            bb.put(0.toByte())
+            bb.putShort(headerBytes.size.toShort())
+            bb.put(headerBytes)
+            for (v in values) bb.putFloat(v)
+            return bb.array()
+        }
+
+        val expectedSpk = FloatArray(192) { i -> (i - 96) * 0.01f }
+        val expectedStyle = FloatArray(50 * 256) { i -> ((i % 256) - 128) * 0.005f }
+
+        val tempFile = File.createTempFile("vieneu_constants_", ".npz")
+        try {
+            java.util.zip.ZipOutputStream(tempFile.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("null_spk.npy"))
+                zos.write(buildNpyFloat32(expectedSpk, "(192,)"))
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("null_style.npy"))
+                zos.write(buildNpyFloat32(expectedStyle, "(50, 256)"))
+                zos.closeEntry()
+            }
+
+            val loaded = com.example.audio.vieneu.VieNeuNanoOnnxEngine.loadConstantsFromNpzFile(tempFile)
+            assertTrue("Expected constants.npz to parse cleanly", loaded != null)
+            val (spk, style) = loaded!!
+            assertEquals(192, spk.size)
+            assertEquals(50 * 256, style.size)
+            for (i in spk.indices) {
+                assertEquals("spk[$i]", expectedSpk[i], spk[i], 1e-6f)
+            }
+            for (i in 0 until 256) {
+                assertEquals("style[$i]", expectedStyle[i], style[i], 1e-6f)
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun testClean24kHzOutputRemovesDcOffsetCapsPeakAt090AndApplies10msFade() {
+        val sr = 24_000
+        // Sóng hình sin 440 Hz biên độ 1.25f (vượt ngưỡng) kèm lệch trục DC +0.25f
+        val wav = FloatArray(sr / 2) { i ->
+            (0.25 + 1.25 * sin(2.0 * PI * 440.0 * i / sr)).toFloat()
+        }
+        val pcm = com.example.audio.vieneu.VieNeuNanoOnnxEngine.postProcessWaveformToPcm16(
+            wav = wav,
+            sr = sr,
+            clarityBoost = false
+        )
+        assertTrue("PCM output must be non-empty", pcm.size > sr / 4)
+        // 10ms fade-in/fade-out -> mẫu đầu & mẫu cuối = 0
+        assertEquals(0, pcm.first().toInt())
+        assertEquals(0, pcm.last().toInt())
+        // Peak Normalization tối đa 0.90f * 32767 = 29490
+        val maxAbs = pcm.maxOf { abs(it.toInt()) }
+        assertTrue("Peak must be normalized <= 0.90f (~29490), got $maxAbs", maxAbs <= 29510)
+        assertTrue("Peak must still carry strong signal (> 25000), got $maxAbs", maxAbs >= 25000)
+        // Lệch trục DC đã bị triệt tiêu (giá trị trung bình ~ 0)
+        val mean = pcm.map { it.toDouble() }.average()
+        assertTrue("DC offset must be removed (|mean| < 150), got $mean", abs(mean) < 150.0)
+    }
 }

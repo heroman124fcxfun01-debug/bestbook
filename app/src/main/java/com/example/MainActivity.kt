@@ -735,6 +735,7 @@ private fun EpubCleanNavHost(
                             },
                             onDeleteHistoryFile = { id -> viewModel.deleteHistoryItem(id) },
                             onClearAllHistory = { viewModel.clearAllHistory() },
+                            onOpenBookLibraryClick = { activeMainTab = AppMainTab.BOOK_LIBRARY },
                             onDismissError = { viewModel.clearHomeError() }
                         )
                     }

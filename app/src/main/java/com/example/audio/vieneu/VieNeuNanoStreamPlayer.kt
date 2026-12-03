@@ -160,11 +160,13 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                             "Không tìm thấy dữ liệu giọng \"${item.voiceName}\"."
                                         )
                                 }
-                                // Khóa 10–12 bước Euler và noiseScale = 0.6f để giọng trong, chắc và ít nhiễu
-                                val effectiveSteps = (voiceData.meta.preferredSteps ?: steps).coerceIn(
-                                    VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
-                                    VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
-                                )
+                                // Khôi phục tham số chuẩn VieNeu-TTS v3 Nano: 16 bước Euler, cfg_scale = 3.0f, noise_scale = 0.667f, noise_scale_w = 0.8f
+                                val effectiveSteps = (voiceData.meta.preferredSteps ?: steps)
+                                    .coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
+                                    .coerceIn(
+                                        VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
+                                        VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
+                                    )
                                 val effectiveSway = computeSmoothSway(effectiveSteps)
 
                                 for (sentIdx in safeStart until item.sentences.size) {
@@ -180,7 +182,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                         pronunciationRevision = latestRev
                                     }
 
-                                    // Biến đổi chỉ trên cửa sổ đệm 1–2 câu (không chạm vào chữ hiển thị gốc rawSentence)
+                                    // Biến đổi chỉ trên cửa sổ đệm 1–2 câu trong RAM (không chạm vào chữ hiển thị gốc rawSentence)
                                     val spokenSentence = pronunciationWindow.consumeWithLookahead(
                                         paragraphIndex = item.paragraphIndex,
                                         sentences = item.sentences,
@@ -188,11 +190,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                     )
                                     if (spokenSentence.isBlank()) continue
 
-                                    val smartChunks = buildSmartSubChunksForSentence(spokenSentence)
-                                    if (smartChunks.isEmpty()) continue
+                                    val naturalUtterances = buildNaturalUtterancesForSentence(spokenSentence)
+                                    if (naturalUtterances.isEmpty()) continue
 
                                     val isLastSentenceOfParagraph = sentIdx == item.sentences.lastIndex
-                                    smartChunks.forEachIndexed { subIdx, subChunk ->
+                                    naturalUtterances.forEachIndexed { subIdx, subChunk ->
                                         if (!isActive || cancelFlag.get()) return@launch
                                         val seed = 42L + (item.paragraphIndex * 131L) + (sentIdx * 17L) + subIdx
                                         val pcm = readyEngine.synthesizeTextChunkPcm16(
@@ -203,13 +205,14 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                             sway = effectiveSway,
                                             speed = item.speed,
                                             seed = seed,
-                                            clarityBoost = clarityBoost,
+                                            clarityBoost = false,
                                             noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
+                                            noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
                                             isCancelled = { !isActive || cancelFlag.get() }
                                         )
                                         if (!isActive || cancelFlag.get()) return@launch
                                         if (pcm.isNotEmpty()) {
-                                            val isLastSub = subIdx == smartChunks.lastIndex
+                                            val isLastSub = subIdx == naturalUtterances.lastIndex
                                             channel.send(
                                                 RenderedChapterChunk(
                                                     paragraphIndex = item.paragraphIndex,
@@ -351,15 +354,17 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                     ?: throw IllegalStateException("Không tìm thấy dữ liệu giọng \"$voiceName\" trong voices_v3_nano.json.")
 
                 val effectiveSteps = if (voiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY) {
-                    steps.coerceIn(
+                    steps.coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS).coerceIn(
                         VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
                         VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
                     )
                 } else {
-                    (voiceData.meta.preferredSteps ?: steps).coerceIn(
-                        VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
-                        VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
-                    )
+                    (voiceData.meta.preferredSteps ?: steps)
+                        .coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
+                        .coerceIn(
+                            VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
+                            VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
+                        )
                 }
                 val sway = computeSmoothSway(effectiveSteps)
                 val sampleRate = NATIVE_SAMPLE_RATE
@@ -376,10 +381,10 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                 val trimmed = rawSentence.trim()
                                 if (trimmed.isEmpty()) return@forEachIndexed
 
-                                val smartChunks = buildSmartSubChunksForSentence(trimmed)
-                                if (smartChunks.isEmpty()) return@forEachIndexed
+                                val naturalUtterances = buildNaturalUtterancesForSentence(trimmed)
+                                if (naturalUtterances.isEmpty()) return@forEachIndexed
 
-                                smartChunks.forEachIndexed { subIdx, subChunk ->
+                                naturalUtterances.forEachIndexed { subIdx, subChunk ->
                                     if (!isActive || cancelFlag.get()) return@launch
                                     val pcm = readyEngine.synthesizeTextChunkPcm16(
                                         rawChunkText = subChunk.text,
@@ -389,8 +394,9 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                         sway = sway,
                                         speed = speed,
                                         seed = 42L + (idx * 17L) + subIdx,
-                                        clarityBoost = clarityBoost,
+                                        clarityBoost = false,
                                         noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
+                                        noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
                                         isCancelled = { !isActive || cancelFlag.get() }
                                     )
                                     if (!isActive || cancelFlag.get()) return@launch
@@ -558,50 +564,49 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     }
 
     /**
-     * Áp dụng Smart Sub-chunking 2 vòng:
-     * 1) Tách trên văn bản gốc để giữ nguyên dấu ngoặc (), gạch ngang —/–/-, dấu phẩy, chấm phẩy và từ nối.
-     * 2) Chuẩn hóa số/ngày/viết tắt; nếu cụm nào nở dài vượt quá 14 từ thì tiếp tục chia nhỏ <= 14 từ.
+     * Đọc trọn vẹn từng câu tự nhiên kết thúc bằng `.`, `?`, `!`, `...` hoặc `\n` để
+     * `duration_predictor.onnx` tự tính toán trường độ và nhịp ngắt nghỉ tự nhiên của cả câu.
+     * Chỉ tách theo dấu phẩy `,` sẵn có nếu một câu đơn lẻ quá dài trên 30 từ (tuyệt đối không băm theo từ nối
+     * và không chèn thêm dấu phẩy giả lập).
      */
-    private fun buildSmartSubChunksForSentence(
+    private fun buildNaturalUtterancesForSentence(
         rawSentence: String
     ): List<VieNeuTextNormalizer.SmartSubChunk> {
-        val primary = VieNeuTextNormalizer.splitIntoSmartSubChunks(
+        val natural = VieNeuTextNormalizer.splitIntoNaturalSentences(
             rawText = rawSentence,
-            minWords = VieNeuTextNormalizer.SMART_SUBCHUNK_MIN_WORDS,
-            maxWords = VieNeuTextNormalizer.SMART_SUBCHUNK_MAX_WORDS
+            maxWords = VieNeuTextNormalizer.MAX_NATURAL_SENTENCE_WORDS
         )
-        if (primary.isEmpty()) return emptyList()
+        if (natural.isEmpty()) return emptyList()
 
-        val finalChunks = ArrayList<VieNeuTextNormalizer.SmartSubChunk>(primary.size)
-        for (sub in primary) {
-            val normalized = VieNeuTextNormalizer.normalize(sub.text, appContext)
+        val finalUtterances = ArrayList<VieNeuTextNormalizer.SmartSubChunk>(natural.size)
+        for (part in natural) {
+            val normalized = VieNeuTextNormalizer.normalize(part.text, appContext)
             if (normalized.isBlank()) continue
-            if (VieNeuTextNormalizer.countWords(normalized) > VieNeuTextNormalizer.SMART_SUBCHUNK_MAX_WORDS) {
-                val refined = VieNeuTextNormalizer.splitIntoSmartSubChunks(
+            if (VieNeuTextNormalizer.countWords(normalized) > VieNeuTextNormalizer.MAX_NATURAL_SENTENCE_WORDS) {
+                val refined = VieNeuTextNormalizer.splitIntoNaturalSentences(
                     rawText = normalized,
-                    minWords = VieNeuTextNormalizer.SMART_SUBCHUNK_MIN_WORDS,
-                    maxWords = VieNeuTextNormalizer.SMART_SUBCHUNK_MAX_WORDS,
-                    finalPauseMs = sub.pauseAfterMs
+                    maxWords = VieNeuTextNormalizer.MAX_NATURAL_SENTENCE_WORDS,
+                    finalPauseMs = part.pauseAfterMs
                 )
                 if (refined.isNotEmpty()) {
-                    finalChunks.addAll(refined)
+                    finalUtterances.addAll(refined)
                     continue
                 }
             }
-            finalChunks.add(
+            finalUtterances.add(
                 VieNeuTextNormalizer.SmartSubChunk(
                     text = normalized,
-                    pauseAfterMs = sub.pauseAfterMs
+                    pauseAfterMs = part.pauseAfterMs
                 )
             )
         }
-        return finalChunks
+        return finalUtterances
     }
 
     private fun computeSmoothSway(steps: Int): Float = when {
         steps <= 8 -> -0.6f
         steps <= 12 -> -0.3f
-        else -> 0.0f
+        else -> VieNeuNanoOnnxEngine.DEFAULT_SWAY // 0.0f ở 16 bước Euler chuẩn v3 Nano
     }
 
     @Synchronized

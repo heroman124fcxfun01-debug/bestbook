@@ -8,10 +8,15 @@ import android.util.JsonReader
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStreamReader
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.text.Normalizer
 import java.util.Random
+import java.util.zip.ZipInputStream
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -80,8 +85,8 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                 throw IllegalStateException("Chưa tải đủ 4 tệp mô hình VieNeu-TTS v3 Nano.")
             }
 
-            val loadedConfig = loadConfigFromAssets(appContext)
-            val (loadedNullSpk, loadedNullStyle) = loadConstantsFromAssets(appContext)
+            val loadedConfig = loadConfig(appContext, modelDir)
+            val (loadedNullSpk, loadedNullStyle) = loadConstants(appContext, modelDir)
             VieNeuPhonemizer.ensureLoaded(appContext)
             VieNeuPhonemizer.auditAndLogSample(
                 sampleText = VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT,
@@ -145,7 +150,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
     }
 
     /**
-     * Synthesizes a single text chunk (<= 140 chars) into 24 kHz mono PCM 16-bit samples.
+     * Synthesizes a single natural sentence into 24 kHz mono PCM 16-bit samples.
      * Supports cooperative cancellation via [isCancelled] checked between Euler ODE steps.
      */
     fun synthesizeTextChunkPcm16(
@@ -156,17 +161,24 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         sway: Float = DEFAULT_SWAY,
         speed: Float = 1.0f,
         seed: Long = 42L,
-        clarityBoost: Boolean = true,
+        clarityBoost: Boolean = false,
         noiseScale: Float = DEFAULT_NOISE_SCALE,
+        noiseScaleW: Float = DEFAULT_NOISE_SCALE_W,
         isCancelled: () -> Boolean = { false }
     ): ShortArray {
         val cfgObj = config ?: error("VieNeuNanoOnnxEngine chưa được khởi tạo.")
+        val nfcRaw = Normalizer.normalize(rawChunkText, Normalizer.Form.NFC)
         val normalized = VieNeuTextNormalizer.puncNorm(
-            VieNeuTextNormalizer.normalize(rawChunkText, appContext)
+            VieNeuTextNormalizer.normalize(nfcRaw, appContext)
         )
         if (normalized.isBlank()) return ShortArray(0)
 
-        val phonemes = VieNeuPhonemizer.phonemize(normalized, cfgObj.emotionTags, appContext)
+        val phonemes = VieNeuPhonemizer.phonemize(
+            normalizedText = normalized,
+            emotionTags = cfgObj.emotionTags,
+            context = appContext,
+            vocab = cfgObj.vocab
+        )
         if (phonemes.isBlank()) return ShortArray(0)
         runCatching {
             val unknown = phonemes.filter { it.toString() !in cfgObj.vocab }
@@ -187,6 +199,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             seed = seed,
             clarityBoost = clarityBoost,
             noiseScale = noiseScale,
+            noiseScaleW = noiseScaleW,
             isCancelled = isCancelled
         )
     }
@@ -199,8 +212,9 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         sway: Float = DEFAULT_SWAY,
         speed: Float = 1.0f,
         seed: Long = 42L,
-        clarityBoost: Boolean = true,
+        clarityBoost: Boolean = false,
         noiseScale: Float = DEFAULT_NOISE_SCALE,
+        noiseScaleW: Float = DEFAULT_NOISE_SCALE_W,
         isCancelled: () -> Boolean = { false }
     ): ShortArray {
         val env = ortEnv ?: error("ORT environment chưa sẵn sàng.")
@@ -223,12 +237,15 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         )
         if (ids.size <= 2 || isCancelled()) return ShortArray(0)
 
-        // Khóa số bước giải mã Flow-Matching ổn định ở mức 10–12 bước Euler và noiseScale = 0.6f
+        // Tham số chuẩn của VieNeu-TTS v3 Nano:
+        // num_steps = 16 Euler steps, cfg_scale = 3.0f, noise_scale = 0.667f, noise_scale_w = 0.8f, length_scale = 1.0f / speed
         val safeSteps = steps.coerceIn(OPTIMAL_MIN_STEPS, OPTIMAL_MAX_STEPS)
         val safeSpeed = speed.coerceIn(0.6f, 2.0f)
+        val lengthScale = 1.0f / safeSpeed
         val safeCfg = cfg.coerceIn(0f, 5f)
         val safeSway = sway.coerceIn(-1.0f, 0.5f)
         val safeNoiseScale = noiseScale.coerceIn(0.3f, 1.0f)
+        val safeNoiseScaleW = noiseScaleW.coerceIn(0.2f, 1.2f)
 
         // 1. Text Encoder -> ctx [1, L, D]
         val (ctxData, ctxShape) = runTextEncoder(env, te, ids, voice.styleTokens)
@@ -236,18 +253,20 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
 
         val ctxMaskBool = arrayOf(BooleanArray(ids.size) { true })
 
-        // 2. Duration Predictor -> log_s -> T frames
+        // 2. Duration Predictor -> log_s -> T frames (dùng length_scale = 1.0f / speed và noise_scale_w = 0.8f)
         val logS = runDurationPredictor(
             env = env,
             session = dp,
             ctxData = ctxData,
             ctxShape = ctxShape,
             ctxMask = ctxMaskBool,
-            spk = voice.speakerEmb
+            spk = voice.speakerEmb,
+            lengthScale = lengthScale,
+            noiseScaleW = safeNoiseScaleW
         )
         if (isCancelled()) return ShortArray(0)
 
-        val rawSecs = exp(logS.toDouble()) / max(safeSpeed.toDouble(), 1e-3)
+        val rawSecs = exp(logS.toDouble()) * lengthScale.toDouble()
         val clampedSecs = min(rawSecs, MAX_CHUNK_SECONDS.toDouble())
         val frames = max(MIN_FRAMES, (clampedSecs * cfgObj.flowFps).roundToInt())
 
@@ -257,7 +276,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         fillGaussianNoise(x, seed, safeNoiseScale)
         val xShape = longArrayOf(1L, LATENT_CHANNELS.toLong(), frames.toLong())
 
-        // Sway time grid matching v3nano.py: tg = u + sway * (cos(pi/2 * u) - 1 + u)
+        // Euler time grid matching v3nano.py: uniform 16-step grid when sway == 0.0f
         val tg = FloatArray(safeSteps + 1) { i ->
             val u = i.toFloat() / safeSteps.toFloat()
             if (safeSway != 0f) {
@@ -389,23 +408,40 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         ctxData: FloatArray,
         ctxShape: LongArray,
         ctxMask: Array<BooleanArray>,
-        spk: FloatArray
+        spk: FloatArray,
+        lengthScale: Float = 1.0f,
+        noiseScaleW: Float = DEFAULT_NOISE_SCALE_W
     ): Float {
-        return OnnxTensor.createTensor(env, FloatBuffer.wrap(ctxData), ctxShape).use { ctxTensor ->
-            OnnxTensor.createTensor(env, ctxMask).use { maskTensor ->
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(spk), SPK_SHAPE).use { spkTensor ->
-                    session.run(
-                        mapOf(
-                            "ctx" to ctxTensor,
-                            "ctx_mask" to maskTensor,
-                            "spk" to spkTensor
-                        )
-                    ).use { res ->
-                        val arr = extractFloatArray(res[0] as OnnxTensor)
-                        arr.firstOrNull() ?: 0f
+        val inputNames = session.inputNames
+        val extraTensors = mutableListOf<OnnxTensor>()
+        return try {
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(ctxData), ctxShape).use { ctxTensor ->
+                OnnxTensor.createTensor(env, ctxMask).use { maskTensor ->
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(spk), SPK_SHAPE).use { spkTensor ->
+                        val inputs = LinkedHashMap<String, OnnxTensor>(5).apply {
+                            put("ctx", ctxTensor)
+                            put("ctx_mask", maskTensor)
+                            put("spk", spkTensor)
+                            if ("length_scale" in inputNames) {
+                                val t = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(lengthScale)), T_SHAPE)
+                                extraTensors.add(t)
+                                put("length_scale", t)
+                            }
+                            if ("noise_scale_w" in inputNames) {
+                                val t = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(noiseScaleW)), T_SHAPE)
+                                extraTensors.add(t)
+                                put("noise_scale_w", t)
+                            }
+                        }
+                        session.run(inputs).use { res ->
+                            val arr = extractFloatArray(res[0] as OnnxTensor)
+                            arr.firstOrNull() ?: 0f
+                        }
                     }
                 }
             }
+        } finally {
+            extraTensors.forEach { runCatching { it.close() } }
         }
     }
 
@@ -541,12 +577,14 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
 
     companion object {
         const val DEFAULT_SAMPLE_RATE = 24_000
-        const val DEFAULT_MOBILE_STEPS = 12
-        const val OPTIMAL_MIN_STEPS = 10
-        const val OPTIMAL_MAX_STEPS = 12
-        const val DEFAULT_NOISE_SCALE = 0.6f
-        const val PEAK_CEILING = 0.92f
-        const val FADE_DURATION_MS = 15
+        const val DEFAULT_MOBILE_STEPS = 16
+        const val OPTIMAL_MIN_STEPS = 8
+        const val OPTIMAL_MAX_STEPS = 32
+        const val DEFAULT_NOISE_SCALE = 0.667f
+        const val DEFAULT_NOISE_SCALE_W = 0.8f
+        const val PEAK_CEILING = 0.90f
+        const val FADE_DURATION_MS = 10
+        const val ENABLE_WARMTH_EQ = false
         const val EQ_HPF_FREQ_HZ = 75.0f
         const val EQ_HPF_Q = 0.707f
         const val EQ_LOW_SHELF_FREQ_HZ = 180.0f
@@ -555,13 +593,15 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         const val EQ_HIGH_SHELF_FREQ_HZ = 4800.0f
         const val EQ_HIGH_SHELF_Q = 0.707f
         const val EQ_HIGH_SHELF_GAIN_DB = -3.0f
-        const val DEFAULT_CFG = 2.5f
-        const val DEFAULT_SWAY = -0.3f
+        const val DEFAULT_CFG = 3.0f
+        const val DEFAULT_SWAY = 0.0f
+        const val FILE_CONFIG_JSON = "config.json"
+        const val FILE_CONSTANTS_NPZ = "constants.npz"
         private const val TRIM_THRESHOLD_LIN = 0.0056234133f // 10^(-45 / 20)
         private const val TAIL_TRIM_THRESHOLD_LIN = 0.0085f  // ~ -41.4 dB để cắt sạch đuôi xì nền
         private const val LATENT_CHANNELS = 144
         private const val MIN_FRAMES = 2
-        private const val MAX_CHUNK_SECONDS = 22.0f
+        private const val MAX_CHUNK_SECONDS = 26.0f
         private const val SPEAKER_EMB_DIM = 192
         private const val STYLE_LEN = 50
         private const val STYLE_DIM = 256
@@ -570,27 +610,46 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         private val STYLE_SHAPE = longArrayOf(1L, STYLE_LEN.toLong(), STYLE_DIM.toLong())
         private val T_SHAPE = longArrayOf(1L)
 
+        /**
+         * Xuất âm thanh gốc sạch 24000 Hz trực tiếp từ `codec_decoder.onnx` không chồng lớp bộ lọc EQ gây méo pha:
+         * 1. Lọc NaN/Inf.
+         * 2. Trừ lệch trục DC (`DC offset removal`).
+         * 3. Cắt khoảng lặng đầu/cuối dư thừa (giữ biên 25 ms sạch không cắt cụt phụ âm cuối).
+         * 4. Chuẩn hóa biên độ an toàn `Peak Normalization` ở mức `0.90f`.
+         * 5. Làm mượt `10 ms` đầu/cuối (`Linear Fade-in / Fade-out`) -> `ShortArray` (PCM 16-bit).
+         */
         internal fun postProcessWaveformToPcm16(
             wav: FloatArray,
             sr: Int,
-            clarityBoost: Boolean = true
+            clarityBoost: Boolean = false
         ): ShortArray {
             if (wav.isEmpty()) return ShortArray(0)
 
-            // 1. Làm sạch NaN/Infinite trên FloatArray thô từ ONNX — không hard-clip đỉnh trước EQ & Peak Norm
+            // 1. Làm sạch NaN/Infinite và tính trung bình DC trên FloatArray thô từ codec_decoder.onnx
+            var dcSum = 0.0
             for (i in wav.indices) {
                 val v = wav[i]
                 if (v.isNaN() || v.isInfinite()) {
                     wav[i] = 0f
+                } else {
+                    dcSum += v.toDouble()
                 }
             }
 
-            // 2. Chạy chuỗi Biquad EQ 3 dải nối tiếp trực tiếp trên FloatArray (24000 Hz)
-            if (sr >= 16_000) {
+            // 2. Trừ lệch trục DC (DC offset removal) — không làm méo pha sóng âm gốc
+            val dcMean = dcSum / wav.size.toDouble()
+            if (abs(dcMean) > 1e-7) {
+                for (i in wav.indices) {
+                    wav[i] = (wav[i].toDouble() - dcMean).toFloat()
+                }
+            }
+
+            // Tạm tắt chuỗi bộ lọc EQ tăng trầm/giảm bổng phức tạp để giữ nguyên âm thanh gốc sạch không méo pha
+            if (ENABLE_WARMTH_EQ && clarityBoost && sr >= 16_000) {
                 applyThreeBandWarmthEqInPlace(wav, sr)
             }
 
-            // Tính biên độ lớn nhất toàn đoạn để đặt ngưỡng cắt đuôi nhiễu nền thích ứng
+            // Tính biên độ lớn nhất toàn đoạn
             var globalMaxAbs = 0f
             for (v in wav) {
                 val a = abs(v)
@@ -598,14 +657,14 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
             if (globalMaxAbs <= 1e-6f) return ShortArray(0)
 
-            // 3. Cắt khoảng lặng đầu & cắt sạch đuôi nhiễu rè (static tail) sau khi kết thúc từ cuối cùng
+            // 3. Cắt khoảng lặng đầu/cuối dư thừa
             val win = max(1, sr / 100) // cửa sổ 10 ms
             val nBlocks = wav.size / win
             var start = 0
             var end = wav.size
             if (nBlocks > 0) {
                 val headThreshold = TRIM_THRESHOLD_LIN
-                val tailThreshold = max(TAIL_TRIM_THRESHOLD_LIN, globalMaxAbs * 0.016f)
+                val tailThreshold = max(TAIL_TRIM_THRESHOLD_LIN, globalMaxAbs * 0.014f)
                 var firstActive = -1
                 var lastActive = -1
                 for (b in 0 until nBlocks) {
@@ -625,7 +684,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                 if (firstActive >= 0) {
                     if (lastActive < firstActive) lastActive = firstActive
                     val keepHead = (sr * 0.025f).roundToInt() // 25 ms biên đầu sạch
-                    val keepTail = (sr * 0.025f).roundToInt() // 25 ms biên đuôi gọn, loại bỏ xì kéo dài
+                    val keepTail = (sr * 0.025f).roundToInt() // 25 ms biên đuôi gọn
                     start = max(0, firstActive * win - keepHead)
                     end = min(wav.size, (lastActive + 1) * win + keepTail)
                 }
@@ -634,7 +693,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             val len = (end - start).coerceAtLeast(0)
             if (len == 0) return ShortArray(0)
 
-            // 4. Peak Normalization: giữ biên độ tối đa <= 0.92f để phần bass +2.5 dB không làm vỡ tiếng
+            // 4. Chuẩn hóa biên độ an toàn Peak Normalization ở mức 0.90f
             var maxAbs = 0f
             for (i in 0 until len) {
                 val a = abs(wav[start + i])
@@ -642,7 +701,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
             val peakDivisor = if (maxAbs > PEAK_CEILING) maxAbs / PEAK_CEILING else 1.0f
 
-            // 5. Linear Fade-in / Fade-out 15 ms ở đầu & cuối đoạn -> Chuyển sang ShortArray (PCM 16-bit)
+            // 5. Làm mượt 10 ms đầu/cuối mỗi câu (Linear Fade-in / Fade-out) -> ShortArray (PCM 16-bit)
             val fade = min((sr * (FADE_DURATION_MS / 1000f)).roundToInt(), len / 2)
             val pcm = ShortArray(len)
             for (i in 0 until len) {
@@ -660,10 +719,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         }
 
         /**
-         * Chuỗi Biquad EQ 3 dải chuẩn Audio EQ Cookbook ở 24000 Hz giúp giọng đọc ấm, dày và tự nhiên:
-         * - Tầng 1: High-Pass Filter 75.0 Hz, Q = 0.707 (triệt tiêu DC offset và tiếng ù siêu trầm).
-         * - Tầng 2: Low-Shelf Filter 180.0 Hz, Q = 0.707, gain = +2.5 dB (tăng độ ấm và độ dày giọng nói).
-         * - Tầng 3: High-Shelf Filter 4800.0 Hz, Q = 0.707, gain = -3.0 dB (làm dịu âm gió s/x/tr, giữ rõ phụ âm cuối).
+         * Chuỗi Biquad EQ 3 dải chuẩn Audio EQ Cookbook ở 24000 Hz (tạm tắt mặc định theo ENABLE_WARMTH_EQ = false).
          */
         internal fun applyThreeBandWarmthEqInPlace(wav: FloatArray, sr: Int = DEFAULT_SAMPLE_RATE) {
             if (wav.size < 8 || sr < 16_000) return
@@ -693,11 +749,26 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             applyThreeBandWarmthEqInPlace(wav, sr)
         }
 
-        fun loadConfigFromAssets(context: Context): Config {
-            val jsonText = context.applicationContext.assets
+        /**
+         * Đọc cấu hình chuẩn trực tiếp từ `config.json` trong thư mục model (nếu có),
+         * dự phòng bằng `assets/vieneu_nano/config.json`.
+         */
+        fun loadConfig(context: Context, modelDir: File = VieNeuNanoModelManager.getModelDir(context)): Config {
+            val localConfigFile = File(modelDir, FILE_CONFIG_JSON)
+            val jsonText = if (localConfigFile.exists() && localConfigFile.isFile && localConfigFile.length() > 32L) {
+                runCatching { localConfigFile.readText(Charsets.UTF_8) }.getOrNull()
+            } else {
+                null
+            } ?: context.applicationContext.assets
                 .open("vieneu_nano/config.json")
                 .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
+            return parseConfigJson(jsonText)
+        }
+
+        fun loadConfigFromAssets(context: Context): Config = loadConfig(context)
+
+        internal fun parseConfigJson(jsonText: String): Config {
             val root = JSONObject(jsonText)
 
             val vocabObj = root.getJSONObject("vocab")
@@ -718,17 +789,149 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                 }
             }
 
+            val bosId = if (root.has("bos_id")) root.getInt("bos_id") else (vocabMap["<bos>"] ?: 1)
+            val eosId = if (root.has("eos_id")) root.getInt("eos_id") else (vocabMap["<eos>"] ?: 2)
+            val padId = if (root.has("pad_id")) root.getInt("pad_id") else (vocabMap["<pad>"] ?: 0)
+
             return Config(
                 vocab = vocabMap,
-                bosId = vocabMap["<bos>"] ?: 1,
-                eosId = vocabMap["<eos>"] ?: 2,
-                padId = vocabMap["<pad>"] ?: 0,
+                bosId = bosId,
+                eosId = eosId,
+                padId = padId,
                 flowFps = root.optDouble("flow_fps", 15.625).toFloat(),
                 sampleRate = root.optInt("sample_rate", DEFAULT_SAMPLE_RATE),
-                cfgDefault = root.optDouble("cfg_default", 3.0).toFloat(),
-                stepsDefault = root.optInt("steps_default", 16),
+                cfgDefault = root.optDouble("cfg_default", DEFAULT_CFG.toDouble()).toFloat(),
+                stepsDefault = root.optInt("steps_default", DEFAULT_MOBILE_STEPS),
                 emotionTags = emotionMap
             )
+        }
+
+        /**
+         * Ưu tiên nạp trực tiếp `null_spk` [192] và `null_style` [50, 256] từ tệp `constants.npz`
+         * trong thư mục model (nếu tồn tại), dự phòng sang `assets/vieneu_nano/constants.json`.
+         */
+        private fun loadConstants(context: Context, modelDir: File): Pair<FloatArray, FloatArray> {
+            val npzFile = File(modelDir, FILE_CONSTANTS_NPZ)
+            if (npzFile.exists() && npzFile.isFile && npzFile.length() > 64L) {
+                val fromNpz = runCatching { loadConstantsFromNpzFile(npzFile) }.getOrNull()
+                if (fromNpz != null) {
+                    runCatching { Log.i("VieNeuEngine", "Loaded unconditional null_spk & null_style from constants.npz") }
+                    return fromNpz
+                }
+            }
+            return loadConstantsFromAssets(context)
+        }
+
+        /**
+         * Trình đọc NumPy `.npz` / `.npy` thuần Kotlin (không cần thư viện ngoài):
+         * hỗ trợ chuẩn `.npy` v1.0 / v2.0 / v3.0 với kiểu dữ liệu `<f4` (float32), `<f8` (float64) và `<f2` (float16).
+         */
+        internal fun loadConstantsFromNpzFile(npzFile: File): Pair<FloatArray, FloatArray>? {
+            var spk: FloatArray? = null
+            var style: FloatArray? = null
+            ZipInputStream(FileInputStream(npzFile).buffered()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val name = entry.name.substringAfterLast('/')
+                    when (name) {
+                        "null_spk.npy", "null_spk" -> {
+                            val bytes = zis.readBytes()
+                            val parsed = parseNpyFloatArray(bytes)
+                            if (parsed != null && parsed.size >= SPEAKER_EMB_DIM) {
+                                spk = parsed.copyOf(SPEAKER_EMB_DIM)
+                            }
+                        }
+                        "null_style.npy", "null_style" -> {
+                            val bytes = zis.readBytes()
+                            val parsed = parseNpyFloatArray(bytes)
+                            if (parsed != null && parsed.size >= STYLE_LEN * STYLE_DIM) {
+                                style = parsed.copyOf(STYLE_LEN * STYLE_DIM)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+            val loadedSpk = spk ?: return null
+            val loadedStyle = style ?: return null
+            return loadedSpk to loadedStyle
+        }
+
+        internal fun parseNpyFloatArray(npyBytes: ByteArray): FloatArray? {
+            if (npyBytes.size < 10) return null
+            // Kiểm tra magic 6 byte "\x93NUMPY"
+            if (npyBytes[0] != 0x93.toByte() ||
+                npyBytes[1] != 'N'.code.toByte() ||
+                npyBytes[2] != 'U'.code.toByte() ||
+                npyBytes[3] != 'M'.code.toByte() ||
+                npyBytes[4] != 'P'.code.toByte() ||
+                npyBytes[5] != 'Y'.code.toByte()
+            ) {
+                return null
+            }
+            val major = npyBytes[6].toInt() and 0xFF
+            val headerLen: Int
+            val headerStart: Int
+            if (major == 1) {
+                headerLen = (npyBytes[8].toInt() and 0xFF) or ((npyBytes[9].toInt() and 0xFF) shl 8)
+                headerStart = 10
+            } else {
+                if (npyBytes.size < 12) return null
+                headerLen = (npyBytes[8].toInt() and 0xFF) or
+                    ((npyBytes[9].toInt() and 0xFF) shl 8) or
+                    ((npyBytes[10].toInt() and 0xFF) shl 16) or
+                    ((npyBytes[11].toInt() and 0xFF) shl 24)
+                headerStart = 12
+            }
+            val dataOffset = headerStart + headerLen
+            if (dataOffset > npyBytes.size) return null
+
+            val headerStr = String(npyBytes, headerStart, headerLen, Charsets.UTF_8)
+            val descrMatch = Regex("'descr'\\s*:\\s*'([^']+)'").find(headerStr) ?: return null
+            val descr = descrMatch.groupValues[1]
+            val byteOrder = if (descr.startsWith(">")) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+            val payloadBytes = npyBytes.size - dataOffset
+            val bb = ByteBuffer.wrap(npyBytes, dataOffset, payloadBytes).order(byteOrder)
+
+            return when {
+                descr.endsWith("f4") -> {
+                    val count = payloadBytes / 4
+                    FloatArray(count) { bb.float }
+                }
+                descr.endsWith("f8") -> {
+                    val count = payloadBytes / 8
+                    FloatArray(count) { bb.double.toFloat() }
+                }
+                descr.endsWith("f2") -> {
+                    val count = payloadBytes / 2
+                    FloatArray(count) { halfBitsToFloat(bb.short.toInt() and 0xFFFF) }
+                }
+                else -> null
+            }
+        }
+
+        private fun halfBitsToFloat(hbits: Int): Float {
+            val mant = hbits and 0x03FF
+            val exp = hbits and 0x7C00
+            val sign = (hbits and 0x8000) shl 16
+            return when (exp) {
+                0x7C00 -> java.lang.Float.intBitsToFloat(sign or 0x7F800000 or (mant shl 13))
+                0 -> {
+                    if (mant == 0) {
+                        java.lang.Float.intBitsToFloat(sign)
+                    } else {
+                        var m = mant
+                        var e = 113
+                        while ((m and 0x0400) == 0) {
+                            m = m shl 1
+                            e -= 1
+                        }
+                        m = m and 0x03FF
+                        java.lang.Float.intBitsToFloat(sign or (e shl 23) or (m shl 13))
+                    }
+                }
+                else -> java.lang.Float.intBitsToFloat(sign or ((exp + 0x1C000) shl 13) or (mant shl 13))
+            }
         }
 
         private fun loadConstantsFromAssets(context: Context): Pair<FloatArray, FloatArray> {

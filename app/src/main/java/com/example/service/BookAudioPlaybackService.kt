@@ -783,10 +783,15 @@ class BookAudioPlaybackService : Service() {
         while (targetIdx < activeParagraphs.size) {
             val spokenPara = resolveSpokenParagraph(targetIdx)
             if (spokenPara.isNotEmpty()) {
-                sentences = VietnameseTtsTextNormalizer.splitIntoSmartSentences(
-                    rawText = spokenPara,
-                    context = applicationContext
-                )
+                sentences = if (useVieNeu) {
+                    com.example.audio.vieneu.VieNeuTextNormalizer
+                        .splitParagraphIntoNaturalSentences(spokenPara)
+                } else {
+                    VietnameseTtsTextNormalizer.splitIntoSmartSentences(
+                        rawText = spokenPara,
+                        context = applicationContext
+                    )
+                }
                 if (sentences.isNotEmpty()) break
             }
             targetIdx++
@@ -828,14 +833,8 @@ class BookAudioPlaybackService : Service() {
             for (paraIdx in targetIdx until queueUpperBound) {
                 val spokenPara = resolveSpokenParagraph(paraIdx)
                 if (spokenPara.isEmpty()) continue
-                val paraSentences = if (paraIdx == targetIdx) {
-                    sentences
-                } else {
-                    VietnameseTtsTextNormalizer.splitIntoSmartSentences(
-                        rawText = spokenPara,
-                        context = applicationContext
-                    )
-                }
+                val paraSentences = com.example.audio.vieneu.VieNeuTextNormalizer
+                    .splitParagraphIntoNaturalSentences(spokenPara)
                 if (paraSentences.isEmpty()) continue
                 val (paraProfile, paraSpeaker) = if (paraIdx == targetIdx) {
                     targetProfile to speakerName
@@ -854,7 +853,11 @@ class BookAudioPlaybackService : Service() {
                     VieNeuNanoStreamPlayer.ChapterParagraphItem(
                         paragraphIndex = paraIdx,
                         sentences = paraSentences,
-                        startSentenceIndex = if (paraIdx == targetIdx) safeSentenceStart else 0,
+                        startSentenceIndex = if (paraIdx == targetIdx) {
+                            safeSentenceStart.coerceIn(0, paraSentences.lastIndex)
+                        } else {
+                            0
+                        },
                         voiceName = paraVieNeuVoice,
                         speakerLabel = paraSpeaker ?: paraVieNeuVoice,
                         speed = paraSpeed
@@ -904,9 +907,9 @@ class BookAudioPlaybackService : Service() {
             vieNeuPlayer.playChapterQueue(
                 items = chapterQueue,
                 bookId = activeBookId,
-                steps = activePrefs.vieNeuSteps,
-                cfg = activePrefs.vieNeuCfg,
-                clarityBoost = activePrefs.vieNeuClarityBoost,
+                steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
+                cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
+                clarityBoost = false,
                 sentencePauseMs = activePrefs.sentencePauseMs,
                 interParagraphPauseMs = interParagraphPauseMs,
                 onSynthesizingChanged = { synthesizing ->
@@ -1335,9 +1338,9 @@ class BookAudioPlaybackService : Service() {
 
         vieNeuPlayer.previewVoice(
             voiceName = voiceName,
-            steps = steps.coerceIn(LibraryManager.MIN_VIENEU_STEPS, LibraryManager.MAX_VIENEU_STEPS),
-            cfg = activePrefs.vieNeuCfg,
-            clarityBoost = activePrefs.vieNeuClarityBoost,
+            steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
+            cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
+            clarityBoost = false,
             speed = speed.coerceIn(0.70f, 1.80f),
             onSynthesizingChanged = { synth ->
                 mainHandler.post {
@@ -1402,12 +1405,9 @@ class BookAudioPlaybackService : Service() {
             vieNeuPlayer.previewCustomText(
                 text = cleanPhrase,
                 voiceName = activePrefs.vieNeuVoiceName,
-                steps = activePrefs.vieNeuSteps.coerceIn(
-                    LibraryManager.MIN_VIENEU_STEPS,
-                    LibraryManager.MAX_VIENEU_STEPS
-                ),
-                cfg = activePrefs.vieNeuCfg,
-                clarityBoost = activePrefs.vieNeuClarityBoost,
+                steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
+                cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
+                clarityBoost = false,
                 speed = activePrefs.speechRate.coerceIn(0.70f, 1.80f),
                 onSynthesizingChanged = { synth ->
                     mainHandler.post {

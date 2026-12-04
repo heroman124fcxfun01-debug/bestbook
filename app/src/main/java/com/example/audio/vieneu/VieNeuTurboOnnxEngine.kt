@@ -152,12 +152,16 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
                     ?: throw IllegalStateException("Không thể đọc trọng số đầu ra từ vieneu_v3_heads.npz.")
 
                 val env = OrtEnvironment.getEnvironment()
-                val cpuThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 6)
+                val cpuThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
                 val opts = OrtSession.SessionOptions().apply {
                     setIntraOpNumThreads(cpuThreads)
                     setInterOpNumThreads(1)
+                    setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
+                    runCatching {
+                        addConfigEntry("session.intra_op.allow_spinning", "0")
+                        addConfigEntry("session.inter_op.allow_spinning", "0")
+                    }
                 }
 
                 val preSess = env.createSession(
@@ -396,16 +400,33 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
             null
         }
 
-        // Reusable scratch buffers to minimize GC churn during frame-by-frame decoding
+        // Reusable scratch buffers to eliminate per-frame GC churn & reduce CPU heat
         val slotRow = IntArray(nVq + 1)
         val stepEmbed = FloatArray(hDim)
+        val hiddenBuf = FloatArray(hDim)
         val posIdsArr = LongArray(1)
         val acInitTok = FloatArray(2 * hDim)
         val acInitPos = longArrayOf(0L, 1L)
         val acStepPos = LongArray(1)
+        val acSlot0Buf = FloatArray(hDim)
+        val acVecBuf = FloatArray(hDim)
+        val acStepEmbBuf = FloatArray(hDim)
         val audioLogitsScratch = FloatArray(w.audioVocab)
         val textLogitsScratch = FloatArray(w.textVocab)
         val emptyAcPastData = FloatArray(0)
+        val sampleK = if (topK in 1 until w.audioVocab) topK else w.audioVocab
+        val topIndicesScratch = IntArray(sampleK)
+        val topValuesScratch = FloatArray(sampleK)
+        val probsScratch = DoubleArray(sampleK)
+
+        val lLoc = cfg.localNumHiddenLayers
+        val decPastKKeys = Array(numLayers) { "past_k_$it" }
+        val decPastVKeys = Array(numLayers) { "past_v_$it" }
+        val acPastKKeys = Array(lLoc) { "past_k_$it" }
+        val acPastVKeys = Array(lLoc) { "past_v_$it" }
+        val decFeed = HashMap<String, OnnxTensor>(2 + 2 * numLayers)
+        val acInitFeed = HashMap<String, OnnxTensor>(2 + 2 * lLoc)
+        val acStepFeed = HashMap<String, OnnxTensor>(2 + 2 * lLoc)
 
         var currentBackboneRes: OrtSession.Result? = null
         try {
@@ -422,7 +443,7 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
 
             // Extract last prompt hidden state h = pre[0][:, -1]
-            var h = extractLastHiddenRow(currentBackboneRes[0] as OnnxTensor, promptLen, hDim)
+            extractLastHiddenRowInto(currentBackboneRes[0] as OnnxTensor, promptLen, hDim, hiddenBuf)
 
             // Reusable empty past tensor for acoustic frame init: (1, nH_loc, 0, hd_loc)
             val emptyAcPastTensor = OnnxTensor.createTensor(
@@ -430,6 +451,10 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
                 FloatBuffer.wrap(emptyAcPastData),
                 longArrayOf(1L, cfg.localNumAttentionHeads.toLong(), 0L, cfg.localHeadDim.toLong())
             )
+            for (i in 0 until lLoc) {
+                acInitFeed[acPastKKeys[i]] = emptyAcPastTensor
+                acInitFeed[acPastVKeys[i]] = emptyAcPastTensor
+            }
 
             try {
                 for (t in 0 until maxFrames) {
@@ -439,15 +464,24 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
                     val (codes, eos) = runAcousticFrame(
                         env = env,
                         acSess = acSess,
-                        h = h,
+                        h = hiddenBuf,
                         cfg = cfg,
                         w = w,
-                        emptyPastTensor = emptyAcPastTensor,
+                        initFeed = acInitFeed,
+                        stepFeed = acStepFeed,
+                        acPastKKeys = acPastKKeys,
+                        acPastVKeys = acPastVKeys,
                         initTokBuf = acInitTok,
                         initPosBuf = acInitPos,
                         stepPosBuf = acStepPos,
+                        slot0Buf = acSlot0Buf,
+                        vecBuf = acVecBuf,
+                        stepEmbBuf = acStepEmbBuf,
                         audioLogitsBuf = audioLogitsScratch,
                         textLogitsBuf = textLogitsScratch,
+                        topIndicesBuf = topIndicesScratch,
+                        topValuesBuf = topValuesScratch,
+                        probsBuf = probsScratch,
                         temperature = temperature,
                         topK = topK,
                         topP = topP,
@@ -480,12 +514,11 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
                     )
 
                     val prevRes = currentBackboneRes!!
-                    val decFeed = HashMap<String, OnnxTensor>(2 + 2 * numLayers)
                     decFeed["inputs_embeds"] = stepEmbedTensor
                     decFeed["position_ids"] = stepPosTensor
                     for (i in 0 until numLayers) {
-                        decFeed["past_k_$i"] = prevRes[1 + i] as OnnxTensor
-                        decFeed["past_v_$i"] = prevRes[1 + numLayers + i] as OnnxTensor
+                        decFeed[decPastKKeys[i]] = prevRes[1 + i] as OnnxTensor
+                        decFeed[decPastVKeys[i]] = prevRes[1 + numLayers + i] as OnnxTensor
                     }
 
                     val nextRes = try {
@@ -497,9 +530,12 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
                     // Free previous step's KV-cache immediately after handoff
                     prevRes.close()
                     currentBackboneRes = nextRes
-                    h = extractFirstHiddenRow(nextRes[0] as OnnxTensor, hDim)
+                    extractFirstHiddenRowInto(nextRes[0] as OnnxTensor, hDim, hiddenBuf)
                 }
             } finally {
+                acInitFeed.clear()
+                acStepFeed.clear()
+                decFeed.clear()
                 emptyAcPastTensor.close()
             }
         } finally {
@@ -514,12 +550,21 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
         h: FloatArray,
         cfg: Config,
         w: HeadsWeights,
-        emptyPastTensor: OnnxTensor,
+        initFeed: HashMap<String, OnnxTensor>,
+        stepFeed: HashMap<String, OnnxTensor>,
+        acPastKKeys: Array<String>,
+        acPastVKeys: Array<String>,
         initTokBuf: FloatArray,
         initPosBuf: LongArray,
         stepPosBuf: LongArray,
+        slot0Buf: FloatArray,
+        vecBuf: FloatArray,
+        stepEmbBuf: FloatArray,
         audioLogitsBuf: FloatArray,
         textLogitsBuf: FloatArray,
+        topIndicesBuf: IntArray,
+        topValuesBuf: FloatArray,
+        probsBuf: DoubleArray,
         temperature: Float,
         topK: Int,
         topP: Float,
@@ -545,13 +590,8 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
             LongBuffer.wrap(initPosBuf),
             longArrayOf(1L, 2L)
         )
-        val initFeed = HashMap<String, OnnxTensor>(2 + 2 * lLoc)
         initFeed["token_emb"] = initTokTensor
         initFeed["position_ids"] = initPosTensor
-        for (i in 0 until lLoc) {
-            initFeed["past_k_$i"] = emptyPastTensor
-            initFeed["past_v_$i"] = emptyPastTensor
-        }
 
         var acRes: OrtSession.Result? = try {
             acSess.run(initFeed)
@@ -561,20 +601,21 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
         }
 
         val codes = IntArray(nVq)
-        val slot0 = FloatArray(hDim)
-        val vec = FloatArray(hDim)
 
         try {
             val initHiddenFb = (acRes!![0] as OnnxTensor).floatBuffer
             initHiddenFb.rewind()
-            initHiddenFb.get(slot0, 0, hDim) // hidden[0, 0] -> EOS slot
-            initHiddenFb.get(vec, 0, hDim)   // hidden[0, 1] -> codebook 0
+            initHiddenFb.get(slot0Buf, 0, hDim) // hidden[0, 0] -> EOS slot
+            initHiddenFb.get(vecBuf, 0, hDim)   // hidden[0, 1] -> codebook 0
 
             codes[0] = sampleCodebook(
-                vec = vec,
+                vec = vecBuf,
                 ch = 0,
                 w = w,
                 logitsBuf = audioLogitsBuf,
+                topIndicesBuf = topIndicesBuf,
+                topValuesBuf = topValuesBuf,
+                probsBuf = probsBuf,
                 temperature = temperature,
                 topK = topK,
                 topP = topP,
@@ -583,7 +624,6 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
                 rng = rng
             )
 
-            val stepEmbBuf = FloatArray(hDim)
             for (ch in 1 until nVq) {
                 val prevCode = codes[ch - 1].coerceIn(0, w.audioVocab - 1)
                 System.arraycopy(w.audioEmb[ch - 1], prevCode * hDim, stepEmbBuf, 0, hDim)
@@ -601,12 +641,11 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
                 )
 
                 val prevAcRes = acRes!!
-                val stepFeed = HashMap<String, OnnxTensor>(2 + 2 * lLoc)
                 stepFeed["token_emb"] = stepTokTensor
                 stepFeed["position_ids"] = stepPosTensor
                 for (i in 0 until lLoc) {
-                    stepFeed["past_k_$i"] = prevAcRes[1 + i] as OnnxTensor
-                    stepFeed["past_v_$i"] = prevAcRes[1 + lLoc + i] as OnnxTensor
+                    stepFeed[acPastKKeys[i]] = prevAcRes[1 + i] as OnnxTensor
+                    stepFeed[acPastVKeys[i]] = prevAcRes[1 + lLoc + i] as OnnxTensor
                 }
 
                 val nextAcRes = try {
@@ -620,13 +659,16 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
 
                 val stepHiddenFb = (nextAcRes[0] as OnnxTensor).floatBuffer
                 stepHiddenFb.rewind()
-                stepHiddenFb.get(vec, 0, hDim)
+                stepHiddenFb.get(vecBuf, 0, hDim)
 
                 codes[ch] = sampleCodebook(
-                    vec = vec,
+                    vec = vecBuf,
                     ch = ch,
                     w = w,
                     logitsBuf = audioLogitsBuf,
+                    topIndicesBuf = topIndicesBuf,
+                    topValuesBuf = topValuesBuf,
+                    probsBuf = probsBuf,
                     temperature = temperature,
                     topK = topK,
                     topP = topP,
@@ -640,7 +682,7 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
         }
 
         // EOS check: argmax(slot0 @ text_emb.T) == eos_speech
-        matVecTranspose(slot0, w.textEmb, w.textVocab, hDim, textLogitsBuf)
+        matVecTranspose(slot0Buf, w.textEmb, w.textVocab, hDim, textLogitsBuf)
         var bestIdx = 0
         var bestVal = textLogitsBuf[0]
         for (i in 1 until w.textVocab) {
@@ -658,6 +700,9 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
         ch: Int,
         w: HeadsWeights,
         logitsBuf: FloatArray,
+        topIndicesBuf: IntArray,
+        topValuesBuf: FloatArray,
+        probsBuf: DoubleArray,
         temperature: Float,
         topK: Int,
         topP: Float,
@@ -675,7 +720,10 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
             topP = topP,
             repPen = repPen,
             prev = prev,
-            rng = rng
+            rng = rng,
+            topIndicesScratch = topIndicesBuf,
+            topValuesScratch = topValuesBuf,
+            probsScratch = probsBuf
         )
         hist?.add(ch, code)
         return code
@@ -766,11 +814,13 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
         const val SAMPLE_RATE = 48_000
         const val CODEC_SAMPLES_PER_FRAME = 3840
         const val FRAMES_PER_SECOND = 12.5f
-        const val DEFAULT_TEMPERATURE = 0.8f
-        const val DEFAULT_TOP_K = 25
-        const val DEFAULT_TOP_P = 0.95f
-        const val DEFAULT_REPETITION_PENALTY = 1.2f
-        const val DEFAULT_REP_WINDOW = 64
+        // Calmer sampling & balanced repetition penalty prevent word-substitution hallucinations
+        // on repeated Vietnamese phrases (e.g. "tí tách tí tách" -> "tí tách tí toác") while keeping prosody natural.
+        const val DEFAULT_TEMPERATURE = 0.65f
+        const val DEFAULT_TOP_K = 20
+        const val DEFAULT_TOP_P = 0.92f
+        const val DEFAULT_REPETITION_PENALTY = 1.12f
+        const val DEFAULT_REP_WINDOW = 32
         const val DEFAULT_MAX_NEW_FRAMES = 300
         const val BABBLE_MAX_RETRIES = 2
 
@@ -911,20 +961,16 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
         }
 
-        private fun extractLastHiddenRow(tensor: OnnxTensor, seqLen: Int, hDim: Int): FloatArray {
+        private fun extractLastHiddenRowInto(tensor: OnnxTensor, seqLen: Int, hDim: Int, out: FloatArray) {
             val fb = tensor.floatBuffer
-            val out = FloatArray(hDim)
             fb.position((seqLen - 1) * hDim)
             fb.get(out, 0, hDim)
-            return out
         }
 
-        private fun extractFirstHiddenRow(tensor: OnnxTensor, hDim: Int): FloatArray {
+        private fun extractFirstHiddenRowInto(tensor: OnnxTensor, hDim: Int, out: FloatArray) {
             val fb = tensor.floatBuffer
-            val out = FloatArray(hDim)
             fb.rewind()
             fb.get(out, 0, hDim)
-            return out
         }
 
         /**
@@ -973,7 +1019,10 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
             topP: Float,
             repPen: Float,
             prev: Set<Int>?,
-            rng: Random
+            rng: Random,
+            topIndicesScratch: IntArray? = null,
+            topValuesScratch: FloatArray? = null,
+            probsScratch: DoubleArray? = null
         ): Int {
             // Apply repetition penalty in-place (logitsBuf is scratch per step)
             if (abs(repPen - 1.0f) > 1e-5f && !prev.isNullOrEmpty()) {
@@ -1000,9 +1049,20 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
             val invTemp = 1f / temperature
             val k = if (topK in 1 until vocabSize) topK else vocabSize
 
-            // Select top-k indices sorted descending by logit
-            val topIndices = IntArray(k)
-            val topValues = FloatArray(k) { Float.NEGATIVE_INFINITY }
+            // Select top-k indices sorted descending by logit using reusable scratch arrays
+            val topIndices = if (topIndicesScratch != null && topIndicesScratch.size >= k) {
+                topIndicesScratch
+            } else {
+                IntArray(k)
+            }
+            val topValues = if (topValuesScratch != null && topValuesScratch.size >= k) {
+                topValuesScratch
+            } else {
+                FloatArray(k)
+            }
+            for (i in 0 until k) {
+                topValues[i] = Float.NEGATIVE_INFINITY
+            }
             for (i in 0 until vocabSize) {
                 val scaled = logits[i] * invTemp
                 if (scaled > topValues[k - 1]) {
@@ -1019,7 +1079,11 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
 
             // Softmax over top-k candidates
             val maxVal = topValues[0]
-            val probs = DoubleArray(k)
+            val probs = if (probsScratch != null && probsScratch.size >= k) {
+                probsScratch
+            } else {
+                DoubleArray(k)
+            }
             var probSum = 0.0
             for (i in 0 until k) {
                 val e = exp((topValues[i] - maxVal).toDouble())

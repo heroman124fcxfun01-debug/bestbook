@@ -28,11 +28,9 @@ import com.example.audio.DetectedLanguage
 import com.example.audio.StoryCharacterScanner
 import com.example.audio.VietnameseTtsTextNormalizer
 import com.example.audio.vieneu.PronunciationDictionaryManager
-import com.example.audio.vieneu.VieNeuNanoModelManager
 import com.example.audio.vieneu.VieNeuNanoStreamPlayer
 import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.audio.vieneu.VieNeuTurboVoiceRepository
-import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.LibraryChapterMeta
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
@@ -816,23 +814,14 @@ class BookAudioPlaybackService : Service() {
         val isCharacterOverride = speakerName != null
 
         // =====================================================================
-        // CHẾ ĐỘ VIENEU-TTS V3 NANO (24 KHZ) & V3 TURBO (48 KHZ) — PREFETCH LIÊN TỤC
+        // CHẾ ĐỘ VIENEU-TTS V3 TURBO (48 KHZ) — PREFETCH THÔNG MINH & MÁT MÁY
         // =====================================================================
         if (useVieNeu) {
-            val isTurbo = activePrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO
-            val modelsReady = if (isTurbo) {
-                VieNeuTurboModelManager.areAllModelsReady(applicationContext)
-            } else {
-                VieNeuNanoModelManager.areAllModelsReady(applicationContext)
-            }
+            val modelsReady = VieNeuTurboModelManager.areAllModelsReady(applicationContext)
             if (!modelsReady) {
                 isPlaying = false
                 isSynthesizingAi = false
-                lastPlaybackNotice = if (isTurbo) {
-                    "Chưa tải mô hình VieNeu v3 Turbo (48 kHz). Mở Studio hoặc Cài đặt nghe để tải."
-                } else {
-                    "Chưa tải mô hình VieNeu v3 Nano. Mở Cài đặt âm thanh để tải 4 tệp ONNX."
-                }
+                lastPlaybackNotice = "Chưa tải mô hình VieNeu v3 Turbo (48 kHz). Mở Studio hoặc Cài đặt nghe để tải."
                 publishState()
                 return
             }
@@ -856,11 +845,7 @@ class BookAudioPlaybackService : Service() {
                 val paraIsCharOverride = paraSpeaker != null
                 val narratorVoice = activePrefs.activeVieNeuVoiceName
                 val paraVieNeuVoice = if (paraIsCharOverride) {
-                    if (isTurbo) {
-                        VieNeuTurboVoiceRepository.mapCharacterProfileToVoice(paraProfile, narratorVoice)
-                    } else {
-                        VieNeuVoiceRepository.mapCharacterProfileToVoice(paraProfile, narratorVoice)
-                    }
+                    VieNeuTurboVoiceRepository.mapCharacterProfileToVoice(paraProfile, narratorVoice)
                 } else {
                     narratorVoice
                 }
@@ -924,10 +909,6 @@ class BookAudioPlaybackService : Service() {
             vieNeuPlayer.playChapterQueue(
                 items = chapterQueue,
                 bookId = activeBookId,
-                engineType = activePrefs.ttsEngineType,
-                steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
-                cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
-                clarityBoost = false,
                 sentencePauseMs = activePrefs.sentencePauseMs,
                 interParagraphPauseMs = interParagraphPauseMs,
                 onSynthesizingChanged = { synthesizing ->
@@ -1337,22 +1318,9 @@ class BookAudioPlaybackService : Service() {
         speed: Float,
         previewTag: String
     ) {
-        val targetEngine = if (activePrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
-            TtsEngineType.VIENEU_TURBO
-        } else {
-            TtsEngineType.VIENEU_NANO
-        }
-        val modelsReady = if (targetEngine == TtsEngineType.VIENEU_TURBO) {
-            VieNeuTurboModelManager.areAllModelsReady(applicationContext)
-        } else {
-            VieNeuNanoModelManager.areAllModelsReady(applicationContext)
-        }
+        val modelsReady = VieNeuTurboModelManager.areAllModelsReady(applicationContext)
         if (!modelsReady) {
-            lastPlaybackNotice = if (targetEngine == TtsEngineType.VIENEU_TURBO) {
-                "Vui lòng tải bộ mô hình VieNeu v3 Turbo (48 kHz) trước khi nghe thử giọng AI."
-            } else {
-                "Vui lòng tải 4 tệp mô hình VieNeu v3 Nano trước khi nghe thử giọng AI."
-            }
+            lastPlaybackNotice = "Vui lòng tải bộ mô hình VieNeu v3 Turbo (48 kHz) trước khi nghe thử giọng AI."
             publishState()
             return
         }
@@ -1370,10 +1338,6 @@ class BookAudioPlaybackService : Service() {
 
         vieNeuPlayer.previewVoice(
             voiceName = voiceName,
-            engineType = targetEngine,
-            steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
-            cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
-            clarityBoost = false,
             speed = speed.coerceIn(0.70f, 1.80f),
             onSynthesizingChanged = { synth ->
                 mainHandler.post {
@@ -1420,16 +1384,8 @@ class BookAudioPlaybackService : Service() {
         if (cleanPhrase.isEmpty()) return
 
         val canUseTurbo = VieNeuTurboModelManager.areAllModelsReady(applicationContext)
-        val canUseNano = VieNeuNanoModelManager.areAllModelsReady(applicationContext)
-        val targetEngine = when {
-            activePrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO && canUseTurbo -> TtsEngineType.VIENEU_TURBO
-            activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO && canUseNano -> TtsEngineType.VIENEU_NANO
-            canUseTurbo -> TtsEngineType.VIENEU_TURBO
-            canUseNano -> TtsEngineType.VIENEU_NANO
-            else -> null
-        }
 
-        if (targetEngine != null) {
+        if (canUseTurbo) {
             if (isPlaying) {
                 pausePlayback()
             }
@@ -1442,18 +1398,9 @@ class BookAudioPlaybackService : Service() {
             isSynthesizingAi = true
             publishState()
 
-            val targetVoice = if (targetEngine == TtsEngineType.VIENEU_TURBO) {
-                activePrefs.vieNeuTurboVoiceName
-            } else {
-                activePrefs.vieNeuVoiceName
-            }
             vieNeuPlayer.previewCustomText(
                 text = cleanPhrase,
-                voiceName = targetVoice,
-                engineType = targetEngine,
-                steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
-                cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
-                clarityBoost = false,
+                voiceName = activePrefs.vieNeuTurboVoiceName,
                 speed = activePrefs.speechRate.coerceIn(0.70f, 1.80f),
                 onSynthesizingChanged = { synth ->
                     mainHandler.post {

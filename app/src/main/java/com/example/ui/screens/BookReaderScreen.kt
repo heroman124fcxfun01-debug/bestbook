@@ -157,7 +157,7 @@ import com.example.audio.vieneu.PronunciationDictionaryManager
 import com.example.audio.vieneu.PronunciationScope
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuVoiceMeta
-import com.example.audio.vieneu.VieNeuVoiceRepository
+import com.example.audio.vieneu.VieNeuTurboVoiceRepository
 import com.example.data.BookIllustrationItem
 import com.example.data.CustomAmbientTrack
 import com.example.data.CustomImportedFont
@@ -1779,7 +1779,7 @@ fun BookReaderScreen(
                     onPreviewVieNeuCloneDraft = { steps, speed ->
                         BookAudioPlaybackService.previewVieNeuVoice(
                             context = context,
-                            voiceName = VieNeuVoiceRepository.DRAFT_VOICE_KEY,
+                            voiceName = VieNeuTurboVoiceRepository.DRAFT_VOICE_KEY,
                             steps = steps,
                             speed = speed,
                             previewTag = "reader_vieneu_preview_clone_draft"

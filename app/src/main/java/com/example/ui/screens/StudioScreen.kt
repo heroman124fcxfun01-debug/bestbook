@@ -70,8 +70,8 @@ import androidx.compose.ui.unit.sp
 import android.net.Uri
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.vieneu.VieNeuModelDownloadState
+import com.example.audio.vieneu.VieNeuTurboVoiceRepository
 import com.example.audio.vieneu.VieNeuVoiceMeta
-import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.CustomAmbientTrack
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
@@ -241,14 +241,9 @@ fun StudioScreen(
                         )
                     },
                     onPreviewCloneDraft = { steps, speed ->
-                        val draftVoiceKey = if (readerPrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
-                            com.example.audio.vieneu.VieNeuTurboVoiceRepository.DRAFT_VOICE_KEY
-                        } else {
-                            VieNeuVoiceRepository.DRAFT_VOICE_KEY
-                        }
                         BookAudioPlaybackService.previewVieNeuVoice(
                             context = context,
-                            voiceName = draftVoiceKey,
+                            voiceName = VieNeuTurboVoiceRepository.DRAFT_VOICE_KEY,
                             steps = steps,
                             speed = speed,
                             previewTag = "studio_vieneu_preview_clone_draft"

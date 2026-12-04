@@ -14,27 +14,57 @@ import java.io.File
 
 class BilingualEnglishPronunciationUnitTest {
 
-    private fun loadConfigVocab(): Map<String, Int> {
+    private fun loadTurboTokenizer(): com.example.audio.vieneu.VieNeuTurboTokenizer {
         val candidates = listOf(
-            File("src/main/assets/vieneu_nano/config.json"),
-            File("app/src/main/assets/vieneu_nano/config.json")
+            File("src/main/assets/vieneu_turbo/tokenizer.json"),
+            File("app/src/main/assets/vieneu_turbo/tokenizer.json")
         )
         val file = candidates.firstOrNull { it.exists() }
-            ?: error("Could not locate assets/vieneu_nano/config.json")
-        val text = file.readText(Charsets.UTF_8)
-        val vocabStart = text.indexOf("\"vocab\"")
-        val braceOpen = text.indexOf('{', vocabStart)
-        val braceClose = text.indexOf('}', braceOpen)
-        val vocabBlock = text.substring(braceOpen + 1, braceClose)
+            ?: error("Could not locate assets/vieneu_turbo/tokenizer.json")
+        val tokText = file.readText(Charsets.UTF_8)
+        val vocabStart = tokText.indexOf("\"vocab\"")
+        val vocabOpen = tokText.indexOf('{', vocabStart)
+        val mergesStart = tokText.indexOf("\"merges\"", vocabOpen)
+        val vocabBlock = tokText.substring(vocabOpen + 1, mergesStart)
 
-        val map = LinkedHashMap<String, Int>()
+        val vocabMap = LinkedHashMap<String, Int>()
         val entryRegex = Regex("\"((?:\\\\.|[^\"])*)\"\\s*:\\s*(\\d+)")
         for (match in entryRegex.findAll(vocabBlock)) {
-            val rawKey = match.groupValues[1]
-            val key = unescapeJsonString(rawKey)
-            map[key] = match.groupValues[2].toInt()
+            vocabMap[unescapeJsonString(match.groupValues[1])] = match.groupValues[2].toInt()
         }
-        return map
+
+        val mergesBlock = tokText.substring(mergesStart)
+        val mergeRanks = LinkedHashMap<Pair<String, String>, Int>()
+        val mergePairRegex = Regex("\\[\\s*\"((?:\\\\.|[^\"])*)\"\\s*,\\s*\"((?:\\\\.|[^\"])*)\"\\s*\\]")
+        var rank = 0
+        for (m in mergePairRegex.findAll(mergesBlock)) {
+            mergeRanks[unescapeJsonString(m.groupValues[1]) to unescapeJsonString(m.groupValues[2])] = rank++
+        }
+
+        val addedTokens = (0..7).map { i -> "<|emotion_$i|>" to (8 + i) }
+        return com.example.audio.vieneu.VieNeuTurboTokenizer.fromTables(
+            vocab = vocabMap,
+            mergeRanks = mergeRanks,
+            addedTokens = addedTokens,
+            unkTokenId = vocabMap["<|unk|>"] ?: 43
+        )
+    }
+
+    private fun assertCleanTurboEncoding(
+        label: String,
+        ipa: String,
+        tokenizer: com.example.audio.vieneu.VieNeuTurboTokenizer
+    ) {
+        val ids = tokenizer.encode(ipa)
+        assertTrue("Encoded IDs must not be empty for $label (ipa='$ipa')", ids.isNotEmpty())
+        val badIds = ids.filter { id ->
+            id == 43 || id in 171..299 || id in PARTIAL_MULTIBYTE_IDS
+        }
+        assertEquals(
+            "Expected zero UNK/raw-byte fallback tokens for $label (ipa='$ipa', ids=${ids.toList()})",
+            emptyList<Int>(),
+            badIds
+        )
     }
 
     private fun unescapeJsonString(raw: String): String {
@@ -61,8 +91,8 @@ class BilingualEnglishPronunciationUnitTest {
     }
 
     @Test
-    fun testEngUsLexiconLoadsAndMatchesConfigVocab() {
-        val vocab = loadConfigVocab()
+    fun testEngUsLexiconLoadsAndMatchesTurboTokenizer() {
+        val tokenizer = loadTurboTokenizer()
         EnglishIpaLexicon.ensureLoaded()
         assertTrue(
             "Expected eng_us.txt to load > 1500 entries, got ${EnglishIpaLexicon.entryCount} from ${EnglishIpaLexicon.activeSource}",
@@ -78,8 +108,7 @@ class BilingualEnglishPronunciationUnitTest {
         for (word in sampleWords) {
             val ipa = EnglishIpaLexicon.phonemizeEnglishWord(word)
             assertTrue("IPA for '$word' must not be blank", ipa.isNotBlank())
-            val unknown = ipa.filter { ch -> ch.toString() !in vocab }
-            assertEquals("Unknown vocab symbol '$unknown' in IPA '$ipa' for word '$word'", "", unknown)
+            assertCleanTurboEncoding("word '$word'", ipa, tokenizer)
         }
 
         // Verify multi-format line parser (ipa-dict, multi-variant, TSV, CMUdict ARPAbet)
@@ -141,8 +170,8 @@ class BilingualEnglishPronunciationUnitTest {
     }
 
     @Test
-    fun testVieNeuPhonemizerProducesValidVocabForBilingualSentencesAndExplicitTags() {
-        val vocab = loadConfigVocab()
+    fun testVieNeuPhonemizerProducesValidTurboTokensForBilingualSentencesAndExplicitTags() {
+        val tokenizer = loadTurboTokenizer()
 
         val sentences = listOf(
             "Ai đó đang gõ cửa?",
@@ -155,19 +184,24 @@ class BilingualEnglishPronunciationUnitTest {
 
         for (raw in sentences) {
             val normalized = VieNeuTextNormalizer.normalize(raw)
-            val ipa = VieNeuPhonemizer.phonemize(normalized)
+            val ipa = VieNeuPhonemizer.phonemize(normalized, emotionTags = emptyMap())
             assertTrue("IPA must not be blank for '$raw'", ipa.isNotBlank())
-            val unknown = ipa.filter { ch -> ch.toString() !in vocab }
-            assertEquals("Unknown vocab symbol '$unknown' in '$ipa' for '$raw'", "", unknown)
+            assertCleanTurboEncoding("sentence '$raw'", ipa, tokenizer)
         }
 
         // Verify "Ai" in Vietnamese sentence gets Vietnamese IPA (not English /ˌeɪˈaɪ/)
-        val viAiIpa = VieNeuPhonemizer.phonemize("Ai đó đang gõ cửa?")
+        val viAiIpa = VieNeuPhonemizer.phonemize("Ai đó đang gõ cửa?", emotionTags = emptyMap())
         assertFalse("Vietnamese 'Ai' must NOT be phonemized as English ˌeɪˈaɪ: $viAiIpa", viAiIpa.contains("ˌeɪˈaɪ"))
 
         // Verify "AI" in tech sentence gets English IPA /ˌeɪˈaɪ/
-        val enAiIpa = VieNeuPhonemizer.phonemize("Mô hình AI này chạy rất nhanh.")
+        val enAiIpa = VieNeuPhonemizer.phonemize("Mô hình AI này chạy rất nhanh.", emotionTags = emptyMap())
         assertTrue("English 'AI' must be phonemized as ˌeɪˈaɪ: $enAiIpa", enAiIpa.contains("ˌeɪˈaɪ"))
+    }
+
+    companion object {
+        // Unmerged UTF-8 lead-byte / partial-sequence tokens in `tokenizer.json` that only appear
+        // when a non-ASCII symbol is missing from the trained BPE merge table.
+        private val PARTIAL_MULTIBYTE_IDS = setOf(332, 365, 369, 371, 387, 394, 398, 402, 404, 405)
     }
 
     @Test

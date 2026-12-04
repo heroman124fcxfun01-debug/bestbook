@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -29,12 +28,10 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,7 +60,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.vieneu.VieNeuModelDownloadState
-import com.example.audio.vieneu.VieNeuNanoModelManager
 import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.data.LibraryManager
@@ -75,11 +71,10 @@ import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Bộ chọn chuyển đổi giữa TTS Hệ thống và VieNeu-TTS v3 Nano (ONNX AI 24 kHz).
+ * Bộ chọn chuyển đổi giữa TTS Hệ thống và VieNeu-TTS v3 Turbo (AI ONNX 48 kHz).
  */
 @Composable
 fun TtsEngineModeSelector(
@@ -115,24 +110,21 @@ fun TtsEngineModeSelector(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             TtsEngineType.entries.forEach { engine ->
                 val selected = selectedEngine == engine
                 val icon = when (engine) {
                     TtsEngineType.SYSTEM_TTS -> Icons.Rounded.RecordVoiceOver
-                    TtsEngineType.VIENEU_NANO -> Icons.Rounded.AutoAwesome
                     TtsEngineType.VIENEU_TURBO -> Icons.Rounded.GraphicEq
                 }
                 val shortTitle = when (engine) {
-                    TtsEngineType.SYSTEM_TTS -> "Hệ thống"
-                    TtsEngineType.VIENEU_NANO -> "v3 Nano"
-                    TtsEngineType.VIENEU_TURBO -> "v3 Turbo"
+                    TtsEngineType.SYSTEM_TTS -> "TTS Hệ thống"
+                    TtsEngineType.VIENEU_TURBO -> "VieNeu v3 Turbo"
                 }
                 val subLabel = when (engine) {
-                    TtsEngineType.SYSTEM_TTS -> "Có sẵn"
-                    TtsEngineType.VIENEU_NANO -> "AI 24 kHz"
-                    TtsEngineType.VIENEU_TURBO -> "AI 48 kHz"
+                    TtsEngineType.SYSTEM_TTS -> "Giọng gốc có sẵn"
+                    TtsEngineType.VIENEU_TURBO -> "AI Offline 48 kHz"
                 }
                 NeoBrutalistPressBox(
                     onClick = { onSelectEngine(engine) },
@@ -151,7 +143,7 @@ fun TtsEngineModeSelector(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 9.dp),
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -159,11 +151,11 @@ fun TtsEngineModeSelector(
                             imageVector = icon,
                             contentDescription = engine.label,
                             tint = if (selected) Color.White else IosBlue,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = shortTitle,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (selected) Color.White else primaryInk,
                             maxLines = 1,
@@ -171,7 +163,7 @@ fun TtsEngineModeSelector(
                         )
                         Text(
                             text = subLabel,
-                            fontSize = 9.sp,
+                            fontSize = 9.5.sp,
                             color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
                             maxLines = 1
                         )
@@ -183,15 +175,14 @@ fun TtsEngineModeSelector(
 }
 
 /**
- * Khối cài đặt cho VieNeu-TTS v3 Nano:
+ * Khối cài đặt cho VieNeu-TTS v3 Turbo (AI 48 kHz):
  * - Khi [showVoiceCloning] = `true` (trong tab **Studio**):
- *   + Quản lý tải/xóa (2 chạm) 4 tệp mô hình ONNX
- *   + Thư viện giọng VieNeu nổi khối 3D (có Tìm kiếm + Lọc + Nghe thử + Xóa 2 chạm)
- *   + Nhân bản giọng đọc mới (Import -> mở khóa sáng Bước 8/12/16 & Lọc ồn AI+DSP -> Tạo -> Nghe thử -> Lưu -> tự khóa tối lại)
- *   + Độ thanh thoát (CFG), Tốc độ đọc, Ngắt nghỉ giữa câu
+ *   + Quản lý tải/xóa (2 chạm) bộ trọng số ONNX Turbo 48 kHz + MOSS Codec
+ *   + Thư viện giọng VieNeu Turbo nổi khối 3D (Tìm kiếm + Lọc + Nghe thử + Xóa 2 chạm)
+ *   + Nhân bản giọng đọc mới (Import 3–8s -> mở khóa lọc ồn AI + DSP -> Tạo -> Nghe thử -> Lưu)
+ *   + Tốc độ đọc, Ngắt nghỉ giữa câu
  * - Khi [showVoiceCloning] = `false` (trong **Cài đặt nghe sách**):
- *   + Bỏ hoàn toàn phần Import / Nhân bản giọng & phần quản lý bước/lọc ồn
- *   + Chỉ giữ gọn: Chọn giọng (Thư viện nổi khối 3D có Tìm kiếm & Lọc), Độ thanh thoát, Tốc độ đọc, Độ ngắt nghỉ.
+ *   + Giữ gọn: Chọn giọng đọc 48 kHz, tốc độ đọc, độ ngắt nghỉ giữa câu.
  */
 @Composable
 fun VieNeuNanoSettingsSection(
@@ -232,7 +223,6 @@ fun VieNeuNanoSettingsSection(
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
     var showVoiceLibraryDialog by remember { mutableStateOf(false) }
-    val isTurbo = readerPrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO
     val activeVoiceName = readerPrefs.activeVieNeuVoiceName
     val selectedVoiceMeta = voices.firstOrNull { it.name == activeVoiceName }
     val isPreviewingThis = activePreviewTag == previewTag
@@ -281,7 +271,7 @@ fun VieNeuNanoSettingsSection(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isTurbo) Icons.Rounded.GraphicEq else Icons.Rounded.AutoAwesome,
+                    imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(15.dp)
@@ -289,21 +279,16 @@ fun VieNeuNanoSettingsSection(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isTurbo) {
-                        "VieNeu-TTS v3 Turbo (AI 48 kHz)"
-                    } else {
-                        "VieNeu-TTS v3 Nano (AI Offline)"
-                    },
+                    text = "VieNeu-TTS v3 Turbo (AI 48 kHz)",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk
                 )
                 Text(
-                    text = when {
-                        isTurbo && showVoiceCloning -> "MOSS Codec 48 kHz • ONNX CPU • Nhân bản giọng 3–8 giây"
-                        isTurbo -> "Chọn giọng đọc 48 kHz, tốc độ & ngắt nghỉ"
-                        showVoiceCloning -> "48M tham số • ONNX CPU 24 kHz • Hỗ trợ nhân bản giọng"
-                        else -> "Chọn giọng đọc, độ thanh thoát, tốc độ & ngắt nghỉ"
+                    text = if (showVoiceCloning) {
+                        "MOSS Codec 48 kHz • Prefetch mượt & mát máy • Nhân bản giọng 3–8 giây"
+                    } else {
+                        "Chọn giọng đọc 48 kHz, tốc độ & ngắt nghỉ"
                     },
                     fontSize = 10.sp,
                     color = secondaryInk
@@ -311,8 +296,7 @@ fun VieNeuNanoSettingsSection(
             }
         }
 
-        // 1. Khối trạng thái & tải 4 tệp mô hình ONNX
-        // Trong Studio luôn hiện để quản lý/xóa; trong Cài đặt nghe sách chỉ hiện khi chưa tải xong.
+        // 1. Khối trạng thái & tải mô hình ONNX Turbo 48 kHz
         if (showVoiceCloning || !isReady) {
             Column(
                 modifier = Modifier
@@ -343,17 +327,13 @@ fun VieNeuNanoSettingsSection(
                                 )
                                 Column {
                                     Text(
-                                        text = if (isTurbo) {
-                                            "Sẵn sàng đọc Offline 48 kHz (Turbo ONNX + MOSS Codec)"
-                                        } else {
-                                            "Sẵn sàng đọc Offline (ONNX + cấu hình chuẩn)"
-                                        },
+                                        text = "Sẵn sàng đọc Offline 48 kHz (Turbo ONNX + MOSS Codec)",
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = primaryInk
                                     )
                                     Text(
-                                        text = "Dung lượng lưu máy: ${VieNeuNanoModelManager.formatBytes(modelState.totalSizeBytes)}",
+                                        text = "Dung lượng lưu máy: ${VieNeuTurboModelManager.formatBytes(modelState.totalSizeBytes)}",
                                         fontSize = 10.sp,
                                         color = secondaryInk
                                     )
@@ -363,7 +343,7 @@ fun VieNeuNanoSettingsSection(
                             TwoTapDeletePillButton(
                                 label = "Xóa",
                                 armedLabel = "Bấm lại xóa",
-                                contentDescription = "Xóa mô hình VieNeu",
+                                contentDescription = "Xóa mô hình VieNeu v3 Turbo",
                                 onConfirmedDelete = onDeleteModels,
                                 shadowColor = shadowCol,
                                 modifier = Modifier.testTag("vieneu_delete_models_button")
@@ -388,9 +368,9 @@ fun VieNeuNanoSettingsSection(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val sizeLabel = if (modelState.fileTotalBytes > 0L) {
-                                    "${VieNeuNanoModelManager.formatBytes(modelState.fileBytesDownloaded)} / ${VieNeuNanoModelManager.formatBytes(modelState.fileTotalBytes)} • $pct%"
+                                    "${VieNeuTurboModelManager.formatBytes(modelState.fileBytesDownloaded)} / ${VieNeuTurboModelManager.formatBytes(modelState.fileTotalBytes)} • $pct%"
                                 } else {
-                                    "${VieNeuNanoModelManager.formatBytes(modelState.fileBytesDownloaded)} • $pct%"
+                                    "${VieNeuTurboModelManager.formatBytes(modelState.fileBytesDownloaded)} • $pct%"
                                 }
                                 Text(
                                     text = sizeLabel,
@@ -502,11 +482,9 @@ fun VieNeuNanoSettingsSection(
                     is VieNeuModelDownloadState.NotDownloaded -> {
                         Text(
                             text = if (modelState.downloadedCount > 0) {
-                                "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp mô hình. Tải tiếp để đọc sách 100% ngoại tuyến."
-                            } else if (isTurbo) {
-                                "Cần tải 1 lần ${VieNeuTurboModelManager.CORE_ARTIFACTS.size} tệp trọng số ONNX (${VieNeuTurboModelManager.HF_TURBO_REPO_ID} & ${VieNeuTurboModelManager.HF_CODEC_REPO_ID}) để đọc sách chuẩn 48 kHz ngoại tuyến."
+                                "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp mô hình. Tải tiếp để đọc sách 48 kHz 100% ngoại tuyến."
                             } else {
-                                "Cần tải 1 lần 4 tệp trọng số ONNX kèm config.json & constants.npz từ HuggingFace (${VieNeuNanoModelManager.HF_REPO_ID}) để đọc sách chuẩn nét không cần mạng."
+                                "Cần tải 1 lần ${VieNeuTurboModelManager.CORE_ARTIFACTS.size} tệp trọng số ONNX từ HuggingFace (${VieNeuTurboModelManager.HF_TURBO_REPO_ID} & ${VieNeuTurboModelManager.HF_CODEC_REPO_ID}) để đọc sách chuẩn 48 kHz ngoại tuyến."
                             },
                             fontSize = 10.5.sp,
                             lineHeight = 14.sp,
@@ -541,11 +519,10 @@ fun VieNeuNanoSettingsSection(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = when {
-                                        isTurbo && modelState.downloadedCount > 0 -> "Tải tiếp mô hình VieNeu v3 Turbo"
-                                        isTurbo -> "Tải mô hình VieNeu v3 Turbo"
-                                        modelState.downloadedCount > 0 -> "Tải tiếp mô hình VieNeu v3 Nano"
-                                        else -> "Tải mô hình VieNeu v3 Nano"
+                                    text = if (modelState.downloadedCount > 0) {
+                                        "Tải tiếp mô hình VieNeu v3 Turbo"
+                                    } else {
+                                        "Tải mô hình VieNeu v3 Turbo"
                                     },
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -558,7 +535,7 @@ fun VieNeuNanoSettingsSection(
             }
         }
 
-        // 2. Chọn giọng đọc (mở Thư viện giọng VieNeu nổi khối 3D có Tìm kiếm & Lọc) + Nghe thử
+        // 2. Chọn giọng đọc (mở Thư viện giọng VieNeu Turbo 48 kHz) + Nghe thử
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -566,7 +543,7 @@ fun VieNeuNanoSettingsSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isTurbo) "Thư viện giọng VieNeu Turbo (48 kHz)" else "Thư viện giọng VieNeu",
+                    text = "Thư viện giọng VieNeu Turbo (48 kHz)",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk
@@ -632,21 +609,9 @@ fun VieNeuNanoSettingsSection(
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
-                                if (selectedVoiceMeta?.preferredSteps != null) {
-                                    Text(
-                                        text = "${selectedVoiceMeta.preferredSteps}b",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = primaryInk,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(borderCol.copy(alpha = 0.12f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
                             }
                             Text(
-                                text = selectedVoiceMeta?.description ?: "Giọng tiếng Việt tự nhiên",
+                                text = selectedVoiceMeta?.description ?: "Giọng tiếng Việt tự nhiên 48 kHz",
                                 fontSize = 10.sp,
                                 color = secondaryInk,
                                 maxLines = 1,
@@ -665,10 +630,9 @@ fun VieNeuNanoSettingsSection(
                 // Nút nghe thử / dừng giọng AI đang chọn
                 NeoBrutalistPressBox(
                     onClick = {
-                        val effectiveSteps = selectedVoiceMeta?.preferredSteps ?: readerPrefs.vieNeuSteps
                         onPreviewVoice(
                             activeVoiceName,
-                            effectiveSteps,
+                            readerPrefs.vieNeuSteps,
                             effectiveSpeed
                         )
                     },
@@ -716,7 +680,7 @@ fun VieNeuNanoSettingsSection(
             }
         }
 
-        // 2.5 KHỐI NHÂN BẢN GIỌNG ĐỌC MỚI — CHỈ HIỂN THỊ TRONG STUDIO (bỏ khỏi Cài đặt nghe sách!)
+        // 2.5 KHỐI NHÂN BẢN GIỌNG ĐỌC MỚI — CHỈ HIỂN THỊ TRONG STUDIO
         if (showVoiceCloning) {
             val tuningUnlocked = cloneState.isTuningUnlocked
 
@@ -732,17 +696,13 @@ fun VieNeuNanoSettingsSection(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Nhân bản giọng đọc mới (Voice Clone)",
+                        text = "Nhân bản giọng đọc mới (Voice Clone 48 kHz)",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = primaryInk
                     )
                     Text(
-                        text = if (isTurbo) {
-                            "Import âm thanh mẫu (3–8s) để mở khóa lọc ồn AI + DSP, sau đó bấm Tạo → Nghe thử → Lưu."
-                        } else {
-                            "Import âm thanh mẫu (5–30s) để mở khóa chọn bước (8/12/16) & lọc ồn, sau đó bấm Tạo → Nghe thử → Lưu."
-                        },
+                        text = "Import âm thanh mẫu (3–8 giây) để mở khóa lọc ồn AI + DSP, sau đó bấm Tạo → Nghe thử → Lưu.",
                         fontSize = 10.sp,
                         lineHeight = 13.5.sp,
                         color = secondaryInk
@@ -797,7 +757,7 @@ fun VieNeuNanoSettingsSection(
                     }
                 }
 
-                // Ô đặt tên giọng đọc mới (hiện ngay khi đã import tệp âm thanh)
+                // Ô đặt tên giọng đọc mới
                 if (cloneState.importedUri != null) {
                     OutlinedTextField(
                         value = cloneState.customVoiceName,
@@ -828,7 +788,7 @@ fun VieNeuNanoSettingsSection(
                     )
                 }
 
-                // KHỐI TINH CHỈNH TẠO GIỌNG: CHỈ SÁNG KHI ĐÃ IMPORT ÂM THANH — TỐI LẠI SAU KHI LƯU!
+                // KHỐI LỌC TẠP ÂM GIỌNG MẪU: CHỈ SÁNG KHI ĐÃ IMPORT ÂM THANH
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -844,124 +804,6 @@ fun VieNeuNanoSettingsSection(
                         .testTag("vieneu_clone_tuning_box"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (!isTurbo) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (tuningUnlocked) Icons.Rounded.GraphicEq else Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = if (tuningUnlocked) IosBlue else secondaryInk,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Chất lượng tạo giọng (Bước 8 / 12 / 16)",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (tuningUnlocked) primaryInk else secondaryInk
-                                )
-                            }
-                            Text(
-                                text = if (tuningUnlocked) "${cloneState.cloneSteps} bước" else "Chờ import",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (tuningUnlocked) IosBlue else secondaryInk
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val stepOptions = listOf(
-                                Triple(8, "Nhanh", "1 đoạn · nhẹ"),
-                                Triple(12, "Mượt", "2 đoạn · cân bằng"),
-                                Triple(16, "Chi tiết", "3 đoạn · nét nhất")
-                            )
-                            stepOptions.forEach { (stepVal, title, sub) ->
-                                val selected = cloneState.cloneSteps == stepVal
-                                if (tuningUnlocked) {
-                                    NeoBrutalistPressBox(
-                                        onClick = { onSelectCloneSteps(stepVal) },
-                                        isPill = false,
-                                        cornerRadius = 10.dp,
-                                        shadowOffset = 2.dp,
-                                        pressDepth = 1.dp,
-                                        borderWidth = 1.2.dp,
-                                        containerColor = if (selected) IosBlue else itemBg,
-                                        borderColor = borderCol,
-                                        shadowColor = shadowCol,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("vieneu_clone_steps_$stepVal")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 6.dp, horizontal = 3.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Text(
-                                                text = "$stepVal bước",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = if (selected) Color.White else primaryInk
-                                            )
-                                            Text(
-                                                text = title,
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (selected) Color.White.copy(alpha = 0.92f) else IosBlue,
-                                                maxLines = 1
-                                            )
-                                            Text(
-                                                text = sub,
-                                                fontSize = 8.5.sp,
-                                                color = if (selected) Color.White.copy(alpha = 0.80f) else secondaryInk,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    // Khóa tối khi chưa import hoặc sau khi Lưu xong
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(itemBg)
-                                            .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                            .padding(vertical = 6.dp, horizontal = 3.dp)
-                                            .testTag("vieneu_clone_steps_$stepVal"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(
-                                                text = "$stepVal bước",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = secondaryInk
-                                            )
-                                            Text(
-                                                text = title,
-                                                fontSize = 9.sp,
-                                                color = secondaryInk,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Công tắc Lọc tạp âm & khử ồn giọng mẫu (AI Denoiser + STFT Wiener DSP + HPF 90 Hz)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1009,14 +851,9 @@ fun VieNeuNanoSettingsSection(
                     }
                 }
 
-                // Cảnh báo nhẹ nếu người dùng đổi bước/lọc ồn sau khi đã Tạo xong
                 if (cloneState.needsRecreateForNewSettings && !cloneState.isCloning) {
                     Text(
-                        text = if (isTurbo) {
-                            "Bạn vừa đổi thiết lập (${if (cloneState.cloneDenoiseEnabled) "Lọc ồn" else "Âm gốc"}). Bấm Tạo lại để áp dụng vào giọng Turbo 48 kHz!"
-                        } else {
-                            "Bạn vừa đổi thiết lập (${cloneState.cloneSteps} bước • ${if (cloneState.cloneDenoiseEnabled) "Lọc ồn" else "Âm gốc"}). Bấm Tạo lại để áp dụng hoàn toàn vào đặc trưng giọng!"
-                        },
+                        text = "Bạn vừa đổi thiết lập (${if (cloneState.cloneDenoiseEnabled) "Lọc ồn" else "Âm gốc"}). Bấm Tạo lại để áp dụng vào giọng Turbo 48 kHz!",
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = IosOrange,
@@ -1024,7 +861,6 @@ fun VieNeuNanoSettingsSection(
                     )
                 }
 
-                // Thanh tiến trình khi đang Tạo giọng
                 if (cloneState.isCloning) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
@@ -1092,7 +928,6 @@ fun VieNeuNanoSettingsSection(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    // 1. Nút TẠO / TẠO LẠI
                     CloneActionTileButton(
                         label = when {
                             cloneState.isCloning -> "Đang tạo"
@@ -1115,7 +950,6 @@ fun VieNeuNanoSettingsSection(
                             .testTag("vieneu_clone_create_button")
                     )
 
-                    // 2. Nút NGHE THỬ (dùng đúng số bước 8/12/16 đang chọn!)
                     CloneActionTileButton(
                         label = if (isPreviewingCloneDraft) "Dừng" else "Nghe thử",
                         icon = if (isPreviewingCloneDraft) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
@@ -1136,7 +970,6 @@ fun VieNeuNanoSettingsSection(
                             .testTag("vieneu_clone_preview_button")
                     )
 
-                    // 3. Nút LƯU (lưu giọng & khóa tối lại phần chỉnh bước/lọc ồn!)
                     CloneActionTileButton(
                         label = "Lưu",
                         icon = Icons.Rounded.Save,
@@ -1158,94 +991,9 @@ fun VieNeuNanoSettingsSection(
             }
         }
 
-        if (!isTurbo) {
-            HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
-
-            // 3. Độ thanh thoát giọng đọc (CFG — chỉ áp dụng cho Flow-Matching của v3 Nano)
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = IosBlue,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Độ thanh thoát (CFG)",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryInk
-                        )
-                    }
-                    Text(
-                        text = String.format(Locale.US, "%.1f", readerPrefs.vieNeuCfg),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = IosBlue
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val cfgOptions = listOf(
-                        2.0f to "Mềm mại",
-                        2.5f to "Thanh thoát",
-                        3.0f to "Rõ nét"
-                    )
-                    cfgOptions.forEach { (cfgVal, label) ->
-                        val selected = abs(readerPrefs.vieNeuCfg - cfgVal) < 0.15f
-                        NeoBrutalistPressBox(
-                            onClick = { onSelectCfg(cfgVal) },
-                            isPill = false,
-                            cornerRadius = 10.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.dp,
-                            borderWidth = 1.2.dp,
-                            containerColor = if (selected) IosBlue else itemBg,
-                            borderColor = borderCol,
-                            shadowColor = shadowCol,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vieneu_cfg_${(cfgVal * 10).roundToInt()}")
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = String.format(Locale.US, "%.1f", cfgVal),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (selected) Color.White else primaryInk
-                                )
-                                Text(
-                                    text = label,
-                                    fontSize = 9.sp,
-                                    color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
 
-        // 4. Tốc độ đọc & Độ ngắt nghỉ giữa các câu
+        // 3. Tốc độ đọc & Độ ngắt nghỉ giữa các câu
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1306,7 +1054,7 @@ fun VieNeuNanoSettingsSection(
         }
     }
 
-    // Cửa sổ nổi khối 3D bo tròn: Thư viện giọng VieNeu (có tìm kiếm + lọc + nghe thử + xóa 2 lần chạm)
+    // Cửa sổ nổi khối 3D bo tròn: Thư viện giọng VieNeu Turbo 48 kHz
     if (showVoiceLibraryDialog) {
         VieNeuVoiceLibraryDialog(
             voices = voices,
@@ -1319,12 +1067,11 @@ fun VieNeuNanoSettingsSection(
             activePreviewTag = activePreviewTag,
             isSynthesizingAi = isSynthesizingAi,
             onPreviewVoice = if (isReady) { voice ->
-                val stepsForVoice = voice.preferredSteps ?: readerPrefs.vieNeuSteps
                 val tag = "library_preview_${voice.name}"
                 if (onPreviewLibraryVoice != null) {
-                    onPreviewLibraryVoice(voice.name, stepsForVoice, effectiveSpeed, tag)
+                    onPreviewLibraryVoice(voice.name, readerPrefs.vieNeuSteps, effectiveSpeed, tag)
                 } else {
-                    onPreviewVoice(voice.name, stepsForVoice, effectiveSpeed)
+                    onPreviewVoice(voice.name, readerPrefs.vieNeuSteps, effectiveSpeed)
                 }
             } else null,
             onDeleteCustomVoice = onDeleteCustomVoice
@@ -1393,7 +1140,6 @@ private fun CloneActionTileButton(
             }
         }
     } else {
-        // Trạng thái mờ / tắt (chưa sáng)
         Box(
             modifier = modifier
                 .alpha(0.42f)

@@ -247,7 +247,7 @@ enum class HorizontalPageEffect(
 }
 
 /**
- * Bộ máy đọc sách nói: TTS Hệ thống, VieNeu-TTS v3 Nano (24 kHz) hoặc VieNeu-TTS v3 Turbo (48 kHz).
+ * Bộ máy đọc sách nói: TTS Hệ thống hoặc VieNeu-TTS v3 Turbo (AI 48 kHz).
  */
 enum class TtsEngineType(
     val storageKey: String,
@@ -255,14 +255,14 @@ enum class TtsEngineType(
     val subtitle: String
 ) {
     SYSTEM_TTS("system_tts", "TTS Hệ thống", "Giọng đọc Offline gốc trên thiết bị"),
-    VIENEU_NANO("vieneu_nano", "VieNeu v3 Nano", "Giọng AI nhẹ (ONNX 24 kHz)"),
     VIENEU_TURBO("vieneu_turbo", "VieNeu v3 Turbo", "Giọng AI cao cấp (ONNX 48 kHz)");
 
     val isVieNeu: Boolean
-        get() = this == VIENEU_NANO || this == VIENEU_TURBO
+        get() = this == VIENEU_TURBO
 
     companion object {
         fun fromKey(key: String?): TtsEngineType {
+            if (key == "vieneu_nano") return VIENEU_TURBO
             return entries.firstOrNull { it.storageKey == key } ?: SYSTEM_TTS
         }
     }
@@ -340,11 +340,7 @@ data class ReaderPreferences(
     val translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF
 ) {
     val activeVieNeuVoiceName: String
-        get() = if (ttsEngineType == TtsEngineType.VIENEU_TURBO) {
-            vieNeuTurboVoiceName
-        } else {
-            vieNeuVoiceName
-        }
+        get() = vieNeuTurboVoiceName
 
     val isAnyAmbientActive: Boolean
         get() = ambientSound != AmbientSoundTrack.NONE || !selectedCustomAmbientId.isNullOrBlank()

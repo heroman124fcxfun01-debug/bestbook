@@ -74,7 +74,7 @@ object BilingualContextDetector {
     )
 
     private val TOKEN_REGEX = Regex(
-        "[\\p{L}]+(?:['’\\-][\\p{L}]+)*|[①②③④⑤⑥⑦⑧⑨]|[!,.?;:\\-–—()\\[\\]\"“”]+|\\d+"
+        "<\\|emotion_\\d+\\|>|[\\p{L}]+(?:['’\\-][\\p{L}]+)*|[①②③④⑤⑥⑦⑧⑨]|[!,.?;:\\-–—()\\[\\]\"“”]+|\\d+"
     )
 
     fun ensureLoaded(context: Context? = null) {
@@ -224,7 +224,8 @@ object BilingualContextDetector {
         for (seg in segments) {
             for (match in TOKEN_REGEX.findAll(seg.text)) {
                 val raw = match.value
-                val isEmotion = raw.length == 1 && raw[0] in '①'..'⑨'
+                val isEmotion = (raw.length == 1 && raw[0] in '①'..'⑨') ||
+                    (raw.startsWith("<|emotion_") && raw.endsWith("|>"))
                 val isWord = !isEmotion && raw.any { it.isLetter() }
                 val isPunctBreak = !isWord && !isEmotion && raw.any { it in setOf('.', '!', '?', ';', ':', ',') }
                 val lower = Normalizer.normalize(raw, Normalizer.Form.NFC)

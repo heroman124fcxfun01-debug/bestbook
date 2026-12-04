@@ -104,11 +104,16 @@ object VieNeuPhonemizer {
             ALLOWED_PUNCT
         }
 
-        // Map `<|emotion_k|>` tags to single circled-digit tokens (matching v3nano.py / config.json)
-        val withEmotions = EMOTION_TAG_REGEX.replace(nfcInput) { m ->
-            val tag = m.value
-            val mapped = emotionTags[tag] ?: DEFAULT_EMOTION_TAGS[tag] ?: ""
-            if (mapped.isNotEmpty() && (vocab == null || mapped in vocab)) " $mapped " else " "
+        // Preserve native Turbo `<|emotion_k|>` tokens when `emotionTags` is empty;
+        // only rewrite when an explicit tag map is supplied.
+        val withEmotions = if (emotionTags.isEmpty()) {
+            nfcInput
+        } else {
+            EMOTION_TAG_REGEX.replace(nfcInput) { m ->
+                val tag = m.value
+                val mapped = emotionTags[tag] ?: DEFAULT_EMOTION_TAGS[tag] ?: ""
+                if (mapped.isNotEmpty() && (vocab == null || mapped in vocab)) " $mapped " else " "
+            }
         }
 
         val bilingualTokens = BilingualContextDetector.analyzeTokens(withEmotions, context)
@@ -715,7 +720,10 @@ object VieNeuPhonemizer {
         'm' to "m",
         'n' to "n",
         'p' to "p",
-        'r' to "ʐ",
+        // Northern Vietnamese standard `espeak-ng -v vi` / `sea-g2p` onset: 'r' -> /z/
+        // (`ʐ` is NOT in VieNeu v3 Turbo's `tokenizer.json` and previously fell back to untrained raw bytes,
+        // causing mispronunciations like "rì rào" / "rò rào" -> "rii rào").
+        'r' to "z",
         's' to "s",
         't' to "t̪",
         'v' to "v",

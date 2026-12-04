@@ -18,10 +18,38 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
+
+sealed interface VieNeuModelDownloadState {
+    data class NotDownloaded(
+        val downloadedCount: Int = 0,
+        val totalCount: Int = VieNeuTurboModelManager.CORE_ARTIFACTS.size,
+        val partialBytes: Long = 0L
+    ) : VieNeuModelDownloadState
+
+    data class Downloading(
+        val currentFileName: String,
+        val fileIndex: Int,
+        val totalFiles: Int,
+        val fileBytesDownloaded: Long,
+        val fileTotalBytes: Long,
+        val overallProgress: Float
+    ) : VieNeuModelDownloadState
+
+    data class Ready(
+        val totalSizeBytes: Long
+    ) : VieNeuModelDownloadState
+
+    data class Error(
+        val message: String,
+        val downloadedCount: Int,
+        val totalCount: Int = VieNeuTurboModelManager.CORE_ARTIFACTS.size
+    ) : VieNeuModelDownloadState
+}
 
 /**
  * Manages downloading, verifying, and removing the **VieNeu-TTS v3 Turbo (48 kHz)** ONNX weights
@@ -33,8 +61,9 @@ import java.util.zip.ZipInputStream
  *   `vieneu_backbone_shared.data`, `vieneu_v3_heads.npz`, `config.json`, `tokenizer.json`
  * - From `OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX` (repo root):
  *   `moss_audio_tokenizer_decode_full.onnx`, `moss_audio_tokenizer_decode_shared.data`
- * - Lazy voice cloning artifacts (only downloaded when user clones a voice in Turbo mode):
+ * - Lazy voice cloning artifacts (only downloaded when user clones a voice):
  *   `pnnbao-ump/VieNeu-TTS-v3-Turbo/speaker_encoder.onnx`,
+ *   `pnnbao-ump/VieNeu-TTS-v3-Turbo/denoiser.onnx` (optional),
  *   `OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX/moss_audio_tokenizer_encode.onnx`,
  *   `OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX/moss_audio_tokenizer_encode.data`
  */
@@ -51,6 +80,7 @@ object VieNeuTurboModelManager {
     private const val HF_CODEC_ROOT_URL = "https://huggingface.co/$HF_CODEC_REPO_ID/resolve/main"
 
     private const val MODELS_DIR_NAME = "vieneu_turbo_models"
+    private const val LEGACY_NANO_MODELS_DIR_NAME = "vieneu_nano_models"
     private const val MIN_VALID_ONNX_BYTES = 8_192L
     private const val MIN_VALID_DATA_BYTES = 65_536L
     private const val MIN_VALID_NPZ_BYTES = 16_384L
@@ -73,6 +103,9 @@ object VieNeuTurboModelManager {
     const val FILE_SPEAKER_ENCODER = "speaker_encoder.onnx"
     const val FILE_MOSS_ENCODE = "moss_audio_tokenizer_encode.onnx"
     const val FILE_MOSS_ENCODE_DATA = "moss_audio_tokenizer_encode.data"
+
+    // Optional Resemble-Enhance ONNX denoiser for reference audio cloning
+    const val FILE_DENOISER = "denoiser.onnx"
 
     // Optional synced preset voices
     const val FILE_VOICES_JSON = "voices_v3_turbo.json"
@@ -144,13 +177,21 @@ object VieNeuTurboModelManager {
         return CORE_ARTIFACTS.all { art -> isValidLocalFile(File(dir, art.fileName), art.fileName) }
     }
 
+    fun isDenoiserReady(context: Context): Boolean {
+        return isValidLocalFile(resolveDenoiserFile(context), FILE_DENOISER)
+    }
+
+    fun resolveDenoiserFile(context: Context): File {
+        val turboFile = getModelFile(context, FILE_DENOISER)
+        if (isValidLocalFile(turboFile, FILE_DENOISER)) return turboFile
+        val legacyFile = File(File(context.applicationContext.filesDir, LEGACY_NANO_MODELS_DIR_NAME), FILE_DENOISER)
+        if (isValidLocalFile(legacyFile, FILE_DENOISER)) return legacyFile
+        return turboFile
+    }
+
     fun areCloneModelsReady(context: Context): Boolean {
         val dir = getModelDir(context)
-        val spkReady = isValidLocalFile(File(dir, FILE_SPEAKER_ENCODER), FILE_SPEAKER_ENCODER) ||
-            isValidLocalFile(
-                VieNeuNanoModelManager.getModelFile(context, VieNeuNanoModelManager.FILE_SPEAKER_ENCODER),
-                FILE_SPEAKER_ENCODER
-            )
+        val spkReady = isValidLocalFile(resolveSpeakerEncoderFile(context), FILE_SPEAKER_ENCODER)
         val encReady = isValidLocalFile(File(dir, FILE_MOSS_ENCODE), FILE_MOSS_ENCODE) &&
             isValidLocalFile(File(dir, FILE_MOSS_ENCODE_DATA), FILE_MOSS_ENCODE_DATA)
         return spkReady && encReady
@@ -159,8 +200,8 @@ object VieNeuTurboModelManager {
     fun resolveSpeakerEncoderFile(context: Context): File {
         val turboFile = getModelFile(context, FILE_SPEAKER_ENCODER)
         if (isValidLocalFile(turboFile, FILE_SPEAKER_ENCODER)) return turboFile
-        val nanoFile = VieNeuNanoModelManager.getModelFile(context, VieNeuNanoModelManager.FILE_SPEAKER_ENCODER)
-        if (isValidLocalFile(nanoFile, FILE_SPEAKER_ENCODER)) return nanoFile
+        val legacyFile = File(File(context.applicationContext.filesDir, LEGACY_NANO_MODELS_DIR_NAME), FILE_SPEAKER_ENCODER)
+        if (isValidLocalFile(legacyFile, FILE_SPEAKER_ENCODER)) return legacyFile
         return turboFile
     }
 
@@ -304,6 +345,11 @@ object VieNeuTurboModelManager {
         if (dir.exists()) {
             dir.deleteRecursively()
         }
+        // Also clean up any legacy Nano model directory left over from earlier versions
+        val legacyDir = File(context.applicationContext.filesDir, LEGACY_NANO_MODELS_DIR_NAME)
+        if (legacyDir.exists()) {
+            runCatching { legacyDir.deleteRecursively() }
+        }
         VieNeuTurboVoiceRepository.clearCache()
         _state.value = VieNeuModelDownloadState.NotDownloaded(
             downloadedCount = 0,
@@ -358,9 +404,9 @@ object VieNeuTurboModelManager {
                 val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                 val overall = ((index + frac) / totalFiles.toFloat()).coerceIn(0f, 0.999f)
                 val sizeStr = if (total > 0L) {
-                    "${VieNeuNanoModelManager.formatBytes(downloaded)}/${VieNeuNanoModelManager.formatBytes(total)}"
+                    "${formatBytes(downloaded)}/${formatBytes(total)}"
                 } else {
-                    VieNeuNanoModelManager.formatBytes(downloaded)
+                    formatBytes(downloaded)
                 }
                 onProgress("Đang tải $label (${index + 1}/$totalFiles • $sizeStr)", overall)
             }
@@ -369,6 +415,53 @@ object VieNeuTurboModelManager {
             throw IllegalStateException("Chưa tải đủ tệp encoder nhân bản giọng Turbo. Vui lòng thử lại.")
         }
         onProgress("Đã sẵn sàng encoder nhân bản giọng Turbo 48 kHz", 1f)
+    }
+
+    /**
+     * Optional AI speech denoiser (`denoiser.onnx`, Resemble-Enhance) from `pnnbao-ump/VieNeu-TTS-v3-Turbo`.
+     * Returns `true` if available, `false` if offline/unavailable so voice cloning gracefully falls back to DSP.
+     */
+    suspend fun ensureDenoiserDownloadedOptional(
+        context: Context,
+        onProgress: (statusText: String, progress: Float) -> Unit
+    ): Boolean {
+        val appContext = context.applicationContext
+        if (isDenoiserReady(appContext)) {
+            onProgress("Bộ khử nhiễu AI giọng mẫu đã sẵn sàng", 1f)
+            return true
+        }
+        val dir = getModelDir(appContext).apply { mkdirs() }
+        val destFile = File(dir, FILE_DENOISER)
+        val partFile = File(dir, "$FILE_DENOISER.part")
+        val url = "$HF_TURBO_ROOT_URL/$FILE_DENOISER"
+        val currentCtx = kotlinx.coroutines.currentCoroutineContext()
+        if (!currentCtx.isActive) throw CancellationException()
+
+        val ok = runCatching {
+            val existingBytes = if (partFile.exists()) partFile.length() else 0L
+            onProgress("Đang tải bộ lọc khử nhiễu AI cho giọng mẫu...", 0.05f)
+            downloadSingleFile(
+                url = url,
+                partFile = partFile,
+                destFile = destFile,
+                existingBytes = existingBytes,
+                minValidBytes = minValidBytesFor(FILE_DENOISER),
+                isCancelled = { !currentCtx.isActive }
+            ) { downloaded, total ->
+                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.3f
+                val sizeStr = if (total > 0L) "${formatBytes(downloaded)}/${formatBytes(total)}" else formatBytes(downloaded)
+                onProgress("Đang tải bộ lọc khử nhiễu AI ($sizeStr)", frac)
+            }
+            isDenoiserReady(appContext)
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            runCatching { partFile.delete() }
+        }.getOrDefault(false)
+
+        if (ok) {
+            onProgress("Đã tải xong bộ lọc khử nhiễu AI", 1f)
+        }
+        return ok
     }
 
     internal fun validateDownloadedFile(file: File, fileName: String): Boolean {
@@ -488,6 +581,20 @@ object VieNeuTurboModelManager {
                 partFile.delete()
             }
             onProgress(destFile.length(), destFile.length())
+        }
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 KB"
+        if (bytes < 1024L * 1024L) {
+            val kb = (bytes / 1024.0).coerceAtLeast(1.0)
+            return String.format(Locale.US, "%.0f KB", kb)
+        }
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        return if (mb >= 100.0) {
+            String.format(Locale.US, "%.0f MB", mb)
+        } else {
+            String.format(Locale.US, "%.1f MB", mb)
         }
     }
 }

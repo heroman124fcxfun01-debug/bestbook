@@ -49,7 +49,7 @@ object VieNeuTextNormalizer {
         synchronized(this) {
             if (loadedBrandRules != null) return
             val pairs = runCatching {
-                context.assets.open("vieneu_nano/brands.tsv").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                context.assets.open("vieneu_turbo/brands.tsv").bufferedReader(Charsets.UTF_8).useLines { lines ->
                     lines.mapNotNull { raw ->
                         val line = raw.trim()
                         if (line.isEmpty() || line.startsWith("#")) return@mapNotNull null

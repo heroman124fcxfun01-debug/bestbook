@@ -3,8 +3,8 @@ package com.example.sync
 import android.content.Context
 import android.net.Uri
 import com.example.audio.vieneu.PronunciationDictionaryManager
-import com.example.audio.vieneu.VieNeuNanoModelManager
-import com.example.audio.vieneu.VieNeuVoiceRepository
+import com.example.audio.vieneu.VieNeuTurboModelManager
+import com.example.audio.vieneu.VieNeuTurboVoiceRepository
 import com.example.data.AppDatabase
 import com.example.data.CustomReplaceManager
 import com.example.data.ErrorMemoryManager
@@ -199,7 +199,7 @@ class BackupRestoreManager(
         val libraryManager = LibraryManager(appContext)
         val (books, _) = runCatching { libraryManager.loadLibraryIndex() }.getOrDefault(emptyList<com.example.data.LibraryBook>() to emptyList())
         val customVoiceCount = runCatching {
-            VieNeuVoiceRepository.loadVoiceCatalog(appContext).count { it.isCustom }
+            VieNeuTurboVoiceRepository.loadVoiceCatalog(appContext).count { it.isCustom }
         }.getOrDefault(0)
         val replaceRuleCount = runCatching { CustomReplaceManager(appContext).getRules().size }.getOrDefault(0)
         val errorRuleCount = runCatching { ErrorMemoryManager(appContext).getRuleCount() }.getOrDefault(0)
@@ -438,12 +438,12 @@ class BackupRestoreManager(
 
             // Bước 7: Xóa cache giọng đọc cũ & tải lại từ điển "Sửa cách đọc", đồng bộ dịch vụ âm thanh
             onProgress(0.95f, "Đang cập nhật danh sách sách, giọng đọc & từ điển...")
-            VieNeuVoiceRepository.clearCache()
+            VieNeuTurboVoiceRepository.clearCache()
             val restoredPronunciationRules = runCatching {
                 PronunciationDictionaryManager.reloadFromDisk(appContext).size
             }.getOrDefault(0)
             val restoredCustomVoices = runCatching {
-                VieNeuVoiceRepository.loadVoiceCatalog(appContext).count { it.isCustom }
+                VieNeuTurboVoiceRepository.loadVoiceCatalog(appContext).count { it.isCustom }
             }.getOrDefault(0)
             val restoredBooks = runCatching {
                 LibraryManager(appContext).loadLibraryIndex().first.size
@@ -456,14 +456,14 @@ class BackupRestoreManager(
 
             runCatching { BookAudioPlaybackService.syncSettings(appContext) }
 
-            // Bước 8: Kiểm tra thư mục model gốc VieNeu-TTS — nếu chưa có trên máy, tự động kích hoạt tải lại
-            val baseModelsReady = VieNeuNanoModelManager.areAllModelsReady(appContext)
+            // Bước 8: Kiểm tra thư mục model gốc VieNeu-TTS v3 Turbo — nếu chưa có trên máy, tự động kích hoạt tải lại
+            val baseModelsReady = VieNeuTurboModelManager.areAllModelsReady(appContext)
             var autoTriggeredDownload = false
             if (!baseModelsReady) {
-                VieNeuNanoModelManager.startDownload(appContext)
+                VieNeuTurboModelManager.startDownload(appContext)
                 autoTriggeredDownload = true
             } else {
-                VieNeuNanoModelManager.refreshStatus(appContext)
+                VieNeuTurboModelManager.refreshStatus(appContext)
             }
 
             onProgress(1f, "Khôi phục dữ liệu hoàn tất")
@@ -497,7 +497,7 @@ class BackupRestoreManager(
         val stagedChildren = stageFilesDir.listFiles() ?: return
         for (child in stagedChildren) {
             val name = child.name
-            if (name.equals(EXCLUDED_VIENEU_MODELS_DIR, ignoreCase = true)) continue
+            if (name.lowercase(Locale.ROOT) in EXCLUDED_VIENEU_MODELS_DIRS) continue
             val dest = File(targetFilesDir, name)
             if (child.isDirectory) {
                 // Ghi đè sạch các thư mục dữ liệu người dùng (book_library, vieneu_nano_custom_voices, wde_epubs, history_diffs)
@@ -553,10 +553,14 @@ class BackupRestoreManager(
         private const val ZIP_ROOM_PROGRESS_ENTRY = "database/reading_progress_room.json"
         private const val ZIP_SYNC_CONFIG_ENTRY = "sync/sync_account_config.json"
 
-        private const val EXCLUDED_VIENEU_MODELS_DIR = "vieneu_nano_models"
+        private val EXCLUDED_VIENEU_MODELS_DIRS = setOf(
+            "vieneu_turbo_models",
+            "vieneu_nano_models"
+        )
 
         private val MANAGED_REPLACE_DIRS = setOf(
             "book_library",
+            "vieneu_turbo_custom_voices",
             "vieneu_nano_custom_voices",
             "wde_epubs",
             "history_diffs"
@@ -564,7 +568,7 @@ class BackupRestoreManager(
 
         private val INCLUDED_ROOT_DIRS = setOf(
             "book_library",
-            "vieneu_nano_custom_voices",
+            "vieneu_turbo_custom_voices",
             "wde_epubs",
             "history_diffs"
         )
@@ -604,7 +608,7 @@ class BackupRestoreManager(
             val segments = lower.split('/')
 
             // Loại trừ thư mục model gốc VieNeu-TTS (nặng vài trăm MB)
-            if (segments.any { it == EXCLUDED_VIENEU_MODELS_DIR }) return true
+            if (segments.any { it in EXCLUDED_VIENEU_MODELS_DIRS }) return true
 
             // Loại trừ các thư mục đệm tạm thời (cache, bản dịch đệm)
             if (segments.any {

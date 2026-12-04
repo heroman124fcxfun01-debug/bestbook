@@ -7,7 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.vieneu.VieNeuModelDownloadState
-import com.example.audio.vieneu.VieNeuNanoModelManager
+import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.sync.CloudFileItem
 import com.example.sync.CloudProviderType
 import com.example.sync.DropboxProvider
@@ -62,7 +62,7 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         refreshConnectionStates()
         viewModelScope.launch {
-            VieNeuNanoModelManager.state.collect { dlState ->
+            VieNeuTurboModelManager.state.collect { dlState ->
                 _uiState.update { cur ->
                     cur.copy(
                         vieNeuDownloadState = dlState,

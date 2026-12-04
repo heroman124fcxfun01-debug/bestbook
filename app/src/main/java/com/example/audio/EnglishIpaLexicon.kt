@@ -10,8 +10,8 @@ import java.util.Locale
  * Standard General American English IPA Lexicon backed by `eng_us.txt`.
  *
  * Loading priority:
- * 1. User/runtime override file in `filesDir/vieneu_nano_models/eng_us.txt`
- * 2. Bundled/GitHub-synced asset `assets/vieneu_nano/eng_us.txt`
+ * 1. User/runtime override file in `filesDir/vieneu_turbo_models/eng_us.txt`
+ * 2. Bundled/GitHub-synced asset `assets/vieneu_turbo/eng_us.txt`
  * 3. Alternate asset `assets/eng_us.txt`
  * 4. Local JVM filesystem paths (for unit tests)
  *
@@ -27,9 +27,9 @@ import java.util.Locale
  */
 object EnglishIpaLexicon {
 
-    private const val ASSET_PRIMARY = "vieneu_nano/eng_us.txt"
+    private const val ASSET_PRIMARY = "vieneu_turbo/eng_us.txt"
     private const val ASSET_SECONDARY = "eng_us.txt"
-    private const val LOCAL_MODEL_DIR = "vieneu_nano_models"
+    private const val LOCAL_MODEL_DIR = "vieneu_turbo_models"
     private const val FILE_NAME = "eng_us.txt"
 
     @Volatile
@@ -62,7 +62,7 @@ object EnglishIpaLexicon {
                 }
             }
 
-            // 2. Android Assets (`vieneu_nano/eng_us.txt` or `eng_us.txt`)
+            // 2. Android Assets (`vieneu_turbo/eng_us.txt` or `eng_us.txt`)
             if (map.isEmpty() && context != null) {
                 for (assetPath in listOf(ASSET_PRIMARY, ASSET_SECONDARY)) {
                     runCatching {
@@ -80,8 +80,8 @@ object EnglishIpaLexicon {
             // 3. Local JVM filesystem fallback (unit tests)
             if (map.isEmpty()) {
                 val candidates = listOf(
-                    File("app/src/main/assets/vieneu_nano/eng_us.txt"),
-                    File("src/main/assets/vieneu_nano/eng_us.txt"),
+                    File("app/src/main/assets/vieneu_turbo/eng_us.txt"),
+                    File("src/main/assets/vieneu_turbo/eng_us.txt"),
                     File("app/src/main/assets/eng_us.txt"),
                     File("src/main/assets/eng_us.txt"),
                     File("eng_us.txt")
@@ -805,12 +805,12 @@ object EnglishIpaLexicon {
 
     private val VOWELS = setOf('a', 'e', 'i', 'o', 'u')
 
-    // Exact IPA characters present in `app/src/main/assets/vieneu_nano/config.json`
+    // Exact IPA characters present in `app/src/main/assets/vieneu_turbo/tokenizer.json`
     private val VALID_VIENEU_IPA_CHARS = setOf(
         'a', 'b', 'c', 'd', 'e', 'f', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o',
         'p', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
         'æ', 'ð', 'ŋ', 'ɐ', 'ɑ', 'ɔ', 'ɗ', 'ə', 'ɚ', 'ɛ', 'ɜ', 'ɡ', 'ɣ',
-        'ɪ', 'ɲ', 'ɹ', 'ɾ', 'ʃ', 'ʊ', 'ʌ', 'ʐ', 'ʒ', 'ˈ', 'ˌ', 'ː', '̪',
+        'ɪ', 'ɲ', 'ɹ', 'ɾ', 'ʃ', 'ʊ', 'ʌ', 'ʒ', 'ˈ', 'ˌ', 'ː', '̪',
         'θ', 'ᵻ', 'ʔ', '̩', '̃', 'ʲ', 'ɬ', 'r'
     )
 

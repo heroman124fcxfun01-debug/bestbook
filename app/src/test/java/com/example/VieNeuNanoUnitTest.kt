@@ -21,27 +21,58 @@ import kotlin.math.sin
 
 class VieNeuNanoUnitTest {
 
-    private fun loadConfigVocab(): Map<String, Int> {
+    private fun loadTurboTokenizer(): com.example.audio.vieneu.VieNeuTurboTokenizer {
         val candidates = listOf(
-            File("src/main/assets/vieneu_nano/config.json"),
-            File("app/src/main/assets/vieneu_nano/config.json")
+            File("src/main/assets/vieneu_turbo/tokenizer.json"),
+            File("app/src/main/assets/vieneu_turbo/tokenizer.json")
         )
         val file = candidates.firstOrNull { it.exists() }
-            ?: error("Could not locate assets/vieneu_nano/config.json")
-        val text = file.readText(Charsets.UTF_8)
-        val vocabStart = text.indexOf("\"vocab\"")
-        val braceOpen = text.indexOf('{', vocabStart)
-        val braceClose = text.indexOf('}', braceOpen)
-        val vocabBlock = text.substring(braceOpen + 1, braceClose)
+            ?: error("Could not locate assets/vieneu_turbo/tokenizer.json")
+        val tokText = file.readText(Charsets.UTF_8)
+        val vocabStart = tokText.indexOf("\"vocab\"")
+        val vocabOpen = tokText.indexOf('{', vocabStart)
+        val mergesStart = tokText.indexOf("\"merges\"", vocabOpen)
+        val vocabBlock = tokText.substring(vocabOpen + 1, mergesStart)
 
-        val map = LinkedHashMap<String, Int>()
+        val vocabMap = LinkedHashMap<String, Int>()
         val entryRegex = Regex("\"((?:\\\\.|[^\"])*)\"\\s*:\\s*(\\d+)")
         for (match in entryRegex.findAll(vocabBlock)) {
-            val rawKey = match.groupValues[1]
-            val key = unescapeJsonString(rawKey)
-            map[key] = match.groupValues[2].toInt()
+            vocabMap[unescapeJsonString(match.groupValues[1])] = match.groupValues[2].toInt()
         }
-        return map
+
+        val mergesBlock = tokText.substring(mergesStart)
+        val mergeRanks = LinkedHashMap<Pair<String, String>, Int>()
+        val mergePairRegex = Regex("\\[\\s*\"((?:\\\\.|[^\"])*)\"\\s*,\\s*\"((?:\\\\.|[^\"])*)\"\\s*\\]")
+        var rank = 0
+        for (m in mergePairRegex.findAll(mergesBlock)) {
+            mergeRanks[unescapeJsonString(m.groupValues[1]) to unescapeJsonString(m.groupValues[2])] = rank++
+        }
+
+        val addedTokens = (0..7).map { i -> "<|emotion_$i|>" to (8 + i) }
+        return com.example.audio.vieneu.VieNeuTurboTokenizer.fromTables(
+            vocab = vocabMap,
+            mergeRanks = mergeRanks,
+            addedTokens = addedTokens,
+            unkTokenId = vocabMap["<|unk|>"] ?: 43
+        )
+    }
+
+    private fun assertCleanTurboEncoding(
+        label: String,
+        ipa: String,
+        tokenizer: com.example.audio.vieneu.VieNeuTurboTokenizer
+    ) {
+        val ids = tokenizer.encode(ipa)
+        assertTrue("Encoded IDs must not be empty for $label (ipa='$ipa')", ids.isNotEmpty())
+        val partialMultibyteIds = setOf(332, 365, 369, 371, 387, 394, 398, 402, 404, 405)
+        val badIds = ids.filter { id ->
+            id == 43 || id in 171..299 || id in partialMultibyteIds
+        }
+        assertEquals(
+            "Expected zero UNK/raw-byte fallback tokens for $label (ipa='$ipa', ids=${ids.toList()})",
+            emptyList<Int>(),
+            badIds
+        )
     }
 
     private fun unescapeJsonString(raw: String): String {
@@ -92,11 +123,10 @@ class VieNeuNanoUnitTest {
     }
 
     @Test
-    fun testPhonemizerMatchesSeaG2pTonesAndVocab() {
-        val vocab = loadConfigVocab()
+    fun testPhonemizerMatchesSeaG2pTonesAndTurboTokenizer() {
+        val tokenizer = loadTurboTokenizer()
 
-        // Verify all 6 Vietnamese tones match exact `sea-g2p` / `config.json` symbols
-        // Note: function words (`mà`, `là`, `một`, `từ`) carry secondary stress `ˌ` as in `sea-g2p`
+        // Verify all 6 Vietnamese tones match exact `sea-g2p` symbols
         assertEquals("mˈaː", VieNeuPhonemizer.phonemizeWord("ma"))
         assertEquals("mˌaː2", VieNeuPhonemizer.phonemizeWord("mà"))
         assertEquals("lˌaː2", VieNeuPhonemizer.phonemizeWord("là"))
@@ -116,34 +146,28 @@ class VieNeuNanoUnitTest {
         assertEquals("mˈyə2j", VieNeuPhonemizer.phonemizeWord("mười"))
         assertEquals("xwˈi4w", VieNeuPhonemizer.phonemizeWord("khuỷu"))
 
-        // Verify full sentence phonemization produces 100% valid config.json tokens
+        // Verify full sentence phonemization encodes cleanly in Turbo tokenizer.json (0 UNK, 0 raw bytes)
         val sentence = VieNeuTextNormalizer.normalize(
-            "Xin chào, đây là giọng đọc sách VieNeu v3 Nano. Hôm nay trời đẹp 25°C, tốc độ 50 km/h!"
+            "Xin chào, đây là giọng đọc sách VieNeu v3 Turbo. Hôm nay trời đẹp 25°C, tốc độ 50 km/h!"
         )
-        val ipa = VieNeuPhonemizer.phonemize(sentence)
+        val ipa = VieNeuPhonemizer.phonemize(sentence, emotionTags = emptyMap())
         assertTrue("IPA output must not be blank", ipa.isNotBlank())
-
-        val unknownChars = ipa.filter { ch -> ch.toString() !in vocab }
-        assertEquals("All phonemized symbols must exist in config.json vocab, unknown: '$unknownChars' in '$ipa'", "", unknownChars)
-
-        val ids = VieNeuPhonemizer.encodeToIds(ipa, vocab)
-        assertEquals(1L, ids.first()) // <bos>
-        assertEquals(2L, ids.last())  // <eos>
-        assertTrue("Encoded sequence should have meaningful length", ids.size > 20)
+        assertCleanTurboEncoding("full Vietnamese sentence", ipa, tokenizer)
+        assertTrue("Encoded sequence should have meaningful length", tokenizer.encode(ipa).size > 20)
     }
 
     @Test
     fun testFinalCodaSeparationAndRoundedUWithNfcAndNfd() {
-        val vocab = loadConfigVocab()
+        val tokenizer = loadTurboTokenizer()
 
-        // 1. Final -ch (after a, ê, i) -> palatal /c/ (id 17), never /k/
+        // 1. Final -ch (after a, ê, i) -> palatal /c/, never /k/
         assertEquals("kˈɛɜc", VieNeuPhonemizer.phonemizeWord("cách"))
         assertEquals("sˈɛ6c", VieNeuPhonemizer.phonemizeWord("sạch"))
         assertEquals("tˈiɜc", VieNeuPhonemizer.phonemizeWord("thích"))
         assertEquals("ˈeɜc", VieNeuPhonemizer.phonemizeWord("ếch"))
         assertEquals("lˈe6c", VieNeuPhonemizer.phonemizeWord("lệch"))
 
-        // 2. Final -t -> exact sea-g2p dental /t̪/ (ids 31 + 63, matching `mˈo6t̪` & `ˈɛɜt̪`), strictly separated from /k/
+        // 2. Final -t -> exact sea-g2p dental /t̪/, strictly separated from /k/
         assertEquals("hˈaɜt̪", VieNeuPhonemizer.phonemizeWord("hắt"))
         assertEquals("hˈaɜk", VieNeuPhonemizer.phonemizeWord("hắc"))
         assertEquals("hˈɛɜc", VieNeuPhonemizer.phonemizeWord("hách"))
@@ -151,35 +175,23 @@ class VieNeuNanoUnitTest {
         assertEquals("mˈəɜt̪", VieNeuPhonemizer.phonemizeWord("mất"))
         assertEquals("hˈeɜt̪", VieNeuPhonemizer.phonemizeWord("hết"))
 
-        // 3. Final -c -> velar /k/ (id 24), and rounded /u/ (id 32) before -c/-ng (never /ə/ or /ʌ/)
+        // 3. Final -c -> velar /k/, and rounded /u/ before -c/-ng
         assertEquals("lˈuɜk", VieNeuPhonemizer.phonemizeWord("lúc"))
         assertEquals("tʃˈuɜk", VieNeuPhonemizer.phonemizeWord("chúc"))
         assertEquals("ɗˈuɜŋ", VieNeuPhonemizer.phonemizeWord("đúng"))
         assertEquals("hˈɔ6k", VieNeuPhonemizer.phonemizeWord("học"))
         assertEquals("bˈaːɜk", VieNeuPhonemizer.phonemizeWord("bác"))
 
-        // 4. NFD decomposed Unicode input must normalize to NFC and yield identical IPA
+        // 4. NFD decomposed Unicode input must normalize to NFC and yield identical IPA with 'r' -> 'z'
         val nfdSample = java.text.Normalizer.normalize(
             VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT,
             java.text.Normalizer.Form.NFD
         )
-        val nfcAudit = VieNeuPhonemizer.auditAndLogSample(
-            sampleText = VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT,
-            vocab = vocab
-        )
-        val nfdAudit = VieNeuPhonemizer.auditAndLogSample(
-            sampleText = nfdSample,
-            vocab = vocab
-        )
-        assertEquals("NFC and NFD inputs must produce identical IPA", nfcAudit.phonemes, nfdAudit.phonemes)
-        assertEquals("kˈɛɜc sˈɛ6c tˈə6t̪ ʐˌaː lˈuɜk ˈəm tˈɛɲ", nfcAudit.phonemes)
-        assertTrue(
-            "Every phoneme symbol must exist in config.json vocab, unknown=${nfcAudit.unknownSymbols}",
-            nfcAudit.isAllValid
-        )
-        assertEquals(1L, nfcAudit.tokenIds.first())
-        assertEquals(2L, nfcAudit.tokenIds.last())
-        assertEquals(nfcAudit.phonemes.length + 2, nfcAudit.tokenIds.size)
+        val nfcIpa = VieNeuPhonemizer.phonemize(VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT, emotionTags = emptyMap())
+        val nfdIpa = VieNeuPhonemizer.phonemize(nfdSample, emotionTags = emptyMap())
+        assertEquals("NFC and NFD inputs must produce identical IPA", nfcIpa, nfdIpa)
+        assertEquals("kˈɛɜc sˈɛ6c tˈə6t̪ zˌaː lˈuɜk ˈəm tˈɛɲ", nfcIpa)
+        assertCleanTurboEncoding("diagnostic sample", nfcIpa, tokenizer)
     }
 
     @Test
@@ -204,12 +216,13 @@ class VieNeuNanoUnitTest {
     }
 
     @Test
-    fun testEmotionTagMapping() {
-        val vocab = loadConfigVocab()
-        val ipa = VieNeuPhonemizer.phonemize("<|emotion_1|> Xin chào các bạn.")
-        assertTrue("Emotion 1 should map to ①, got: $ipa", ipa.contains("①"))
-        val ids = VieNeuPhonemizer.encodeToIds(ipa, vocab)
-        assertTrue("Encoded IDs should contain emotion_1 token id 72", 72L in ids)
+    fun testEmotionTagMappingPreservesNativeTurboToken() {
+        val tokenizer = loadTurboTokenizer()
+        val ipa = VieNeuPhonemizer.phonemize("<|emotion_1|> Xin chào các bạn.", emotionTags = emptyMap())
+        assertTrue("Turbo mode must preserve native <|emotion_1|> tag, got: $ipa", ipa.contains("<|emotion_1|>"))
+        val ids = tokenizer.encode(ipa)
+        assertTrue("Encoded IDs should contain emotion_1 token id 9", 9 in ids)
+        assertCleanTurboEncoding("emotion sentence", ipa, tokenizer)
     }
 
     @Test
@@ -250,35 +263,6 @@ class VieNeuNanoUnitTest {
         val wav24 = VieNeuAudioDecoder.resample(wav16, 16_000, 24_000)
         assertEquals(12_000, wav24.size)
         assertTrue("Resampled 24 kHz signal must remain bounded", wav24.all { it in -1f..1f })
-    }
-
-    @Test
-    fun testGroupLatentAndCropMatchesV3NanoLayout() {
-        // C = 2, T = 5, group = 3 -> pads T to 6, T_grp = 2, outChannels = 6
-        // Channel 0: [1, 2, 3, 4, 5] -> padded [1, 2, 3, 4, 5, 0]
-        // Channel 1: [10, 20, 30, 40, 50] -> padded [10, 20, 30, 40, 50, 0]
-        // Expected numpy reshape(1, 2, 2, 3).transpose(0, 1, 3, 2).reshape(1, 6, 2):
-        // outCh 0 (c=0,k=0): [1, 4]
-        // outCh 1 (c=0,k=1): [2, 5]
-        // outCh 2 (c=0,k=2): [3, 0]
-        // outCh 3 (c=1,k=0): [10, 40]
-        // outCh 4 (c=1,k=1): [20, 50]
-        // outCh 5 (c=1,k=2): [30, 0]
-        val z = floatArrayOf(1f, 2f, 3f, 4f, 5f, 10f, 20f, 30f, 40f, 50f)
-        val (grouped, tGrp) = VieNeuVoiceCloner.groupLatent(z, channels = 2, frames = 5, group = 3)
-        assertEquals(2, tGrp)
-        assertEquals(12, grouped.size)
-        val expected = floatArrayOf(1f, 4f, 2f, 5f, 3f, 0f, 10f, 40f, 20f, 50f, 30f, 0f)
-        for (i in expected.indices) {
-            assertEquals("Mismatch at index $i", expected[i], grouped[i], 1e-6f)
-        }
-
-        val (cropped, keepFrames) = VieNeuVoiceCloner.cropChannelsFirst(grouped, channels = 6, frames = tGrp, maxFrames = 1)
-        assertEquals(1, keepFrames)
-        val expectedCropped = floatArrayOf(1f, 2f, 3f, 10f, 20f, 30f)
-        for (i in expectedCropped.indices) {
-            assertEquals("Crop mismatch at index $i", expectedCropped[i], cropped[i], 1e-6f)
-        }
     }
 
     @Test
@@ -370,26 +354,20 @@ class VieNeuNanoUnitTest {
     }
 
     @Test
-    fun testClarityEqAndCosineTrimFadeProduceCleanBoundedPcm16() {
-        val sr = 24_000
-        // 0.3s leading silence + 0.5s 1 kHz voice-like tone + 0.3s trailing silence
-        val wav = FloatArray((sr * 1.1).toInt())
-        val toneStart = (sr * 0.3).toInt()
-        val toneEnd = (sr * 0.8).toInt()
+    fun testTurboWaveformPostProcessingProducesCleanBounded48kHzPcm16() {
+        val sr = 48_000
+        // 0.2s leading silence + 0.5s 440 Hz tone + 0.2s trailing silence
+        val wav = FloatArray((sr * 0.9).toInt())
+        val toneStart = (sr * 0.2).toInt()
+        val toneEnd = (sr * 0.7).toInt()
         for (i in toneStart until toneEnd) {
-            wav[i] = (0.5 * sin(2.0 * PI * 300.0 * i / sr) + 0.3 * sin(2.0 * PI * 3600.0 * i / sr)).toFloat()
+            wav[i] = (0.5 * sin(2.0 * PI * 440.0 * i / sr)).toFloat()
         }
-        val pcm = com.example.audio.vieneu.VieNeuNanoOnnxEngine.postProcessWaveformToPcm16(
+        val pcm = com.example.audio.vieneu.VieNeuTurboOnnxEngine.postProcessTurboWavToPcm16(
             wav = wav,
-            sr = sr,
-            clarityBoost = true
+            sr = sr
         )
-        // Trimmed to ~0.58s (0.5s tone + 40ms each side)
-        assertTrue(
-            "Expected trimmed PCM length around 0.55..0.65s, got ${pcm.size.toFloat() / sr}s",
-            pcm.size in (sr * 0.52).toInt()..(sr * 0.68).toInt()
-        )
-        // Cosine fade starts and ends at 0
+        assertTrue("Expected non-empty 48 kHz PCM output", pcm.size > sr / 4)
         assertEquals(0, pcm.first().toInt())
         assertEquals(0, pcm.last().toInt())
         assertTrue("PCM should have active energy", pcm.maxOf { abs(it.toInt()) } > 8000)
@@ -577,129 +555,112 @@ class VieNeuNanoUnitTest {
     }
 
     @Test
-    fun testVocabFilteredPhonemizerAndStandardV3NanoConstants() {
-        val vocab = loadConfigVocab()
-        val rawText = "Xin chào ★☆ №1 — \"Hôm nay\" trời đẹp!"
-        val nfd = java.text.Normalizer.normalize(rawText, java.text.Normalizer.Form.NFD)
-        val ipa = VieNeuPhonemizer.phonemize(nfd, vocab = vocab)
-        assertTrue("IPA output must not be empty", ipa.isNotBlank())
-        val unknown = ipa.filter { it.toString() !in vocab }
-        assertEquals("Vocab-filtered IPA must contain zero unknown tokens", "", unknown)
+    fun testVietnameseRAndRepeatedSyllableMispronunciationFixesAndFullOnsetSweep() {
+        val tokenizer = loadTurboTokenizer()
 
-        assertEquals(16, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
-        assertEquals(3.0f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG, 1e-5f)
-        assertEquals(1.0f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE, 1e-5f)
-        assertEquals(-0.5f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_SWAY, 1e-5f)
-        assertEquals(0.8f, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W, 1e-5f)
-        assertEquals(24_000, com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_SAMPLE_RATE)
-        assertEquals(false, com.example.audio.vieneu.VieNeuNanoOnnxEngine.ENABLE_WARMTH_EQ)
+        // 1. Regression for "âm thanh rì rào" / "âm thanh rò rào" ('r' -> 'z', zero untrained 'ʐ')
+        val riRaoIpa = VieNeuPhonemizer.phonemize("âm thanh rì rào", emotionTags = emptyMap())
+        assertEquals("ˈəm tˈɛɲ zˈi2 zˈaː2w", riRaoIpa)
+        assertTrue("Must not emit untrained ʐ in Turbo IPA: $riRaoIpa", !riRaoIpa.contains('ʐ'))
+        assertCleanTurboEncoding("âm thanh rì rào", riRaoIpa, tokenizer)
 
-        val modelFiles = com.example.audio.vieneu.VieNeuNanoModelManager.MODEL_FILES
-        assertTrue("MODEL_FILES must include config.json", com.example.audio.vieneu.VieNeuNanoModelManager.FILE_CONFIG_JSON in modelFiles)
-        assertTrue("MODEL_FILES must include constants.npz", com.example.audio.vieneu.VieNeuNanoModelManager.FILE_CONSTANTS_NPZ in modelFiles)
-        assertEquals(6, modelFiles.size)
-        assertTrue(
-            "config.json min size must accept ~3 KB JSON files",
-            com.example.audio.vieneu.VieNeuNanoModelManager.minValidBytesFor("config.json") <= 256L
+        val roRaoIpa = VieNeuPhonemizer.phonemize("âm thanh rò rào", emotionTags = emptyMap())
+        assertEquals("ˈəm tˈɛɲ zˈɔ2 zˈaː2w", roRaoIpa)
+        assertCleanTurboEncoding("âm thanh rò rào", roRaoIpa, tokenizer)
+
+        // 2. Regression for "tí tách tí tách"
+        val tiTachIpa = VieNeuPhonemizer.phonemize("tí tách tí tách", emotionTags = emptyMap())
+        assertEquals("t̪ˈiɜ t̪ˈɛɜc t̪ˈiɜ t̪ˈɛɜc", tiTachIpa)
+        assertCleanTurboEncoding("tí tách tí tách", tiTachIpa, tokenizer)
+
+        // 3. Full sweep across every Vietnamese onset, rhyme, coda, and all 6 tones -> zero UNK/raw bytes
+        val fullVietnameseSweep = listOf(
+            "ba cà cha da đa ga ghe gia ha ka kha la ma na nga nghe nha pa pha qua ra sa ta tha tra va xa.",
+            "rì rào róc rách rung rinh rực rỡ rạng ngời rừng rậm.",
+            "tâm tăm tám tạch tách tích ếch lệch hắt hắc hách thật mất hết lúc chúc đúng học bác.",
+            "tiêu yêu tươi hươu cuối ngoái xoay ngoáo ngoéo khuya khuỷu xoong boong.",
+            "ma mà má mả mã mạ."
         )
-        assertTrue(
-            "constants.npz min size must accept compressed npz files",
-            com.example.audio.vieneu.VieNeuNanoModelManager.minValidBytesFor("constants.npz") <= 2048L
-        )
-    }
-
-    @Test
-    fun testLoadConstantsFromNpzFileParsesNumpyFloat32Arrays() {
-        fun buildNpyFloat32(values: FloatArray, shape: String): ByteArray {
-            val headerDict = "{'descr': '<f4', 'fortran_order': False, 'shape': $shape, }"
-            val preamble = 10
-            val padLen = (16 - ((preamble + headerDict.length + 1) % 16)) % 16
-            val fullHeader = headerDict + " ".repeat(padLen) + "\n"
-            val headerBytes = fullHeader.toByteArray(Charsets.US_ASCII)
-            val bb = java.nio.ByteBuffer.allocate(preamble + headerBytes.size + values.size * 4)
-                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            bb.put(0x93.toByte())
-            bb.put("NUMPY".toByteArray(Charsets.US_ASCII))
-            bb.put(1.toByte())
-            bb.put(0.toByte())
-            bb.putShort(headerBytes.size.toShort())
-            bb.put(headerBytes)
-            for (v in values) bb.putFloat(v)
-            return bb.array()
-        }
-
-        val expectedSpk = FloatArray(192) { i -> (i - 96) * 0.01f }
-        val expectedStyle = FloatArray(50 * 256) { i -> ((i % 256) - 128) * 0.005f }
-
-        val tempFile = File.createTempFile("vieneu_constants_", ".npz")
-        try {
-            java.util.zip.ZipOutputStream(tempFile.outputStream()).use { zos ->
-                zos.putNextEntry(java.util.zip.ZipEntry("null_spk.npy"))
-                zos.write(buildNpyFloat32(expectedSpk, "(192,)"))
-                zos.closeEntry()
-
-                zos.putNextEntry(java.util.zip.ZipEntry("null_style.npy"))
-                zos.write(buildNpyFloat32(expectedStyle, "(50, 256)"))
-                zos.closeEntry()
-            }
-
-            val loaded = com.example.audio.vieneu.VieNeuNanoOnnxEngine.loadConstantsFromNpzFile(tempFile)
-            assertTrue("Expected constants.npz to parse cleanly", loaded != null)
-            val (spk, style) = loaded!!
-            assertEquals(192, spk.size)
-            assertEquals(50 * 256, style.size)
-            for (i in spk.indices) {
-                assertEquals("spk[$i]", expectedSpk[i], spk[i], 1e-6f)
-            }
-            for (i in 0 until 256) {
-                assertEquals("style[$i]", expectedStyle[i], style[i], 1e-6f)
-            }
-        } finally {
-            tempFile.delete()
+        for (line in fullVietnameseSweep) {
+            val ipa = VieNeuPhonemizer.phonemize(line, emotionTags = emptyMap())
+            assertTrue("IPA must not be blank for '$line'", ipa.isNotBlank())
+            assertCleanTurboEncoding("sweep '$line'", ipa, tokenizer)
         }
     }
 
     @Test
-    fun testClean24kHzOutputRemovesDcOffsetCapsPeakAt090AndApplies10msFade() {
-        val sr = 24_000
-        // Sóng hình sin 440 Hz biên độ 1.25f (vượt ngưỡng) kèm lệch trục DC +0.25f
-        val wav = FloatArray(sr / 2) { i ->
-            (0.25 + 1.25 * sin(2.0 * PI * 440.0 * i / sr)).toFloat()
-        }
-        val pcm = com.example.audio.vieneu.VieNeuNanoOnnxEngine.postProcessWaveformToPcm16(
-            wav = wav,
-            sr = sr,
-            clarityBoost = false
+    fun testTurboOnlyEngineMigrationCalmerSamplingAndShortChunkMerging() {
+        // 1. Nano removed: only SYSTEM_TTS and VIENEU_TURBO remain, legacy "vieneu_nano" migrates to VIENEU_TURBO
+        assertEquals(2, com.example.data.TtsEngineType.entries.size)
+        assertEquals(
+            com.example.data.TtsEngineType.VIENEU_TURBO,
+            com.example.data.TtsEngineType.fromKey("vieneu_nano")
         )
-        assertTrue("PCM output must be non-empty", pcm.size > sr / 4)
-        // 10ms fade-in/fade-out -> mẫu đầu & mẫu cuối = 0
-        assertEquals(0, pcm.first().toInt())
-        assertEquals(0, pcm.last().toInt())
-        // Peak Normalization tối đa 0.90f * 32767 = 29490
-        val maxAbs = pcm.maxOf { abs(it.toInt()) }
-        assertTrue("Peak must be normalized <= 0.90f (~29490), got $maxAbs", maxAbs <= 29510)
-        assertTrue("Peak must still carry strong signal (> 25000), got $maxAbs", maxAbs >= 25000)
-        // Lệch trục DC đã bị triệt tiêu (giá trị trung bình ~ 0)
-        val mean = pcm.map { it.toDouble() }.average()
-        assertTrue("DC offset must be removed (|mean| < 150), got $mean", abs(mean) < 150.0)
+        assertEquals(
+            com.example.data.TtsEngineType.VIENEU_TURBO,
+            com.example.data.TtsEngineType.fromKey("vieneu_turbo")
+        )
+        assertEquals(
+            com.example.data.TtsEngineType.SYSTEM_TTS,
+            com.example.data.TtsEngineType.fromKey("system")
+        )
+
+        // 2. Calmer Turbo AR sampling defaults prevent repeated-syllable drift ("tí tách tí tách")
+        assertEquals(0.65f, com.example.audio.vieneu.VieNeuTurboOnnxEngine.DEFAULT_TEMPERATURE, 1e-5f)
+        assertEquals(20, com.example.audio.vieneu.VieNeuTurboOnnxEngine.DEFAULT_TOP_K)
+        assertEquals(0.92f, com.example.audio.vieneu.VieNeuTurboOnnxEngine.DEFAULT_TOP_P, 1e-5f)
+        assertEquals(1.12f, com.example.audio.vieneu.VieNeuTurboOnnxEngine.DEFAULT_REPETITION_PENALTY, 1e-5f)
+        assertEquals(32, com.example.audio.vieneu.VieNeuTurboOnnxEngine.DEFAULT_REP_WINDOW)
+
+        // 3. Short-sentence merging prevents fragile <20-char standalone chunks like "Tí tách tí tách."
+        val shortParagraph = listOf(
+            "Tí tách tí tách.",
+            "Mưa rơi nhẹ bên hiên nhà tạo âm thanh rì rào suốt đêm."
+        )
+        val merged = com.example.audio.vieneu.VieNeuNanoStreamPlayer.mergeShortParagraphSentences(
+            rawSentences = shortParagraph,
+            resolvedSentences = shortParagraph.mapIndexed { idx, s -> idx to s }
+        )
+        assertEquals("Short sentence (<20 chars) should merge with next sentence", 1, merged.size)
+        assertTrue(merged[0].spokenText.contains("Tí tách tí tách."))
+        assertTrue(merged[0].spokenText.contains("âm thanh rì rào"))
+
+        // Normal-length sentences stay independent
+        val normalParagraph = listOf(
+            "Ngoài đồi gió đang thổi rất mạnh qua từng tán thông xanh.",
+            "Bên trong căn nhà gỗ ánh đèn vàng vẫn tỏa sáng dịu nhẹ."
+        )
+        val keptSeparate = com.example.audio.vieneu.VieNeuNanoStreamPlayer.mergeShortParagraphSentences(
+            rawSentences = normalParagraph,
+            resolvedSentences = normalParagraph.mapIndexed { idx, s -> idx to s }
+        )
+        assertEquals(2, keptSeparate.size)
+
+        // 4. Turbo model manifest includes 9 core + 3 clone artifacts and helper formatting
+        assertEquals(9, com.example.audio.vieneu.VieNeuTurboModelManager.CORE_ARTIFACTS.size)
+        assertEquals(3, com.example.audio.vieneu.VieNeuTurboModelManager.CLONE_ARTIFACTS.size)
+        assertEquals("denoiser.onnx", com.example.audio.vieneu.VieNeuTurboModelManager.FILE_DENOISER)
+        assertEquals("1.0 MB", com.example.audio.vieneu.VieNeuTurboModelManager.formatBytes(1024L * 1024L))
     }
 
     @Test
     fun testFrontedAdjunctProsodyPhrasingAndCompoundProtection() {
-        val vocab = loadConfigVocab()
+        val tokenizer = loadTurboTokenizer()
 
         // 1. "Ngoài đồi gió đang trở lạnh." -> ngắt tự nhiên sau "đồi" ("Ngoài đồi, gió đang trở lạnh.")
-        val ipa1 = VieNeuPhonemizer.phonemize("Ngoài đồi gió đang trở lạnh.", vocab = vocab)
+        val ipa1 = VieNeuPhonemizer.phonemize("Ngoài đồi gió đang trở lạnh.", emotionTags = emptyMap())
         assertEquals("ŋwˌaː2j ɗˈo2j, zˈɔɜ ɗˌaːŋ tʃˈəː4 lˈɛ6ɲ.", ipa1)
-        assertEquals("", ipa1.filter { it.toString() !in vocab })
+        assertCleanTurboEncoding("fronted adjunct 1", ipa1, tokenizer)
 
         // 2. Danh từ địa điểm 2 tiếng ("bờ sông") được giữ trọn trước khi ngắt sang Chủ ngữ "gió đang..."
-        val ipa2 = VieNeuPhonemizer.phonemize("Trên bờ sông gió đang thổi mạnh.", vocab = vocab)
+        val ipa2 = VieNeuPhonemizer.phonemize("Trên bờ sông gió đang thổi mạnh.", emotionTags = emptyMap())
         assertTrue("Pause should fall after 'bờ sông', got: $ipa2", ipa2.contains("sˈoŋ, zˈɔɜ ɗˌaːŋ"))
+        assertCleanTurboEncoding("fronted adjunct 2", ipa2, tokenizer)
 
         // 3. Không bao giờ tách đôi danh từ ghép "phòng khách" khi "đang" đứng ngay sau nó
-        val ipa3 = VieNeuPhonemizer.phonemize("Trong phòng khách đang có người.", vocab = vocab)
+        val ipa3 = VieNeuPhonemizer.phonemize("Trong phòng khách đang có người.", emotionTags = emptyMap())
         assertTrue("Must not split 'phòng khách', got: $ipa3", !ipa3.contains(","))
+        assertCleanTurboEncoding("compound protection", ipa3, tokenizer)
 
         // 4. Các câu thông thường và câu chứa "hắt ra ngoài sân đá" / "tạo âm thanh rì rào" / "ngày hôm qua" -> 0 unk
         val samples = listOf(
@@ -708,83 +669,11 @@ class VieNeuNanoUnitTest {
             "Ngày hôm qua trời đẹp và mát mẻ."
         )
         for (s in samples) {
-            val ipa = VieNeuPhonemizer.phonemize(s, vocab = vocab)
-            assertEquals("Zero unknown vocab symbols for '$s', got '$ipa'", "", ipa.filter { it.toString() !in vocab })
+            val ipa = VieNeuPhonemizer.phonemize(s, emotionTags = emptyMap())
+            assertCleanTurboEncoding(s, ipa, tokenizer)
         }
-        val hatIpa = VieNeuPhonemizer.phonemize("Hắt ra ngoài sân đá.", vocab = vocab)
+        val hatIpa = VieNeuPhonemizer.phonemize("Hắt ra ngoài sân đá.", emotionTags = emptyMap())
         assertTrue("Expected dental final -t (hˈaɜt̪) for 'hắt', got: $hatIpa", hatIpa.startsWith("hˈaɜt̪ "))
-    }
-
-    @Test
-    fun testDurationClampAndWaveformIntegrityGuardCatchDroppedWordAndChoppyReading() {
-        // 1. Chặn over-prediction gây đọc rời từng từ "ngày   hôm   qua" (3 từ bị dự đoán 2.1s -> khóa <= 1.25s)
-        val clampedShort = com.example.audio.vieneu.VieNeuNanoOnnxEngine.computeClampedDurationSeconds(
-            rawSecs = 2.10,
-            wordCount = 3,
-            internalPunctCount = 0,
-            speed = 1.0f
-        )
-        assertTrue("3-word phrase must be clamped <= 1.25s, got $clampedShort", clampedShort <= 1.25)
-        assertTrue("3-word phrase must stay >= 0.50s, got $clampedShort", clampedShort >= 0.50)
-
-        // 2. Chặn under-prediction gây nuốt chữ "tạo âm [mất thanh] rì rào" (5 từ bị dự đoán 0.35s -> nâng >= 0.85s)
-        val clampedRushed = com.example.audio.vieneu.VieNeuNanoOnnxEngine.computeClampedDurationSeconds(
-            rawSecs = 0.35,
-            wordCount = 5,
-            internalPunctCount = 0,
-            speed = 1.0f
-        )
-        assertTrue("5-word phrase must be raised >= 0.85s, got $clampedRushed", clampedRushed >= 0.85)
-
-        val sr = 24_000
-        fun makeTone(wav: FloatArray, startMs: Int, endMs: Int) {
-            val s0 = (startMs * sr) / 1000
-            val s1 = minOf(wav.size, (endMs * sr) / 1000)
-            for (i in s0 until s1) {
-                wav[i] = (0.4 * sin(2.0 * PI * 320.0 * i / sr)).toFloat()
-            }
-        }
-
-        // 3. Sóng đọc trôi chảy bình thường -> không báo lỗi
-        val fluentWav = FloatArray((sr * 1.2).toInt())
-        makeTone(fluentWav, 60, 1120)
-        val fluentReport = com.example.audio.vieneu.VieNeuNanoOnnxEngine.analyzeWaveformIntegrity(
-            wav = fluentWav,
-            sr = sr,
-            wordCount = 5,
-            internalPunctCount = 0,
-            speed = 1.0f
-        )
-        assertTrue("Fluent speech must pass integrity check, got: $fluentReport", !fluentReport.hasAnomaly)
-
-        // 4. Lỗ lặng 450 ms giữa vế không có dấu phẩy ("tạo âm [450ms silence] rì rào") -> bắt lỗi ngay
-        val droppedWordWav = FloatArray((sr * 1.6).toInt())
-        makeTone(droppedWordWav, 50, 500)
-        makeTone(droppedWordWav, 950, 1500)
-        val droppedReport = com.example.audio.vieneu.VieNeuNanoOnnxEngine.analyzeWaveformIntegrity(
-            wav = droppedWordWav,
-            sr = sr,
-            wordCount = 5,
-            internalPunctCount = 0,
-            speed = 1.0f
-        )
-        assertTrue("Expected 450ms internal silence hole to trigger guard, got: $droppedReport", droppedReport.hasAnomaly)
-        assertTrue("Expected maxInternalGapMs >= 420, got ${droppedReport.maxInternalGapMs}", droppedReport.maxInternalGapMs >= 420)
-
-        // 5. Đọc ngắt từng chữ rời rạc ("ngày   hôm   qua" với 2 khoảng lặng 180 ms liên tiếp) -> bắt lỗi ngay
-        val choppyWav = FloatArray((sr * 1.2).toInt())
-        makeTone(choppyWav, 40, 260)
-        makeTone(choppyWav, 440, 660)
-        makeTone(choppyWav, 840, 1080)
-        val choppyReport = com.example.audio.vieneu.VieNeuNanoOnnxEngine.analyzeWaveformIntegrity(
-            wav = choppyWav,
-            sr = sr,
-            wordCount = 3,
-            internalPunctCount = 0,
-            speed = 1.0f
-        )
-        assertTrue("Expected choppy syllable-by-syllable pauses to trigger guard, got: $choppyReport", choppyReport.hasAnomaly)
-        assertTrue("Expected choppyGapCount >= 2, got ${choppyReport.choppyGapCount}", choppyReport.choppyGapCount >= 2)
     }
 
     @Test

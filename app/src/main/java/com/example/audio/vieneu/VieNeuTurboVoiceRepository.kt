@@ -14,6 +14,30 @@ import java.util.UUID
 
 // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
 
+data class VieNeuVoiceMeta(
+    val name: String,
+    val description: String,
+    val gender: String,
+    val refSeconds: Float,
+    val isDefault: Boolean = false,
+    val isCustom: Boolean = false,
+    val preferredSteps: Int? = null,
+    val denoised: Boolean = false
+) {
+    val isFemale: Boolean
+        get() = gender.equals("female", ignoreCase = true)
+
+    val isMale: Boolean
+        get() = gender.equals("male", ignoreCase = true)
+
+    val shortTag: String
+        get() = when {
+            isCustom -> "Tự tạo"
+            isFemale -> "Nữ"
+            else -> "Nam"
+        }
+}
+
 /**
  * Full conditioning data for a **VieNeu-TTS v3 Turbo (48 kHz)** voice:
  * - [speakerEmb]: 192-d global x-vector speaker anchor

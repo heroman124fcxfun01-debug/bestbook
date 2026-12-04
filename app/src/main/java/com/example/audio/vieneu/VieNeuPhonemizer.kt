@@ -21,12 +21,12 @@ import java.util.Locale
  * - Sắc (acute): `"ɜ"` (U+025C, e.g. `giá` -> `zˈaːɜ`, `bốn` -> `bˈoɜn`, `hết` -> `hˈeɜt`)
  * - Hỏi (hook): `"4"` (e.g. `điểm` -> `ɗˈiɛ4m`, `phẩy` -> `fˈəɪ4`)
  * - Ngã (tilde): `"5"` (e.g. `hãy` -> `hˈa5j`, `mũ` -> `mˈu5`)
- * - Nặng (dot below): `"6"` (e.g. `một` -> `mˌo6t`, `dịch` -> `zˈi6c`, `thật` -> `tˈə6t`)
+ * - Nặng (dot below): `"6"` (e.g. `một` -> `mˌo6t̪`, `dịch` -> `zˈi6c`, `thật` -> `tˈə6t̪`)
  *
- * Final stop codas strictly separated in `config.json`:
+ * Final stop codas strictly separated in `config.json` (matching official `pnnbao97/sea-g2p`):
  * - `-ch` (after a, ê, i: `cách`, `sạch`, `thích`) -> palatal `"c"` (id 17), never `"k"`
- * - `-t` (`thật`, `mất`, `hết`) -> alveolar `"t"` (id 31), never `"k"`
- * - `-c` (`lúc`, `học`, `bác`) -> velar `"k"` (id 24)
+ * - `-t` (`hắt`, `thật`, `mất`, `hết`, `một`) -> dental `"t̪"` (ids 31 + 63, matching `sea-g2p` `mˈo6t̪` / `ˈɛɜt̪`), never `"k"` or bare `"t"`
+ * - `-c` (`lúc`, `học`, `bác`, `hắc`) -> velar `"k"` (id 24)
  */
 object VieNeuPhonemizer {
 
@@ -114,8 +114,17 @@ object VieNeuPhonemizer {
         val bilingualTokens = BilingualContextDetector.analyzeTokens(withEmotions, context)
         if (bilingualTokens.isEmpty()) return ""
 
+        // Xác định vị trí ngắt nhịp tự nhiên giữa cụm trạng ngữ bối cảnh đầu câu
+        // (ví dụ: "Ngoài đồi | gió đang trở lạnh", "Trong nhà | đèn đã tắt") và cụm Chủ ngữ + Vị ngữ
+        // khi câu gốc không có dấu phẩy. Tuyệt đối KHÔNG chèn phẩy tại các từ nối (và, thì, mà, nên...).
+        val implicitCommaAfterIndices = if (',' in allowedPunctFromVocab) {
+            computeFrontedAdjunctPauseIndices(bilingualTokens)
+        } else {
+            emptySet()
+        }
+
         val out = StringBuilder(bilingualTokens.size * 6)
-        for (tok in bilingualTokens) {
+        bilingualTokens.forEachIndexed { idx, tok ->
             when {
                 tok.isEmotionTag -> {
                     if (vocab == null || tok.text in vocab) {
@@ -147,6 +156,9 @@ object VieNeuPhonemizer {
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
                         out.append(ipa)
+                        if (idx in implicitCommaAfterIndices) {
+                            out.append(',')
+                        }
                     }
                 }
             }
@@ -546,6 +558,133 @@ object VieNeuPhonemizer {
         'm', 'n', 'o', 'ô', 'ơ', 'p', 'q', 'r', 's', 't', 'u', 'ư', 'v', 'x', 'y'
     )
 
+    /**
+     * Phát hiện cụm trạng ngữ địa điểm/thời gian đứng đầu vế không có dấu phẩy
+     * trước cụm `<Chủ ngữ> + <phó từ vị ngữ: đang, đã, sẽ, vẫn, bỗng, chợt, liền, cứ>`
+     * (ví dụ: `"Ngoài đồi gió đang trở lạnh"` -> ngắt nhẹ sau `"đồi"` thành `"Ngoài đồi, gió đang trở lạnh"`
+     * thay vì đọc gộp `"Ngoài đồi gió | đang trở lạnh"`).
+     *
+     * Bảo vệ chặt các danh từ ghép 2 tiếng (`phòng khách`, `bờ sông`, `sân vườn`, `nhà bếp`...)
+     * và không bao giờ chèn phẩy trước từ nối (`và`, `thì`, `mà`, `nên`, `nhưng`).
+     */
+    private fun computeFrontedAdjunctPauseIndices(
+        tokens: List<com.example.audio.BilingualToken>
+    ): Set<Int> {
+        if (tokens.size < 4) return emptySet()
+        val pauseAfter = mutableSetOf<Int>()
+
+        // Duyệt từng vế độc lập ngăn cách bởi dấu câu sẵn có
+        var i = 0
+        while (i < tokens.size) {
+            // Bỏ qua dấu câu / emotion tag ở đầu vế
+            while (i < tokens.size && (!tokens[i].isWord || tokens[i].isEmotionTag)) {
+                i++
+            }
+            if (i >= tokens.size) break
+
+            val clauseWordIndices = ArrayList<Int>(16)
+            val clauseLowerWords = ArrayList<String>(16)
+            var j = i
+            while (j < tokens.size) {
+                val t = tokens[j]
+                if (!t.isWord) {
+                    if (t.text.any { it in setOf(',', '.', '!', '?', ';', ':', '-', '–', '—') }) {
+                        break
+                    }
+                } else if (!t.isEmotionTag) {
+                    clauseWordIndices.add(j)
+                    clauseLowerWords.add(
+                        Normalizer.normalize(t.text, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+                    )
+                }
+                j++
+            }
+
+            if (clauseLowerWords.size >= 4) {
+                val w0 = clauseLowerWords[0]
+                val w1 = clauseLowerWords[1]
+                val firstPair = "$w0 $w1"
+
+                // Trường hợp 1: Trạng ngữ thời gian 2 tiếng cố định ở đầu vế (Hôm nay, Đêm qua, Sáng sớm, Lúc đó...)
+                if (firstPair in FRONTED_TEMPORAL_PHRASES) {
+                    val aspectPos = findPredicateAspectMarker(clauseLowerWords, start = 3, maxEnd = 5)
+                    if (aspectPos != -1 && clauseLowerWords[2] !in CONJUNCTION_BLOCKLIST) {
+                        pauseAfter.add(clauseWordIndices[1])
+                    }
+                } else if (w0 in FRONTED_LOCATIVE_PREPOSITIONS && w1 !in PREDICATE_ASPECT_MARKERS) {
+                    // Trường hợp 2: Giới từ không gian đầu vế (`ngoài`, `trong`, `trên`, `dưới`, `giữa`, `bên`, `quanh`, `dọc`, `phía`)
+                    val nounPair = if (clauseLowerWords.size >= 3) "$w1 ${clauseLowerWords[2]}" else ""
+                    val isTwoWordLocation = nounPair in TWO_WORD_LOCATIVE_COMPOUNDS ||
+                        w1 in LOCATIVE_CLASSIFIER_WORDS
+
+                    if (isTwoWordLocation) {
+                        if (clauseLowerWords.size >= 5) {
+                            // Ví dụ: "Trên bờ sông gió đang thổi" -> ngắt sau "sông" (index 2)
+                            val aspectPos = findPredicateAspectMarker(clauseLowerWords, start = 4, maxEnd = 6)
+                            if (aspectPos != -1 &&
+                                clauseLowerWords[3] !in CONJUNCTION_BLOCKLIST &&
+                                clauseLowerWords[3] !in PREDICATE_ASPECT_MARKERS
+                            ) {
+                                pauseAfter.add(clauseWordIndices[2])
+                            }
+                        }
+                    } else {
+                        // Ví dụ: "Ngoài đồi gió đang trở lạnh" -> ngắt sau "đồi" (index 1)
+                        val aspectPos = findPredicateAspectMarker(clauseLowerWords, start = 3, maxEnd = 5)
+                        if (aspectPos != -1 &&
+                            clauseLowerWords[2] !in CONJUNCTION_BLOCKLIST &&
+                            clauseLowerWords[2] !in PREDICATE_ASPECT_MARKERS
+                        ) {
+                            pauseAfter.add(clauseWordIndices[1])
+                        }
+                    }
+                }
+            }
+
+            i = j + 1
+        }
+        return pauseAfter
+    }
+
+    private fun findPredicateAspectMarker(words: List<String>, start: Int, maxEnd: Int): Int {
+        val endExclusive = minOf(words.size, maxEnd)
+        for (idx in start until endExclusive) {
+            if (words[idx] in PREDICATE_ASPECT_MARKERS) {
+                return idx
+            }
+        }
+        return -1
+    }
+
+    private val FRONTED_LOCATIVE_PREPOSITIONS = setOf(
+        "ngoài", "trong", "trên", "dưới", "giữa", "bên", "quanh", "dọc", "phía", "cạnh"
+    )
+
+    private val FRONTED_TEMPORAL_PHRASES = setOf(
+        "hôm nay", "hôm qua", "đêm qua", "đêm nay", "sáng nay", "sáng sớm",
+        "chiều nay", "tối nay", "lúc này", "lúc đó", "bây giờ", "sau đó", "trước đây"
+    )
+
+    private val LOCATIVE_CLASSIFIER_WORDS = setOf(
+        "khu", "con", "ngọn", "dãy", "cánh", "triền", "sườn", "mảnh", "khoảng", "góc", "bờ", "ven", "mép"
+    )
+
+    private val TWO_WORD_LOCATIVE_COMPOUNDS = setOf(
+        "phòng khách", "phòng ngủ", "nhà bếp", "nhà cửa", "sân thượng", "sân vườn", "sân bay",
+        "đường phố", "rừng núi", "đồi núi", "biển cả", "cửa sổ", "cửa chính", "cổng làng",
+        "bờ sông", "bờ biển", "bờ hồ", "bãi biển", "bãi cỏ", "làng xóm", "hiên nhà", "mái nhà",
+        "thung lũng", "cánh đồng", "triền đồi", "sườn đồi", "đỉnh núi", "chân núi", "mặt nước",
+        "mặt đất", "bầu trời", "khung cửa", "hành lang", "lối đi", "con đường", "góc phố", "góc phòng"
+    )
+
+    private val PREDICATE_ASPECT_MARKERS = setOf(
+        "đang", "đã", "sẽ", "vẫn", "bỗng", "chợt", "liền", "cứ", "bắt"
+    )
+
+    private val CONJUNCTION_BLOCKLIST = setOf(
+        "và", "thì", "mà", "nên", "nhưng", "hay", "hoặc", "rồi", "vì", "nếu", "tuy"
+    )
+
     // Vietnamese grammatical / function words that receive secondary stress `ˌ` in `sea-g2p`
     // (e.g. `là` -> `lˌaː2`, `từ` -> `t̪ˌy2`) so connected speech flows smoothly instead of
     // putting heavy primary stress `ˈ` on every single syllable.
@@ -553,7 +692,8 @@ object VieNeuPhonemizer {
     // `chúng`, `xuống`) are intentionally excluded so their `/u/` stays primary-stressed and
     // never weakens toward `/ə/` or `/ʌ/`.
     private val SECONDARY_STRESS_FUNCTION_WORDS = setOf(
-        "là", "của", "và", "từ", "trong", "với", "cho", "để", "mà", "thì", "ở",
+        "là", "của", "và", "từ", "trong", "ngoài", "giữa", "bên", "quanh", "cạnh", "dọc", "phía",
+        "với", "cho", "để", "mà", "thì", "ở",
         "đã", "đang", "sẽ", "cũng", "nhưng", "hay", "hoặc", "vì", "nên", "rằng",
         "như", "về", "đến", "tới", "bằng", "theo", "này", "đó", "ấy", "kia",
         "một", "các", "những", "có", "được", "bị", "phải", "lại", "còn", "đều",
@@ -582,15 +722,15 @@ object VieNeuPhonemizer {
         'x' to "s"
     )
 
-    // Strictly separate final stop codas using exact tokens in `config.json`:
+    // Strictly separate final stop codas using exact verified tokens in `config.json` & `pnnbao97/sea-g2p`:
     // - `-ch` -> palatal `"c"` (id 17, handled before single codas)
-    // - `-t`  -> alveolar `"t"` (id 31, never merged with `"k"` or trailing `"̪"`)
+    // - `-t`  -> dental `"t̪"` (ids 31 + 63, matching `sea-g2p` `mˈo6t̪` & `ˈɛɜt̪`, preventing merger with `-c` /k/ as in "hắt" vs "hắc")
     // - `-c`  -> velar `"k"` (id 24)
     private val SINGLE_CODA_MAP = mapOf(
         'm' to "m",
         'n' to "n",
         'p' to "p",
-        't' to "t",
+        't' to "t̪",
         'c' to "k"
     )
 

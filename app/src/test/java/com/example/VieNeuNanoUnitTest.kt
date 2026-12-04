@@ -110,7 +110,7 @@ class VieNeuNanoUnitTest {
         assertEquals("bˈoɜn", VieNeuPhonemizer.phonemizeWord("bốn"))
         assertEquals("ŋˈi2n", VieNeuPhonemizer.phonemizeWord("nghìn"))
         assertEquals("ɗˈiɛ4m", VieNeuPhonemizer.phonemizeWord("điểm"))
-        assertEquals("mˌo6t", VieNeuPhonemizer.phonemizeWord("một"))
+        assertEquals("mˌo6t̪", VieNeuPhonemizer.phonemizeWord("một"))
         assertEquals("zˈi6c", VieNeuPhonemizer.phonemizeWord("dịch"))
         assertEquals("t̪ˌy2", VieNeuPhonemizer.phonemizeWord("từ"))
         assertEquals("mˈyə2j", VieNeuPhonemizer.phonemizeWord("mười"))
@@ -143,10 +143,13 @@ class VieNeuNanoUnitTest {
         assertEquals("ˈeɜc", VieNeuPhonemizer.phonemizeWord("ếch"))
         assertEquals("lˈe6c", VieNeuPhonemizer.phonemizeWord("lệch"))
 
-        // 2. Final -t -> exact /t/ (id 31), never /k/ or trailing dental diacritic
-        assertEquals("tˈə6t", VieNeuPhonemizer.phonemizeWord("thật"))
-        assertEquals("mˈəɜt", VieNeuPhonemizer.phonemizeWord("mất"))
-        assertEquals("hˈeɜt", VieNeuPhonemizer.phonemizeWord("hết"))
+        // 2. Final -t -> exact sea-g2p dental /t̪/ (ids 31 + 63, matching `mˈo6t̪` & `ˈɛɜt̪`), strictly separated from /k/
+        assertEquals("hˈaɜt̪", VieNeuPhonemizer.phonemizeWord("hắt"))
+        assertEquals("hˈaɜk", VieNeuPhonemizer.phonemizeWord("hắc"))
+        assertEquals("hˈɛɜc", VieNeuPhonemizer.phonemizeWord("hách"))
+        assertEquals("tˈə6t̪", VieNeuPhonemizer.phonemizeWord("thật"))
+        assertEquals("mˈəɜt̪", VieNeuPhonemizer.phonemizeWord("mất"))
+        assertEquals("hˈeɜt̪", VieNeuPhonemizer.phonemizeWord("hết"))
 
         // 3. Final -c -> velar /k/ (id 24), and rounded /u/ (id 32) before -c/-ng (never /ə/ or /ʌ/)
         assertEquals("lˈuɜk", VieNeuPhonemizer.phonemizeWord("lúc"))
@@ -169,7 +172,7 @@ class VieNeuNanoUnitTest {
             vocab = vocab
         )
         assertEquals("NFC and NFD inputs must produce identical IPA", nfcAudit.phonemes, nfdAudit.phonemes)
-        assertEquals("kˈɛɜc sˈɛ6c tˈə6t ʐˌaː lˈuɜk ˈəm tˈɛɲ", nfcAudit.phonemes)
+        assertEquals("kˈɛɜc sˈɛ6c tˈə6t̪ ʐˌaː lˈuɜk ˈəm tˈɛɲ", nfcAudit.phonemes)
         assertTrue(
             "Every phoneme symbol must exist in config.json vocab, unknown=${nfcAudit.unknownSymbols}",
             nfcAudit.isAllValid
@@ -679,5 +682,108 @@ class VieNeuNanoUnitTest {
         // Lệch trục DC đã bị triệt tiêu (giá trị trung bình ~ 0)
         val mean = pcm.map { it.toDouble() }.average()
         assertTrue("DC offset must be removed (|mean| < 150), got $mean", abs(mean) < 150.0)
+    }
+
+    @Test
+    fun testFrontedAdjunctProsodyPhrasingAndCompoundProtection() {
+        val vocab = loadConfigVocab()
+
+        // 1. "Ngoài đồi gió đang trở lạnh." -> ngắt tự nhiên sau "đồi" ("Ngoài đồi, gió đang trở lạnh.")
+        val ipa1 = VieNeuPhonemizer.phonemize("Ngoài đồi gió đang trở lạnh.", vocab = vocab)
+        assertEquals("ŋwˌaː2j ɗˈo2j, zˈɔɜ ɗˌaːŋ tʃˈəː4 lˈɛ6ɲ.", ipa1)
+        assertEquals("", ipa1.filter { it.toString() !in vocab })
+
+        // 2. Danh từ địa điểm 2 tiếng ("bờ sông") được giữ trọn trước khi ngắt sang Chủ ngữ "gió đang..."
+        val ipa2 = VieNeuPhonemizer.phonemize("Trên bờ sông gió đang thổi mạnh.", vocab = vocab)
+        assertTrue("Pause should fall after 'bờ sông', got: $ipa2", ipa2.contains("sˈoŋ, zˈɔɜ ɗˌaːŋ"))
+
+        // 3. Không bao giờ tách đôi danh từ ghép "phòng khách" khi "đang" đứng ngay sau nó
+        val ipa3 = VieNeuPhonemizer.phonemize("Trong phòng khách đang có người.", vocab = vocab)
+        assertTrue("Must not split 'phòng khách', got: $ipa3", !ipa3.contains(","))
+
+        // 4. Các câu thông thường và câu chứa "hắt ra ngoài sân đá" / "tạo âm thanh rì rào" / "ngày hôm qua" -> 0 unk
+        val samples = listOf(
+            "Hắt ra ngoài sân đá.",
+            "Tạo âm thanh rì rào.",
+            "Ngày hôm qua trời đẹp và mát mẻ."
+        )
+        for (s in samples) {
+            val ipa = VieNeuPhonemizer.phonemize(s, vocab = vocab)
+            assertEquals("Zero unknown vocab symbols for '$s', got '$ipa'", "", ipa.filter { it.toString() !in vocab })
+        }
+        val hatIpa = VieNeuPhonemizer.phonemize("Hắt ra ngoài sân đá.", vocab = vocab)
+        assertTrue("Expected dental final -t (hˈaɜt̪) for 'hắt', got: $hatIpa", hatIpa.startsWith("hˈaɜt̪ "))
+    }
+
+    @Test
+    fun testDurationClampAndWaveformIntegrityGuardCatchDroppedWordAndChoppyReading() {
+        // 1. Chặn over-prediction gây đọc rời từng từ "ngày   hôm   qua" (3 từ bị dự đoán 2.1s -> khóa <= 1.25s)
+        val clampedShort = com.example.audio.vieneu.VieNeuNanoOnnxEngine.computeClampedDurationSeconds(
+            rawSecs = 2.10,
+            wordCount = 3,
+            internalPunctCount = 0,
+            speed = 1.0f
+        )
+        assertTrue("3-word phrase must be clamped <= 1.25s, got $clampedShort", clampedShort <= 1.25)
+        assertTrue("3-word phrase must stay >= 0.50s, got $clampedShort", clampedShort >= 0.50)
+
+        // 2. Chặn under-prediction gây nuốt chữ "tạo âm [mất thanh] rì rào" (5 từ bị dự đoán 0.35s -> nâng >= 0.85s)
+        val clampedRushed = com.example.audio.vieneu.VieNeuNanoOnnxEngine.computeClampedDurationSeconds(
+            rawSecs = 0.35,
+            wordCount = 5,
+            internalPunctCount = 0,
+            speed = 1.0f
+        )
+        assertTrue("5-word phrase must be raised >= 0.85s, got $clampedRushed", clampedRushed >= 0.85)
+
+        val sr = 24_000
+        fun makeTone(wav: FloatArray, startMs: Int, endMs: Int) {
+            val s0 = (startMs * sr) / 1000
+            val s1 = minOf(wav.size, (endMs * sr) / 1000)
+            for (i in s0 until s1) {
+                wav[i] = (0.4 * sin(2.0 * PI * 320.0 * i / sr)).toFloat()
+            }
+        }
+
+        // 3. Sóng đọc trôi chảy bình thường -> không báo lỗi
+        val fluentWav = FloatArray((sr * 1.2).toInt())
+        makeTone(fluentWav, 60, 1120)
+        val fluentReport = com.example.audio.vieneu.VieNeuNanoOnnxEngine.analyzeWaveformIntegrity(
+            wav = fluentWav,
+            sr = sr,
+            wordCount = 5,
+            internalPunctCount = 0,
+            speed = 1.0f
+        )
+        assertTrue("Fluent speech must pass integrity check, got: $fluentReport", !fluentReport.hasAnomaly)
+
+        // 4. Lỗ lặng 450 ms giữa vế không có dấu phẩy ("tạo âm [450ms silence] rì rào") -> bắt lỗi ngay
+        val droppedWordWav = FloatArray((sr * 1.6).toInt())
+        makeTone(droppedWordWav, 50, 500)
+        makeTone(droppedWordWav, 950, 1500)
+        val droppedReport = com.example.audio.vieneu.VieNeuNanoOnnxEngine.analyzeWaveformIntegrity(
+            wav = droppedWordWav,
+            sr = sr,
+            wordCount = 5,
+            internalPunctCount = 0,
+            speed = 1.0f
+        )
+        assertTrue("Expected 450ms internal silence hole to trigger guard, got: $droppedReport", droppedReport.hasAnomaly)
+        assertTrue("Expected maxInternalGapMs >= 420, got ${droppedReport.maxInternalGapMs}", droppedReport.maxInternalGapMs >= 420)
+
+        // 5. Đọc ngắt từng chữ rời rạc ("ngày   hôm   qua" với 2 khoảng lặng 180 ms liên tiếp) -> bắt lỗi ngay
+        val choppyWav = FloatArray((sr * 1.2).toInt())
+        makeTone(choppyWav, 40, 260)
+        makeTone(choppyWav, 440, 660)
+        makeTone(choppyWav, 840, 1080)
+        val choppyReport = com.example.audio.vieneu.VieNeuNanoOnnxEngine.analyzeWaveformIntegrity(
+            wav = choppyWav,
+            sr = sr,
+            wordCount = 3,
+            internalPunctCount = 0,
+            speed = 1.0f
+        )
+        assertTrue("Expected choppy syllable-by-syllable pauses to trigger guard, got: $choppyReport", choppyReport.hasAnomaly)
+        assertTrue("Expected choppyGapCount >= 2, got ${choppyReport.choppyGapCount}", choppyReport.choppyGapCount >= 2)
     }
 }

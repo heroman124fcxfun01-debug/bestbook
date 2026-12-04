@@ -278,14 +278,13 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         } else {
             exp(logS.toDouble()) * lengthScale.toDouble()
         }
-        val clampedSecs = min(rawSecs, MAX_CHUNK_SECONDS.toDouble())
-        val frames = max(MIN_FRAMES, (clampedSecs * cfgObj.flowFps).roundToInt())
-
-        // 3. Initial isotropic standard Gaussian noise x0 ~ N(0, I) of shape [1, 144, T]
-        val xSize = LATENT_CHANNELS * frames
-        val x = FloatArray(xSize)
-        fillGaussianNoise(x, seed, safeNoiseScale)
-        val xShape = longArrayOf(1L, LATENT_CHANNELS.toLong(), frames.toLong())
+        val (phonemeWordCount, internalPunctCount) = countPhonemeWordsAndInternalPunct(phonemes)
+        val baseClampedSecs = computeClampedDurationSeconds(
+            rawSecs = rawSecs,
+            wordCount = phonemeWordCount,
+            internalPunctCount = internalPunctCount,
+            speed = safeSpeed
+        )
 
         // Sway-sampled Euler time grid matching v3nano.py / F5-TTS schedule
         val tg = FloatArray(safeSteps + 1) { i ->
@@ -297,7 +296,10 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
         }
 
-        // Reuse condition & null tensors across all Euler steps (big speed & memory win!)
+        var bestWav: FloatArray? = null
+        var bestAnomalyScore = Float.POSITIVE_INFINITY
+
+        // Reuse condition & null tensors across all Euler steps and any integrity retry (big speed & memory win!)
         OnnxTensor.createTensor(env, FloatBuffer.wrap(ctxData), ctxShape).use { ctxTensor ->
             OnnxTensor.createTensor(env, ctxMaskBool).use { ctxMaskTensor ->
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(voice.speakerEmb), SPK_SHAPE).use { spkTensor ->
@@ -307,52 +309,105 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                                 OnnxTensor.createTensor(env, FloatBuffer.wrap(nSpk), SPK_SHAPE).use { nullSpkTensor ->
                                     OnnxTensor.createTensor(env, FloatBuffer.wrap(nStyle), STYLE_SHAPE).use { nullStyleTensor ->
                                         val tArr = FloatArray(1)
-                                        val vCondBuf = FloatArray(xSize)
-                                        val vUncondBuf = FloatArray(xSize)
-                                        for (stepIdx in 0 until safeSteps) {
+
+                                        for (attempt in 0..MAX_INTEGRITY_RETRIES) {
                                             if (isCancelled()) return ShortArray(0)
-                                            tArr[0] = tg[stepIdx]
-                                            val dt = tg[stepIdx + 1] - tg[stepIdx]
 
-                                            OnnxTensor.createTensor(env, FloatBuffer.wrap(x), xShape).use { xTensor ->
-                                                OnnxTensor.createTensor(env, FloatBuffer.wrap(tArr), T_SHAPE).use { tTensor ->
-                                                    val condInputs = mapOf(
-                                                        "x" to xTensor,
-                                                        "t" to tTensor,
-                                                        "ctx" to ctxTensor,
-                                                        "ctx_mask" to ctxMaskTensor,
-                                                        "spk" to spkTensor,
-                                                        "style" to styleTensor
-                                                    )
-                                                    val condCount = ve.run(condInputs).use { res ->
-                                                        copyIntoFloatArray(res[0] as OnnxTensor, vCondBuf)
-                                                    }
+                                            val attemptDurationScale = when (attempt) {
+                                                0 -> 1.0
+                                                1 -> 0.94
+                                                else -> 0.89
+                                            }
+                                            val attemptSecs = computeClampedDurationSeconds(
+                                                rawSecs = baseClampedSecs * attemptDurationScale,
+                                                wordCount = phonemeWordCount,
+                                                internalPunctCount = internalPunctCount,
+                                                speed = safeSpeed
+                                            )
+                                            val frames = max(MIN_FRAMES, (attemptSecs * cfgObj.flowFps).roundToInt())
+                                            val xSize = LATENT_CHANNELS * frames
+                                            val x = FloatArray(xSize)
+                                            val attemptSeed = if (attempt == 0) seed else seed + (attempt * 7919L)
+                                            fillGaussianNoise(x, attemptSeed, safeNoiseScale)
+                                            val xShape = longArrayOf(1L, LATENT_CHANNELS.toLong(), frames.toLong())
 
-                                                    if (safeCfg > 1.001f) {
-                                                        if (isCancelled()) return ShortArray(0)
-                                                        val uncondInputs = mapOf(
+                                            val vCondBuf = FloatArray(xSize)
+                                            val vUncondBuf = FloatArray(xSize)
+                                            for (stepIdx in 0 until safeSteps) {
+                                                if (isCancelled()) return ShortArray(0)
+                                                tArr[0] = tg[stepIdx]
+                                                val dt = tg[stepIdx + 1] - tg[stepIdx]
+
+                                                OnnxTensor.createTensor(env, FloatBuffer.wrap(x), xShape).use { xTensor ->
+                                                    OnnxTensor.createTensor(env, FloatBuffer.wrap(tArr), T_SHAPE).use { tTensor ->
+                                                        val condInputs = mapOf(
                                                             "x" to xTensor,
                                                             "t" to tTensor,
-                                                            "ctx" to nullCtxTensor,
-                                                            "ctx_mask" to nullMaskTensor,
-                                                            "spk" to nullSpkTensor,
-                                                            "style" to nullStyleTensor
+                                                            "ctx" to ctxTensor,
+                                                            "ctx_mask" to ctxMaskTensor,
+                                                            "spk" to spkTensor,
+                                                            "style" to styleTensor
                                                         )
-                                                        val uncondCount = ve.run(uncondInputs).use { res ->
-                                                            copyIntoFloatArray(res[0] as OnnxTensor, vUncondBuf)
+                                                        val condCount = ve.run(condInputs).use { res ->
+                                                            copyIntoFloatArray(res[0] as OnnxTensor, vCondBuf)
                                                         }
-                                                        val count = min(x.size, min(condCount, uncondCount))
-                                                        for (k in 0 until count) {
-                                                            val guided = vUncondBuf[k] + safeCfg * (vCondBuf[k] - vUncondBuf[k])
-                                                            x[k] += dt * guided
-                                                        }
-                                                    } else {
-                                                        val count = min(x.size, condCount)
-                                                        for (k in 0 until count) {
-                                                            x[k] += dt * vCondBuf[k]
+
+                                                        if (safeCfg > 1.001f) {
+                                                            if (isCancelled()) return ShortArray(0)
+                                                            val uncondInputs = mapOf(
+                                                                "x" to xTensor,
+                                                                "t" to tTensor,
+                                                                "ctx" to nullCtxTensor,
+                                                                "ctx_mask" to nullMaskTensor,
+                                                                "spk" to nullSpkTensor,
+                                                                "style" to nullStyleTensor
+                                                            )
+                                                            val uncondCount = ve.run(uncondInputs).use { res ->
+                                                                copyIntoFloatArray(res[0] as OnnxTensor, vUncondBuf)
+                                                            }
+                                                            val count = min(x.size, min(condCount, uncondCount))
+                                                            for (k in 0 until count) {
+                                                                val guided = vUncondBuf[k] + safeCfg * (vCondBuf[k] - vUncondBuf[k])
+                                                                x[k] += dt * guided
+                                                            }
+                                                        } else {
+                                                            val count = min(x.size, condCount)
+                                                            for (k in 0 until count) {
+                                                                x[k] += dt * vCondBuf[k]
+                                                            }
                                                         }
                                                     }
                                                 }
+                                            }
+
+                                            if (isCancelled()) return ShortArray(0)
+
+                                            // 4. Codec Decoder -> 24 kHz float waveform
+                                            val candidateWav = OnnxTensor.createTensor(env, FloatBuffer.wrap(x), xShape).use { xTensor ->
+                                                cd.run(mapOf("x" to xTensor)).use { res ->
+                                                    extractFloatArray(res[0] as OnnxTensor)
+                                                }
+                                            }
+
+                                            val report = analyzeWaveformIntegrity(
+                                                wav = candidateWav,
+                                                sr = cfgObj.sampleRate,
+                                                wordCount = phonemeWordCount,
+                                                internalPunctCount = internalPunctCount,
+                                                speed = safeSpeed
+                                            )
+                                            if (report.anomalyScore < bestAnomalyScore) {
+                                                bestAnomalyScore = report.anomalyScore
+                                                bestWav = candidateWav
+                                            }
+                                            if (!report.hasAnomaly) {
+                                                break
+                                            }
+                                            runCatching {
+                                                Log.w(
+                                                    "VieNeuEngine",
+                                                    "Speech integrity guard flagged attempt=$attempt (${report.reason}); retrying with shifted seed"
+                                                )
                                             }
                                         }
                                     }
@@ -365,15 +420,8 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         }
 
         if (isCancelled()) return ShortArray(0)
-
-        // 4. Codec Decoder -> 24 kHz float waveform
-        val wav = OnnxTensor.createTensor(env, FloatBuffer.wrap(x), xShape).use { xTensor ->
-            cd.run(mapOf("x" to xTensor)).use { res ->
-                extractFloatArray(res[0] as OnnxTensor)
-            }
-        }
-
-        return postProcessToPcm16(wav, cfgObj.sampleRate, clarityBoost = clarityBoost)
+        val finalWav = bestWav ?: return ShortArray(0)
+        return postProcessToPcm16(finalWav, cfgObj.sampleRate, clarityBoost = clarityBoost)
     }
 
     @Synchronized
@@ -614,6 +662,9 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         private const val LATENT_CHANNELS = 144
         private const val MIN_FRAMES = 2
         private const val MAX_CHUNK_SECONDS = 26.0f
+        private const val MAX_INTEGRITY_RETRIES = 2
+        private const val MIN_SECS_PER_WORD = 0.155
+        private const val MAX_SECS_PER_WORD = 0.31
         private const val SPEAKER_EMB_DIM = 192
         private const val STYLE_LEN = 50
         private const val STYLE_DIM = 256
@@ -621,6 +672,191 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         private val SPK_SHAPE = longArrayOf(1L, SPEAKER_EMB_DIM.toLong())
         private val STYLE_SHAPE = longArrayOf(1L, STYLE_LEN.toLong(), STYLE_DIM.toLong())
         private val T_SHAPE = longArrayOf(1L)
+
+        internal data class WaveformIntegrityReport(
+            val maxInternalGapMs: Int,
+            val choppyGapCount: Int,
+            val voicedDurationMs: Int,
+            val activeSpanMs: Int,
+            val anomalyScore: Float,
+            val reason: String
+        ) {
+            val hasAnomaly: Boolean get() = anomalyScore > 0f
+        }
+
+        /**
+         * Đếm số âm tiết (từ âm vị) và số dấu câu ngắt nghỉ nội bộ (không tính dấu kết câu ở cuối chuỗi).
+         */
+        internal fun countPhonemeWordsAndInternalPunct(phonemes: String): Pair<Int, Int> {
+            val trimmed = phonemes.trim()
+            if (trimmed.isEmpty()) return 0 to 0
+
+            val words = trimmed.split(Regex("\\s+")).count { token ->
+                token.any { ch ->
+                    ch !in setOf(',', '.', '!', '?', '-', '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨')
+                }
+            }
+            val withoutTrailingPunct = trimmed.trimEnd('.', ',', '!', '?', '-')
+            val internalPunct = withoutTrailingPunct.count { it in setOf(',', '.', '!', '?', '-') }
+            return words to internalPunct
+        }
+
+        /**
+         * Khóa biên thời lượng tỷ lệ theo số âm tiết & dấu câu nội bộ để chặn 2 lỗi của `duration_predictor.onnx`:
+         * 1. Dự đoán dư thời lượng trên cụm ngắn -> ép `vector_estimator` giãn chữ, ngắt quãng từng tiếng
+         *    ("ngày   hôm   qua").
+         * 2. Dự đoán thiếu thời lượng trên câu dài -> làm sập/nuốt mất âm tiết giữa câu ("tạo âm [mất chữ thanh] rì rào").
+         */
+        internal fun computeClampedDurationSeconds(
+            rawSecs: Double,
+            wordCount: Int,
+            internalPunctCount: Int,
+            speed: Float
+        ): Double {
+            val safeSpeed = speed.coerceIn(0.6f, 2.0f).toDouble()
+            val lengthScale = 1.0 / safeSpeed
+            if (wordCount <= 0) {
+                return rawSecs.coerceIn(0.25, MAX_CHUNK_SECONDS.toDouble())
+            }
+            val minSecs = max(
+                0.32,
+                (wordCount * MIN_SECS_PER_WORD + internalPunctCount * 0.08 + 0.08) * lengthScale
+            )
+            val maxSecs = min(
+                MAX_CHUNK_SECONDS.toDouble(),
+                (wordCount * MAX_SECS_PER_WORD + internalPunctCount * 0.24 + 0.30) * lengthScale
+            )
+            val safeUpper = max(minSecs, maxSecs)
+            return rawSecs.coerceIn(minSecs, safeUpper)
+        }
+
+        /**
+         * Bộ kiểm tra chất lượng sóng âm đầu ra (Speech Integrity Guard, chạy < 1 ms trên CPU):
+         * Phát hiện và đánh điểm lỗi cho 3 hiện tượng bất thường của flow-matching 48M:
+         * 1. Lỗ lặng bất thường giữa vế không có dấu câu (>= 300 ms) -> dấu hiệu nuốt/rơi chữ (ví dụ mất chữ "thanh").
+         * 2. Đọc rời rạc từng từ có nhiều khoảng ngắt 140 ms+ trong một cụm liền không có dấu phẩy ("ngày   hôm   qua").
+         * 3. Tổng thời lượng có tiếng nói quá thấp so với số âm tiết -> dấu hiệu sập cross-attention.
+         */
+        internal fun analyzeWaveformIntegrity(
+            wav: FloatArray,
+            sr: Int,
+            wordCount: Int,
+            internalPunctCount: Int,
+            speed: Float
+        ): WaveformIntegrityReport {
+            if (wav.isEmpty() || sr <= 0) {
+                return WaveformIntegrityReport(0, 0, 0, 0, 10_000f, "empty_signal")
+            }
+
+            var globalPeak = 0f
+            for (v in wav) {
+                if (v.isFinite()) {
+                    val a = abs(v)
+                    if (a > globalPeak) globalPeak = a
+                }
+            }
+            if (globalPeak <= 1e-6f) {
+                return WaveformIntegrityReport(0, 0, 0, 0, 10_000f, "silent_signal")
+            }
+
+            val win = max(1, sr / 100) // 10 ms per block
+            val nBlocks = wav.size / win
+            if (nBlocks <= 2) {
+                return WaveformIntegrityReport(0, 0, nBlocks * 10, nBlocks * 10, 0f, "too_short")
+            }
+
+            val activeThresh = max(0.011f, globalPeak * 0.028f)
+            val env = FloatArray(nBlocks)
+            var firstActive = -1
+            var lastActive = -1
+            for (b in 0 until nBlocks) {
+                val base = b * win
+                var sumAbs = 0f
+                for (k in 0 until win) {
+                    val v = wav[base + k]
+                    if (v.isFinite()) sumAbs += abs(v)
+                }
+                val mean = sumAbs / win.toFloat()
+                env[b] = mean
+                if (mean >= activeThresh) {
+                    if (firstActive == -1) firstActive = b
+                    lastActive = b
+                }
+            }
+
+            if (firstActive < 0 || lastActive <= firstActive) {
+                return WaveformIntegrityReport(0, 0, 0, 0, 10_000f, "no_voiced_speech")
+            }
+
+            var voicedBlocks = 0
+            var currentSilentRun = 0
+            var maxInternalGapMs = 0
+            var choppyGapCount = 0
+            var totalInternalSilentMs = 0
+
+            for (b in firstActive..lastActive) {
+                if (env[b] >= activeThresh) {
+                    voicedBlocks++
+                    if (currentSilentRun > 0) {
+                        val runMs = currentSilentRun * 10
+                        if (runMs > maxInternalGapMs) maxInternalGapMs = runMs
+                        if (runMs >= 140) choppyGapCount++
+                        if (runMs >= 90) totalInternalSilentMs += runMs
+                        currentSilentRun = 0
+                    }
+                } else {
+                    currentSilentRun++
+                }
+            }
+
+            val activeSpanMs = (lastActive - firstActive + 1) * 10
+            val voicedDurationMs = voicedBlocks * 10
+
+            var score = 0f
+            val reasons = mutableListOf<String>()
+
+            // 1. Lỗ lặng bất thường giữa câu (dấu hiệu bỏ sót / nuốt chữ như "tạo âm [lặng] rì rào")
+            val maxAllowedGapMs = if (internalPunctCount == 0) 300 else 620
+            if (maxInternalGapMs >= maxAllowedGapMs) {
+                score += (maxInternalGapMs - maxAllowedGapMs + 50).toFloat() * 2.0f
+                reasons.add("silence_hole_${maxInternalGapMs}ms")
+            }
+
+            // 2. Ngắt quãng rời rạc kiểu đánh từng từ trong cụm liền không dấu phẩy ("ngày   hôm   qua")
+            if (internalPunctCount == 0 && wordCount >= 3) {
+                val maxChoppyGaps = if (wordCount <= 6) 2 else 3
+                if (choppyGapCount >= maxChoppyGaps) {
+                    score += (choppyGapCount * 140).toFloat()
+                    reasons.add("choppy_gaps_$choppyGapCount")
+                }
+                if (activeSpanMs >= 500 &&
+                    totalInternalSilentMs >= 260 &&
+                    totalInternalSilentMs > (activeSpanMs * 0.30f)
+                ) {
+                    score += (totalInternalSilentMs - activeSpanMs * 0.25f)
+                    reasons.add("excess_internal_silence_${totalInternalSilentMs}ms")
+                }
+            }
+
+            // 3. Thời lượng có tiếng nói quá ít so với số âm tiết -> dấu hiệu sập/nuốt hàng loạt âm tiết
+            if (wordCount >= 3) {
+                val safeSpeed = speed.coerceIn(0.6f, 2.0f).toDouble()
+                val minVoicedMs = (wordCount * 105.0 / safeSpeed).roundToInt()
+                if (voicedDurationMs < minVoicedMs) {
+                    score += (minVoicedMs - voicedDurationMs).toFloat() * 1.5f
+                    reasons.add("under_voiced_${voicedDurationMs}ms_lt_${minVoicedMs}ms")
+                }
+            }
+
+            return WaveformIntegrityReport(
+                maxInternalGapMs = maxInternalGapMs,
+                choppyGapCount = choppyGapCount,
+                voicedDurationMs = voicedDurationMs,
+                activeSpanMs = activeSpanMs,
+                anomalyScore = score,
+                reason = if (reasons.isEmpty()) "ok" else reasons.joinToString(",")
+            )
+        }
 
         /**
          * Xuất âm thanh gốc sạch 24000 Hz trực tiếp từ `codec_decoder.onnx` không chồng lớp bộ lọc EQ gây méo pha:

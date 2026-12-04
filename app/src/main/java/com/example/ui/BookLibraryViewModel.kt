@@ -22,6 +22,7 @@ import com.example.data.LibraryChapterMeta
 import com.example.data.LibraryManager
 import com.example.data.ReaderBookmarkItem
 import com.example.data.ReaderNoteItem
+import com.example.data.ReaderFontWeight
 import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
 import com.example.data.ReaderScrollDirection
@@ -39,8 +40,19 @@ import com.example.pipeline.SourceFileInfo
 import com.example.service.AudioPlaybackStateHolder
 import com.example.service.BookAudioPlaybackService
 import com.example.service.BookAudioPlaybackState
+import com.example.data.CustomReplaceManager
+import com.example.data.ErrorMemoryManager
+import com.example.data.ExportableBookSpec
+import com.example.data.ReaderMediaToken
+import com.example.pipeline.EnglishDictionary
+import com.example.pipeline.OfflineVietnameseDict
+import com.example.pipeline.UnifiedDeepCleanConfig
+import com.example.pipeline.UnifiedDeepCleanEngine
+import com.example.pipeline.VietnameseCompoundDictionary
 import com.example.translation.BookTranslationManager
 import com.example.translation.ReaderTranslationStatus
+import com.example.ui.components.BookCoverGenerator
+import com.example.ui.components.BookCoverTemplate
 import com.example.ui.theme.ReaderFontRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -187,6 +199,56 @@ sealed interface LibraryImportFlowState {
     ) : LibraryImportFlowState
 }
 
+/**
+ * Trạng thái cho các tác vụ trực tiếp từ menu 3 chấm (⋮) của từng cuốn sách trong Thư viện:
+ * - Dịch toàn bộ sách trước (Dịch song ngữ / Dịch đè)
+ * - Làm sạch tại chỗ bằng bộ lọc 2 lớp CleanBook (giữ nguyên vị trí đang đọc)
+ */
+sealed interface LibraryBookActionState {
+    data object Idle : LibraryBookActionState
+
+    data class TranslateModeChoice(
+        val book: LibraryBook
+    ) : LibraryBookActionState
+
+    data class Translating(
+        val bookTitle: String,
+        val mode: ReaderTranslationMode,
+        val currentChapter: Int,
+        val totalChapters: Int,
+        val statusDetail: String,
+        val progressFraction: Float
+    ) : LibraryBookActionState
+
+    data class TranslateCompleted(
+        val book: LibraryBook,
+        val mode: ReaderTranslationMode,
+        val translatedChapters: Int,
+        val translatedParagraphs: Int,
+        val summary: String
+    ) : LibraryBookActionState
+
+    data class Cleaning(
+        val bookTitle: String,
+        val currentChapter: Int,
+        val totalChapters: Int,
+        val statusDetail: String,
+        val progressFraction: Float
+    ) : LibraryBookActionState
+
+    data class CleanCompleted(
+        val book: LibraryBook,
+        val totalFixes: Int,
+        val cleanedChapters: Int,
+        val summary: String
+    ) : LibraryBookActionState
+
+    data class Error(
+        val title: String,
+        val message: String
+    ) : LibraryBookActionState
+}
+
 class BookLibraryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val libraryManager = LibraryManager(application.applicationContext)
@@ -237,7 +299,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private val _vieNeuCloneState = MutableStateFlow(VieNeuCloneUiState())
     val vieNeuCloneState: StateFlow<VieNeuCloneUiState> = _vieNeuCloneState.asStateFlow()
 
+    private val _bookActionState = MutableStateFlow<LibraryBookActionState>(LibraryBookActionState.Idle)
+    val bookActionState: StateFlow<LibraryBookActionState> = _bookActionState.asStateFlow()
+
     private var importScanJob: Job? = null
+    private var bookActionJob: Job? = null
     private var voiceCloneJob: Job? = null
     private var translationJob: Job? = null
     private var lastTranslatePriorityRange: IntRange = 0..8
@@ -347,6 +413,422 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun deleteCollection(collectionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             _collections.value = libraryManager.deleteCollection(collectionId)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-Book 3-Dot Menu Actions: Sửa (Metadata & Bìa), Dịch sách, Làm sạch, Xuất sách
+    // -------------------------------------------------------------------------
+
+    fun updateBookMetadataAndCover(
+        bookId: String,
+        newTitle: String,
+        newAuthor: String,
+        newGenre: String,
+        selectedTemplate: BookCoverTemplate?,
+        customCoverUri: Uri?
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val generatedBitmap = if (selectedTemplate != null) {
+                BookCoverGenerator.renderCoverBitmap(
+                    template = selectedTemplate,
+                    title = newTitle,
+                    author = newAuthor,
+                    genre = newGenre,
+                    widthPx = 480,
+                    heightPx = 700
+                )
+            } else null
+
+            try {
+                val (updatedBooks, updatedBook) = libraryManager.updateBookMetadataAndCover(
+                    context = appCtx,
+                    bookId = bookId,
+                    newTitle = newTitle,
+                    newAuthor = newAuthor,
+                    newGenre = newGenre,
+                    generatedCoverBitmap = generatedBitmap,
+                    customCoverUri = if (selectedTemplate == null) customCoverUri else null
+                )
+                _books.value = updatedBooks
+                if (updatedBook != null && _readerState.value.book?.id == bookId) {
+                    _readerState.update { it.copy(book = updatedBook) }
+                }
+                _statusMessage.value = "Đã cập nhật thông tin & ảnh bìa sách"
+            } finally {
+                generatedBitmap?.recycle()
+            }
+        }
+    }
+
+    fun requestPreTranslateBook(book: LibraryBook) {
+        if (book.isComic || book.isNativePdf) {
+            _bookActionState.value = LibraryBookActionState.Error(
+                title = "Không hỗ trợ dịch định dạng này",
+                message = "Tính năng dịch toàn bộ sách chỉ áp dụng cho sách văn bản (EPUB, TXT, MOBI, AZW3, FB2 hoặc PDF đã chuyển chữ)."
+            )
+            return
+        }
+        _bookActionState.value = LibraryBookActionState.TranslateModeChoice(book)
+    }
+
+    fun startPreTranslateBook(book: LibraryBook, mode: ReaderTranslationMode) {
+        if (!mode.isActive) return
+        bookActionJob?.cancel()
+        bookActionJob = viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val toc = libraryManager.loadBookToc(book.id)
+            if (toc.isEmpty()) {
+                _bookActionState.value = LibraryBookActionState.Error(
+                    title = "Không thể dịch sách",
+                    message = "Không tìm thấy chương văn bản nào trong cuốn sách này."
+                )
+                return@launch
+            }
+
+            _bookActionState.value = LibraryBookActionState.Translating(
+                bookTitle = book.title,
+                mode = mode,
+                currentChapter = 0,
+                totalChapters = toc.size,
+                statusDetail = "Đang nhận diện ngôn ngữ gốc của sách…",
+                progressFraction = 0.03f
+            )
+
+            try {
+                val sampleParagraphs = toc.take(3).flatMap { meta ->
+                    libraryManager.loadChapterContent(book.id, meta).paragraphs
+                }
+                val langInfo = BookTranslationManager.detectOrLoadSourceLanguage(
+                    context = appCtx,
+                    bookId = book.id,
+                    paragraphs = sampleParagraphs
+                )
+                ensureActive()
+
+                if (langInfo.isVietnamese || langInfo.mlKitLanguageCode == null) {
+                    _bookActionState.value = LibraryBookActionState.TranslateCompleted(
+                        book = book,
+                        mode = mode,
+                        translatedChapters = 0,
+                        translatedParagraphs = 0,
+                        summary = "Sách đã ở sẵn Tiếng Việt nên không cần dịch thêm."
+                    )
+                    return@launch
+                }
+
+                _bookActionState.value = LibraryBookActionState.Translating(
+                    bookTitle = book.title,
+                    mode = mode,
+                    currentChapter = 0,
+                    totalChapters = toc.size,
+                    statusDetail = "Đang kiểm tra gói dịch ${langInfo.displayName} → Tiếng Việt…",
+                    progressFraction = 0.06f
+                )
+
+                val translator = try {
+                    BookTranslationManager.ensureModelReady(langInfo) { st ->
+                        if (st is ReaderTranslationStatus.DownloadingModel) {
+                            _bookActionState.value = LibraryBookActionState.Translating(
+                                bookTitle = book.title,
+                                mode = mode,
+                                currentChapter = 0,
+                                totalChapters = toc.size,
+                                statusDetail = "Đang tải gói dịch ngoại tuyến ${st.sourceLanguageName}…",
+                                progressFraction = 0.08f
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    _bookActionState.value = LibraryBookActionState.Error(
+                        title = "Không tải được gói dịch",
+                        message = "Không tải được gói dịch ${langInfo.displayName}. Hãy kiểm tra kết nối mạng ở lần tải đầu tiên."
+                    )
+                    return@launch
+                }
+                if (translator == null) {
+                    _bookActionState.value = LibraryBookActionState.Error(
+                        title = "Không khởi tạo được bộ dịch",
+                        message = "Chưa thể khởi tạo mô hình dịch cho ${langInfo.displayName}."
+                    )
+                    return@launch
+                }
+
+                var translatedChapters = 0
+                var translatedParagraphs = 0
+                val totalChapters = toc.size
+
+                for ((chapIdx, meta) in toc.withIndex()) {
+                    ensureActive()
+                    val content = libraryManager.loadChapterContent(book.id, meta)
+                    val paras = content.paragraphs
+                    if (paras.isEmpty()) continue
+
+                    val baseFrac = 0.10f + (chapIdx.toFloat() / totalChapters.toFloat()) * 0.88f
+                    val chapterStep = 0.88f / totalChapters.toFloat()
+
+                    _bookActionState.value = LibraryBookActionState.Translating(
+                        bookTitle = book.title,
+                        mode = mode,
+                        currentChapter = chapIdx + 1,
+                        totalChapters = totalChapters,
+                        statusDetail = "Đang dịch Ch.${chapIdx + 1}/$totalChapters: ${content.title}",
+                        progressFraction = baseFrac.coerceIn(0.10f, 0.98f)
+                    )
+
+                    var chapTranslatedCount = 0
+                    BookTranslationManager.translateWindowPrioritized(
+                        context = appCtx,
+                        bookId = book.id,
+                        chapterIndex = meta.index,
+                        paragraphs = paras,
+                        priorityRange = 0..paras.lastIndex,
+                        prefetchRange = IntRange.EMPTY,
+                        onStatusChanged = { st ->
+                            if (st is ReaderTranslationStatus.Translating && st.total > 0) {
+                                val sub = st.completed.toFloat() / st.total.toFloat()
+                                _bookActionState.value = LibraryBookActionState.Translating(
+                                    bookTitle = book.title,
+                                    mode = mode,
+                                    currentChapter = chapIdx + 1,
+                                    totalChapters = totalChapters,
+                                    statusDetail = "Ch.${chapIdx + 1}/$totalChapters · đoạn ${st.completed}/${st.total}",
+                                    progressFraction = (baseFrac + sub * chapterStep).coerceIn(0.10f, 0.99f)
+                                )
+                            }
+                        },
+                        onParagraphTranslated = { _, _ ->
+                            chapTranslatedCount++
+                            translatedParagraphs++
+                        }
+                    )
+                    if (chapTranslatedCount > 0 || paras.isNotEmpty()) {
+                        translatedChapters++
+                    }
+                }
+
+                // Lưu chế độ dịch mà người dùng đã chọn để mở đọc/nghe chạy ngay lập tức
+                withContext(Dispatchers.Main) {
+                    val updatedPrefs = _readerPrefs.value.copy(translationMode = mode)
+                    _readerPrefs.value = updatedPrefs
+                    libraryManager.saveReaderPreferences(updatedPrefs)
+                    BookAudioPlaybackService.syncSettings(appCtx)
+                }
+
+                val modeLabel = if (mode == ReaderTranslationMode.BILINGUAL) "Dịch song ngữ" else "Dịch đè"
+                _bookActionState.value = LibraryBookActionState.TranslateCompleted(
+                    book = book,
+                    mode = mode,
+                    translatedChapters = translatedChapters,
+                    translatedParagraphs = translatedParagraphs,
+                    summary = "Đã dịch trước $translatedChapters/$totalChapters chương (${langInfo.displayName} → Tiếng Việt) ở chế độ $modeLabel và lưu sẵn vào bộ nhớ sách."
+                )
+            } catch (_: CancellationException) {
+                _bookActionState.value = LibraryBookActionState.Idle
+                _statusMessage.value = "Đã dừng dịch sách (các chương đã dịch vẫn được lưu lại)"
+            } catch (e: Exception) {
+                _bookActionState.value = LibraryBookActionState.Error(
+                    title = "Lỗi khi dịch sách",
+                    message = e.localizedMessage ?: "Không thể hoàn tất dịch cuốn sách này."
+                )
+            }
+        }
+    }
+
+    fun startCleanLibraryBookInPlace(book: LibraryBook) {
+        if (book.isComic || book.isNativePdf) {
+            _bookActionState.value = LibraryBookActionState.Error(
+                title = "Không hỗ trợ làm sạch định dạng này",
+                message = "Bộ lọc CleanBook chỉ áp dụng cho sách văn bản (EPUB, TXT, MOBI, AZW3, FB2)."
+            )
+            return
+        }
+
+        bookActionJob?.cancel()
+        bookActionJob = viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val toc = libraryManager.loadBookToc(book.id)
+            if (toc.isEmpty()) {
+                _bookActionState.value = LibraryBookActionState.Error(
+                    title = "Không thể làm sạch",
+                    message = "Không tìm thấy chương văn bản nào trong cuốn sách này."
+                )
+                return@launch
+            }
+
+            _bookActionState.value = LibraryBookActionState.Cleaning(
+                bookTitle = book.title,
+                currentChapter = 0,
+                totalChapters = toc.size,
+                statusDetail = "Đang nạp bộ lọc CleanBook 2 lớp & từ điển tiếng Việt…",
+                progressFraction = 0.05f
+            )
+
+            try {
+                OfflineVietnameseDict.ensureLoaded(appCtx)
+                EnglishDictionary.ensureLoaded(appCtx)
+                VietnameseCompoundDictionary.ensureLoaded(appCtx)
+                val customRules = CustomReplaceManager(appCtx).getRules()
+                val errorMemoryMgr = ErrorMemoryManager(appCtx)
+                val errorMemoryRules = if (errorMemoryMgr.isAutoApplyEnabled()) {
+                    errorMemoryMgr.getRules()
+                } else {
+                    emptyList()
+                }
+
+                val engine = UnifiedDeepCleanEngine()
+                val config = UnifiedDeepCleanConfig(
+                    customReplaceRules = customRules,
+                    errorMemoryRules = errorMemoryRules,
+                    enableVietnameseSyllableRepair = true,
+                    enableEnglishRepair = true,
+                    enableVietnameseProofread = true,
+                    enablePunctuationNormalize = true,
+                    enableSemanticLayer2 = true
+                )
+
+                var totalFixes = 0
+                var cleanedChapters = 0
+                val totalChapters = toc.size
+
+                for ((idx, meta) in toc.withIndex()) {
+                    ensureActive()
+                    val content = libraryManager.loadChapterContent(book.id, meta)
+                    _bookActionState.value = LibraryBookActionState.Cleaning(
+                        bookTitle = book.title,
+                        currentChapter = idx + 1,
+                        totalChapters = totalChapters,
+                        statusDetail = "Đang làm sạch Ch.${idx + 1}/$totalChapters: ${content.title}",
+                        progressFraction = (0.08f + (idx.toFloat() / totalChapters.toFloat()) * 0.84f)
+                            .coerceIn(0.08f, 0.94f)
+                    )
+
+                    var chapterChanged = false
+                    val newParagraphs = ArrayList<String>(content.paragraphs.size)
+                    for (para in content.paragraphs) {
+                        if (ReaderMediaToken.isImageParagraph(para)) {
+                            newParagraphs.add(para)
+                        } else {
+                            val res = engine.cleanParagraph(para, config)
+                            if (res.totalFixes > 0 || res.cleanedText != para) {
+                                totalFixes += res.totalFixes.coerceAtLeast(if (res.cleanedText != para) 1 else 0)
+                                chapterChanged = true
+                            }
+                            if (res.cleanedText.isNotBlank()) {
+                                newParagraphs.add(res.cleanedText)
+                            }
+                        }
+                    }
+
+                    if (chapterChanged) {
+                        libraryManager.overwriteChapterParagraphs(
+                            bookId = book.id,
+                            chapterMeta = meta,
+                            title = content.title,
+                            paragraphs = newParagraphs
+                        )
+                        cleanedChapters++
+                    }
+                }
+
+                if (cleanedChapters > 0) {
+                    _bookActionState.value = LibraryBookActionState.Cleaning(
+                        bookTitle = book.title,
+                        currentChapter = totalChapters,
+                        totalChapters = totalChapters,
+                        statusDetail = "Đang đồng bộ lại tệp sách sạch (giữ nguyên vị trí đang đọc)…",
+                        progressFraction = 0.96f
+                    )
+                    libraryManager.refreshArchivedSourceAfterClean(book)
+                }
+
+                // Nếu cuốn sách đang mở sẵn trong trình đọc, nạp lại nội dung chương hiện tại tại đúng đoạn đang đọc
+                val activeReader = _readerState.value
+                if (activeReader.book?.id == book.id && activeReader.toc.isNotEmpty()) {
+                    val safeIdx = activeReader.currentChapterIndex.coerceIn(0, activeReader.toc.lastIndex)
+                    val refreshed = libraryManager.loadChapterContent(book.id, activeReader.toc[safeIdx])
+                    _readerState.update { state ->
+                        if (state.book?.id == book.id) {
+                            state.copy(
+                                paragraphs = refreshed.paragraphs,
+                                chapterLoadNonce = System.nanoTime()
+                            )
+                        } else state
+                    }
+                }
+
+                reloadLibraryIndexNow()
+                val latestBook = _books.value.firstOrNull { it.id == book.id } ?: book
+                val summary = if (totalFixes > 0) {
+                    "Đã tự động làm sạch $totalFixes lỗi trên $cleanedChapters/$totalChapters chương bằng bộ lọc 2 lớp CleanBook và ghi đè tại chỗ (giữ nguyên tiến độ đọc & ghi chú)."
+                } else {
+                    "Đã kiểm tra toàn bộ $totalChapters chương — văn bản đã sạch chuẩn, không phát hiện lỗi cần sửa."
+                }
+                _bookActionState.value = LibraryBookActionState.CleanCompleted(
+                    book = latestBook,
+                    totalFixes = totalFixes,
+                    cleanedChapters = cleanedChapters,
+                    summary = summary
+                )
+            } catch (_: CancellationException) {
+                _bookActionState.value = LibraryBookActionState.Idle
+                _statusMessage.value = "Đã hủy quét làm sạch sách"
+            } catch (e: Exception) {
+                _bookActionState.value = LibraryBookActionState.Error(
+                    title = "Lỗi khi làm sạch sách",
+                    message = e.localizedMessage ?: "Không thể chạy bộ lọc làm sạch trên cuốn sách này."
+                )
+            }
+        }
+    }
+
+    fun cancelBookAction() {
+        bookActionJob?.cancel()
+        bookActionJob = null
+        _bookActionState.value = LibraryBookActionState.Idle
+    }
+
+    fun dismissBookAction() {
+        bookActionJob?.cancel()
+        bookActionJob = null
+        _bookActionState.value = LibraryBookActionState.Idle
+    }
+
+    fun prepareBookExport(book: LibraryBook, onReady: (ExportableBookSpec) -> Unit) {
+        viewModelScope.launch {
+            val spec = withContext(Dispatchers.IO) {
+                libraryManager.resolveExportableBookFile(book)
+            }
+            if (spec != null) {
+                onReady(spec)
+            } else {
+                _statusMessage.value = "Không tìm thấy tệp nguồn (${book.sourceType}) để xuất cuốn sách này."
+            }
+        }
+    }
+
+    fun exportBookToUri(spec: ExportableBookSpec, destinationUri: Uri) {
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val outStream = appCtx.contentResolver.openOutputStream(destinationUri, "wt")
+                        ?: appCtx.contentResolver.openOutputStream(destinationUri)
+                        ?: error("Không thể mở vị trí lưu tệp đã chọn.")
+                    outStream.use { out ->
+                        spec.file.inputStream().use { input ->
+                            input.copyTo(out, bufferSize = 32 * 1024)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+            result.onSuccess {
+                _statusMessage.value = "Đã xuất \"${spec.suggestedFileName}\" (${spec.extension.uppercase()}) thành công"
+            }.onFailure { err ->
+                _statusMessage.value = "Lỗi xuất sách: ${err.localizedMessage ?: "Không ghi được tệp"}"
+            }
         }
     }
 
@@ -1604,6 +2086,12 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         libraryManager.saveReaderPreferences(updated)
     }
 
+    fun selectReaderFontWeight(weight: ReaderFontWeight) {
+        val updated = _readerPrefs.value.copy(fontWeight = weight)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
     fun importCustomFont(uri: Uri) {
         viewModelScope.launch {
             val result = libraryManager.importCustomFontFromUri(getApplication(), uri)
@@ -2355,6 +2843,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     override fun onCleared() {
         super.onCleared()
         importScanJob?.cancel()
+        bookActionJob?.cancel()
         translationJob?.cancel()
         activeStagedItems.forEach { item ->
             runCatching { File(item.workspace.sessionDirPath).deleteRecursively() }

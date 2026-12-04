@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
@@ -42,6 +43,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         val paragraphIndex: Int,
         val sentences: List<String>,
         val startSentenceIndex: Int = 0,
+        val paragraphCharOffset: Int = 0,
         val voiceName: String,
         val speakerLabel: String,
         val speed: Float
@@ -50,8 +52,15 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     internal data class PlannedSentenceUtterance(
         val leadSentenceIndex: Int,
         val leadSentenceText: String,
+        val displayText: String,
         val spokenText: String,
         val isLastInParagraph: Boolean
+    )
+
+    private data class UtteranceSubChunk(
+        val displayText: String,
+        val spokenText: String,
+        val pauseAfterMs: Int
     )
 
     private data class RenderedChunk(
@@ -64,14 +73,28 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
     private data class RenderedChapterChunk(
         val paragraphIndex: Int,
+        val paragraphCharOffset: Int,
         val sentencesOfParagraph: List<String>,
         val sentenceIndex: Int,
         val sentenceText: String,
+        val displayChunkText: String,
         val speakerLabel: String,
         val isFirstChunkOfSentence: Boolean,
         val isLastChunkOfParagraph: Boolean,
         val pauseAfterMs: Int,
         val pcm16: ShortArray
+    )
+
+    private data class ScheduledPlaybackChunk(
+        val startFrame: Long,
+        val endFrame: Long,
+        val paragraphIndex: Int,
+        val paragraphCharOffset: Int,
+        val sentencesOfParagraph: List<String>,
+        val sentenceIndex: Int,
+        val sentenceText: String,
+        val displayChunkText: String,
+        val speakerLabel: String
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -125,6 +148,14 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             sentenceText: String,
             speakerLabel: String
         ) -> Unit,
+        onChunkPlaybackProgress: (
+            paragraphIndex: Int,
+            paragraphCharOffset: Int,
+            sentenceIndex: Int,
+            sentenceText: String,
+            displayChunkText: String,
+            progressFraction: Float
+        ) -> Unit = { _, _, _, _, _, _ -> },
         onChapterCompleted: () -> Unit,
         onError: (String) -> Unit
     ) {
@@ -205,7 +236,10 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
                                 for (planned in plannedUtterances) {
                                     if (!isActive || cancelFlag.get()) return@launch
-                                    val naturalUtterances = buildNaturalUtterancesForSentence(planned.spokenText)
+                                    val naturalUtterances = buildNaturalUtterancesWithDisplay(
+                                        rawDisplayText = planned.displayText,
+                                        rawSpokenText = planned.spokenText
+                                    )
                                     if (naturalUtterances.isEmpty()) continue
 
                                     naturalUtterances.forEachIndexed { subIdx, subChunk ->
@@ -223,7 +257,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
                                         val seed = 42L + (item.paragraphIndex * 131L) + (planned.leadSentenceIndex * 17L) + subIdx
                                         val pcm = readyTurbo.synthesizeTextChunkPcm16(
-                                            rawChunkText = subChunk.text,
+                                            rawChunkText = subChunk.spokenText,
                                             voice = turboVoice,
                                             speed = item.speed,
                                             seed = seed,
@@ -235,9 +269,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                             val isLastSub = subIdx == naturalUtterances.lastIndex
                                             val rendered = RenderedChapterChunk(
                                                 paragraphIndex = item.paragraphIndex,
+                                                paragraphCharOffset = item.paragraphCharOffset,
                                                 sentencesOfParagraph = item.sentences,
                                                 sentenceIndex = planned.leadSentenceIndex,
                                                 sentenceText = planned.leadSentenceText,
+                                                displayChunkText = subChunk.displayText,
                                                 speakerLabel = item.speakerLabel,
                                                 isFirstChunkOfSentence = subIdx == 0,
                                                 isLastChunkOfParagraph = planned.isLastInParagraph && isLastSub,
@@ -263,6 +299,56 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                     activeTrack = track
                     var showingLoading = true
                     var pendingSecondChunk: RenderedChapterChunk? = null
+                    val scheduledChunks = ConcurrentLinkedQueue<ScheduledPlaybackChunk>()
+                    var totalWrittenFrames = 0L
+
+                    // Real-time speaker-synced highlight ticker driven by AudioTrack.playbackHeadPosition
+                    val highlightTicker = launch(Dispatchers.Default) {
+                        var lastAnnouncedKey = ""
+                        while (isActive && !cancelFlag.get()) {
+                            val headFrame = runCatching {
+                                track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                            }.getOrDefault(0L)
+
+                            // Drop chunks that have completely finished playing out of the speaker
+                            while (true) {
+                                val peek = scheduledChunks.peek() ?: break
+                                if (headFrame >= peek.endFrame && scheduledChunks.size > 1) {
+                                    scheduledChunks.poll()
+                                } else {
+                                    break
+                                }
+                            }
+
+                            val active = scheduledChunks.peek()
+                            if (active != null && headFrame >= active.startFrame) {
+                                val chunkKey = "${active.paragraphIndex}_${active.sentenceIndex}_${active.startFrame}"
+                                if (chunkKey != lastAnnouncedKey) {
+                                    lastAnnouncedKey = chunkKey
+                                    onItemStarted(
+                                        active.paragraphIndex,
+                                        active.sentencesOfParagraph,
+                                        active.sentenceIndex,
+                                        active.sentenceText,
+                                        active.speakerLabel
+                                    )
+                                }
+                                val spanFrames = (active.endFrame - active.startFrame).coerceAtLeast(1L)
+                                val progress = ((headFrame - active.startFrame).toFloat() / spanFrames.toFloat())
+                                    .coerceIn(0f, 1f)
+                                onChunkPlaybackProgress(
+                                    active.paragraphIndex,
+                                    active.paragraphCharOffset,
+                                    active.sentenceIndex,
+                                    active.sentenceText,
+                                    active.displayChunkText,
+                                    progress
+                                )
+                            }
+                            delay(WORD_SYNC_TICK_MS)
+                        }
+                    }
+
                     try {
                         // Receive the very first chunk; if it's very short (< 2.2s), wait briefly for chunk #2
                         // so playback begins with enough runway for seamless transition into sentence 2.
@@ -296,7 +382,24 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                 onSynthesizingChanged(false)
                             }
 
-                            if (chunk.isFirstChunkOfSentence) {
+                            val startFrame = totalWrittenFrames
+                            val endFrame = startFrame + chunk.pcm16.size.toLong()
+                            scheduledChunks.add(
+                                ScheduledPlaybackChunk(
+                                    startFrame = startFrame,
+                                    endFrame = endFrame,
+                                    paragraphIndex = chunk.paragraphIndex,
+                                    paragraphCharOffset = chunk.paragraphCharOffset,
+                                    sentencesOfParagraph = chunk.sentencesOfParagraph,
+                                    sentenceIndex = chunk.sentenceIndex,
+                                    sentenceText = chunk.sentenceText,
+                                    displayChunkText = chunk.displayChunkText,
+                                    speakerLabel = chunk.speakerLabel
+                                )
+                            )
+
+                            // Immediately seed highlight on the very first chunk before AudioTrack advances
+                            if (startFrame == 0L) {
                                 onItemStarted(
                                     chunk.paragraphIndex,
                                     chunk.sentencesOfParagraph,
@@ -304,9 +407,18 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                     chunk.sentenceText,
                                     chunk.speakerLabel
                                 )
+                                onChunkPlaybackProgress(
+                                    chunk.paragraphIndex,
+                                    chunk.paragraphCharOffset,
+                                    chunk.sentenceIndex,
+                                    chunk.sentenceText,
+                                    chunk.displayChunkText,
+                                    0f
+                                )
                             }
 
                             writePcmChunked(track, chunk.pcm16) { !isActive || cancelFlag.get() }
+                            totalWrittenFrames += chunk.pcm16.size.toLong()
 
                             if (isActive && !cancelFlag.get()) {
                                 val silence = when {
@@ -316,6 +428,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                 }
                                 if (silence.isNotEmpty()) {
                                     writePcmChunked(track, silence) { !isActive || cancelFlag.get() }
+                                    totalWrittenFrames += silence.size.toLong()
                                 }
                             }
 
@@ -351,10 +464,24 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                 }
                             }
                         }
+
+                        // Let the buffered tail of the final chunk finish playing out of the speaker
+                        // so the last words aren't clipped and their word highlight completes cleanly.
+                        var drainWaitedMs = 0L
+                        while (isActive && !cancelFlag.get() && drainWaitedMs < 750L) {
+                            val head = runCatching {
+                                track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                            }.getOrDefault(totalWrittenFrames)
+                            if (head >= (totalWrittenFrames - 1024L).coerceAtLeast(0L)) break
+                            delay(35L)
+                            drainWaitedMs += 35L
+                        }
+
                         if (showingLoading) {
                             onSynthesizingChanged(false)
                         }
                     } finally {
+                        highlightTicker.cancel()
                         producer.cancel()
                         releaseTrackSafe()
                     }
@@ -592,6 +719,54 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
      * Splits overly long sentences cleanly at natural commas/semicolons around [TURBO_MAX_CHUNK_WORDS]
      * words so each AR pass stays fast, low-memory, and low-heat without interrupting prosody.
      */
+    private fun buildNaturalUtterancesWithDisplay(
+        rawDisplayText: String,
+        rawSpokenText: String
+    ): List<UtteranceSubChunk> {
+        val naturalSpoken = VieNeuTextNormalizer.splitIntoNaturalSentences(
+            rawText = rawSpokenText,
+            maxWords = TURBO_MAX_CHUNK_WORDS
+        )
+        if (naturalSpoken.isEmpty()) return emptyList()
+        val naturalDisplay = VieNeuTextNormalizer.splitIntoNaturalSentences(
+            rawText = rawDisplayText,
+            maxWords = TURBO_MAX_CHUNK_WORDS
+        )
+        val out = ArrayList<UtteranceSubChunk>(naturalSpoken.size)
+        naturalSpoken.forEachIndexed { idx, part ->
+            val displayClause = naturalDisplay.getOrNull(idx)?.text?.takeIf { it.isNotBlank() } ?: part.text
+            val normalized = VieNeuTextNormalizer.normalize(part.text, appContext)
+            if (normalized.isBlank()) return@forEachIndexed
+            if (VieNeuTextNormalizer.countWords(normalized) > TURBO_MAX_CHUNK_WORDS) {
+                val refined = VieNeuTextNormalizer.splitIntoNaturalSentences(
+                    rawText = normalized,
+                    maxWords = TURBO_MAX_CHUNK_WORDS,
+                    finalPauseMs = part.pauseAfterMs
+                )
+                if (refined.isNotEmpty()) {
+                    refined.forEach { r ->
+                        out.add(
+                            UtteranceSubChunk(
+                                displayText = displayClause,
+                                spokenText = r.text,
+                                pauseAfterMs = r.pauseAfterMs
+                            )
+                        )
+                    }
+                    return@forEachIndexed
+                }
+            }
+            out.add(
+                UtteranceSubChunk(
+                    displayText = displayClause,
+                    spokenText = normalized,
+                    pauseAfterMs = part.pauseAfterMs
+                )
+            )
+        }
+        return out
+    }
+
     private fun buildNaturalUtterancesForSentence(
         rawSentence: String
     ): List<VieNeuTextNormalizer.SmartSubChunk> {
@@ -720,6 +895,9 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         private const val THERMAL_COOLDOWN_MODERATE_MS = 140L
         private const val THERMAL_COOLDOWN_HIGH_MS = 260L
 
+        // Lightweight speaker-head polling interval for smooth word-by-word highlight tracking
+        private const val WORD_SYNC_TICK_MS = 35L
+
         /**
          * Merges ultra-short adjacent sentences (`< MIN_TURBO_CHUNK_CHARS = 20` chars) within the same
          * paragraph (matching `phonemize_text.py` `_merge_short_chunks`) so Turbo's autoregressive model
@@ -736,17 +914,23 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             while (i < resolvedSentences.size) {
                 val (leadIdx, firstSpoken) = resolvedSentences[i]
                 val leadRaw = rawSentences.getOrElse(leadIdx) { firstSpoken }.trim()
+                val displaySb = StringBuilder(leadRaw)
                 val sb = StringBuilder(firstSpoken.trim())
                 var endIdx = i
 
                 // Merge forward while current utterance is shorter than MIN_TURBO_CHUNK_CHARS
                 while (sb.length < MIN_TURBO_CHUNK_CHARS && endIdx + 1 < resolvedSentences.size) {
-                    val nextSpoken = resolvedSentences[endIdx + 1].second.trim()
+                    val (nextIdx, nextSpokenRaw) = resolvedSentences[endIdx + 1]
+                    val nextSpoken = nextSpokenRaw.trim()
+                    val nextDisplay = rawSentences.getOrElse(nextIdx) { nextSpoken }.trim()
                     if (sb.length + 1 + nextSpoken.length > MAX_MERGED_CHUNK_CHARS) break
                     if (sb.isNotEmpty() && sb.last() !in setOf('.', '!', '?', ',', ';', ':')) {
                         sb.append(',')
                     }
                     sb.append(' ').append(nextSpoken)
+                    if (nextDisplay.isNotEmpty()) {
+                        displaySb.append(' ').append(nextDisplay)
+                    }
                     endIdx++
                 }
 
@@ -763,7 +947,15 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                             append(' ')
                             append(sb)
                         }
+                        val mergedDisplay = buildString {
+                            append(prev.displayText)
+                            if (displaySb.isNotEmpty()) {
+                                append(' ')
+                                append(displaySb)
+                            }
+                        }
                         out[out.lastIndex] = prev.copy(
+                            displayText = mergedDisplay,
                             spokenText = merged,
                             isLastInParagraph = true
                         )
@@ -775,6 +967,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                     PlannedSentenceUtterance(
                         leadSentenceIndex = leadIdx,
                         leadSentenceText = leadRaw,
+                        displayText = displaySb.toString(),
                         spokenText = sb.toString(),
                         isLastInParagraph = isLast
                     )

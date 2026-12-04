@@ -6,8 +6,10 @@ import com.example.data.ErrorMemoryCategory
 import com.example.data.ErrorMemoryRule
 import com.example.pipeline.EnglishDictionary
 import com.example.pipeline.OfflineVietnameseDict
+import com.example.pipeline.SentenceSemanticViterbiEngine
 import com.example.pipeline.UnifiedDeepCleanConfig
 import com.example.pipeline.UnifiedDeepCleanEngine
+import com.example.pipeline.VietnameseCompoundDictionary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -39,10 +41,18 @@ class UnifiedDeepCleanUnitTest {
             ).firstOrNull { it.exists() }
                 ?: error("Could not locate en_words.txt asset")
 
+            val compoundFreqFile = listOf(
+                File("src/main/assets/vi_compounds_freq.tsv"),
+                File("app/src/main/assets/vi_compounds_freq.tsv")
+            ).firstOrNull { it.exists() }
+                ?: error("Could not locate vi_compounds_freq.tsv asset")
+
             OfflineVietnameseDict.loadFromFiles(sylFile, wordsFile)
             EnglishDictionary.loadFromFile(enWordsFile)
+            VietnameseCompoundDictionary.loadFromFile(compoundFreqFile)
             assertTrue(OfflineVietnameseDict.isLoaded)
             assertTrue(EnglishDictionary.isLoaded)
+            assertTrue(VietnameseCompoundDictionary.isAssetLoaded)
         }
     }
 
@@ -226,5 +236,127 @@ class UnifiedDeepCleanUnitTest {
         for (res in results) {
             assertTrue("Self-test failed: '${res.input}' -> '${res.actual}' (expected '${res.expected}')", res.passed)
         }
+    }
+
+    @Test
+    fun layer2_compoundDictionaryHasOver40kWeightedEntries() {
+        assertTrue(
+            "Expected >= 40,000 weighted compounds, got ${VietnameseCompoundDictionary.compoundCount}",
+            VietnameseCompoundDictionary.compoundCount >= 40_000
+        )
+        assertTrue(VietnameseCompoundDictionary.get2GramWeight("thời", "gian") >= 95)
+        assertTrue(VietnameseCompoundDictionary.get2GramWeight("bàn", "tay") >= 95)
+        assertTrue(VietnameseCompoundDictionary.get2GramWeight("tự", "nhiên") >= 95)
+        assertTrue(VietnameseCompoundDictionary.get2GramWeight("nhất", "định") >= 95)
+        assertTrue(VietnameseCompoundDictionary.get2GramWeight("cô", "ta") >= 90)
+        assertTrue(VietnameseCompoundDictionary.get2GramWeight("y", "hệt") >= 95)
+        assertTrue(VietnameseCompoundDictionary.get4GramWeight("không", "có", "thời", "gian") >= 90)
+    }
+
+    @Test
+    fun layer2_viterbiRepairsContextDependentSplitCompounds() {
+        val viterbi = SentenceSemanticViterbiEngine()
+
+        // Direct Layer 2 whole-sentence Viterbi tests
+        assertEquals(
+            "không có thời gian",
+            viterbi.refineAndScoreParagraph("không có thờ i gian").cleanedText
+        )
+        assertEquals(
+            "đưa bàn tay",
+            viterbi.refineAndScoreParagraph("đưa bàn ta y").cleanedText
+        )
+        assertEquals(
+            "tự nhiên",
+            viterbi.refineAndScoreParagraph("tự nhi ên").cleanedText
+        )
+        assertEquals(
+            "nhất định",
+            viterbi.refineAndScoreParagraph("nhất đ ịnh").cleanedText
+        )
+
+        // End-to-end 2-layer UnifiedDeepCleanEngine test
+        val rawSentence = "Anh ta không có thờ i gian để suy nghĩ, tự nhi ên đưa bàn ta y lên và nhất đ ịnh sẽ hoàn thành."
+        val cleaned = engine.cleanParagraph(rawSentence).cleanedText
+        assertEquals(
+            "Anh ta không có thời gian để suy nghĩ, tự nhiên đưa bàn tay lên và nhất định sẽ hoàn thành.",
+            cleaned
+        )
+    }
+
+    @Test
+    fun layer2_protectsPronounsFunctionWordsProperNounsAndForeignWords() {
+        val viterbi = SentenceSemanticViterbiEngine()
+
+        // Anti-false-merge: "cô ta y hệt" MUST NEVER merge "ta y" into "tay"!
+        val pronounCase1 = "Cô ta y hệt chị gái của mình."
+        assertEquals(pronounCase1, viterbi.refineAndScoreParagraph(pronounCase1).cleanedText)
+        assertEquals(pronounCase1, engine.cleanParagraph(pronounCase1).cleanedText)
+
+        val pronounCase2 = "cô ta y hệt"
+        assertEquals(pronounCase2, viterbi.refineAndScoreParagraph(pronounCase2).cleanedText)
+        assertEquals(pronounCase2, engine.cleanParagraph(pronounCase2).cleanedText)
+
+        val pronounCase3 = "Anh ta y như cũ, còn ông ta y phục chỉnh tề."
+        assertEquals(pronounCase3, viterbi.refineAndScoreParagraph(pronounCase3).cleanedText)
+        assertEquals(pronounCase3, engine.cleanParagraph(pronounCase3).cleanedText)
+
+        // Mid-sentence proper nouns & foreign words MUST remain intact
+        val properAndForeign = "Hôm nay Nguyễn Văn An và Lâm Động dùng Android, Python, CleanBook tại Hà Nội."
+        assertEquals(properAndForeign, viterbi.refineAndScoreParagraph(properAndForeign).cleanedText)
+        assertEquals(properAndForeign, engine.cleanParagraph(properAndForeign).cleanedText)
+    }
+
+    @Test
+    fun layer2_toggleOffPreservesLayer1AndDisablesSemanticPass() {
+        val configOff = UnifiedDeepCleanConfig(
+            enableSemanticLayer2 = false,
+            detectSuspiciousSentences = true
+        )
+        // Layer 1 still repairs missing-vowel & 3-syllable boundary slides
+        val resLayer1 = engine.cleanParagraph("Cô bé bật khó co à vì việc n ày rất thường xu yên.", configOff)
+        assertEquals("Cô bé bật khóc òa vì việc này rất thường xuyên.", resLayer1.cleanedText)
+        assertEquals(0, resLayer1.semanticLayer2Fixes)
+        assertTrue(resLayer1.suspiciousSentences.isEmpty())
+    }
+
+    @Test
+    fun layer2_detectsSuspiciousGluedAndGarbledSentencesWithoutFlaggingCleanProse() {
+        val configDetect = UnifiedDeepCleanConfig(
+            enableSemanticLayer2 = true,
+            detectSuspiciousSentences = true
+        )
+
+        // Residual multi-syllable glued error that Layer 1 cannot safely split
+        val gluedRes = engine.cleanParagraph("Hắn đầutócrốibù khôngbiếtlàm bước vào phòng.", configDetect)
+        assertTrue(
+            "Expected glued-word sentence to be flagged as suspicious (cleaned='${gluedRes.cleanedText}')",
+            gluedRes.suspiciousSentences.isNotEmpty()
+        )
+        val gluedSuspects = gluedRes.suspiciousSentences.flatMap { it.suspectTokens }
+        assertTrue(
+            "Expected suspect tokens to include glued words, got $gluedSuspects",
+            gluedSuspects.any { it.contains("đầutóc", ignoreCase = true) || it.contains("khôngbiết", ignoreCase = true) }
+        )
+
+        // Severe typo / garbled OCR token
+        val garbledRes = engine.cleanParagraph("Cô ấy không thể tin nổi vào xzqkplm và khôgn hiểu gì.", configDetect)
+        assertTrue(
+            "Expected garbled-word sentence to be flagged as suspicious",
+            garbledRes.suspiciousSentences.isNotEmpty()
+        )
+        assertTrue(
+            garbledRes.suspiciousSentences.flatMap { it.suspectTokens }.any { it.equals("xzqkplm", ignoreCase = true) }
+        )
+
+        // Clean natural Vietnamese prose with proper nouns & English words MUST NOT be flagged
+        val cleanRes = engine.cleanParagraph(
+            "Hôm nay Nguyễn Văn An đi đến Hà Nội để phát triển ứng dụng Android và gặp bạn bè rất vui vẻ.",
+            configDetect
+        )
+        assertTrue(
+            "Expected clean prose NOT to be flagged, but got: ${cleanRes.suspiciousSentences}",
+            cleanRes.suspiciousSentences.isEmpty()
+        )
     }
 }

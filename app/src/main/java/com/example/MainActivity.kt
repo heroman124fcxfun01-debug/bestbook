@@ -266,6 +266,7 @@ private fun EpubCleanNavHost(
     val libraryCollections by libraryViewModel.collections.collectAsStateWithLifecycle()
     val isImportingLibraryBook by libraryViewModel.isImporting.collectAsStateWithLifecycle()
     val libraryImportFlowState by libraryViewModel.importFlowState.collectAsStateWithLifecycle()
+    val libraryBookActionState by libraryViewModel.bookActionState.collectAsStateWithLifecycle()
     val libraryToastMessage by libraryViewModel.statusMessage.collectAsStateWithLifecycle()
     val libraryAutoOpenBook by libraryViewModel.autoOpenBookEvent.collectAsStateWithLifecycle()
     val bookReaderState by libraryViewModel.readerState.collectAsStateWithLifecycle()
@@ -291,6 +292,8 @@ private fun EpubCleanNavHost(
     var showLibraryReaderSettingsSheet by remember { mutableStateOf(false) }
     var showReviewMetadataDialog by remember { mutableStateOf(false) }
     var coverPickerForReview by remember { mutableStateOf(false) }
+    var pickedLibraryEditCoverUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingExportBookSpec by remember { mutableStateOf<com.example.data.ExportableBookSpec?>(null) }
     var pendingCrashReport by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -484,6 +487,29 @@ private fun EpubCleanNavHost(
             if (treeUri != null) {
                 libraryViewModel.saveBatchNewToTreeAndImport(treeUri)
             }
+        }
+    )
+
+    // Zero-permission Android Photo Picker for editing a Library book's cover
+    val libraryEditCoverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) {
+                pickedLibraryEditCoverUri = uri
+            }
+        }
+    )
+
+    // SAF exact-format exporter for Library books (EPUB/PDF/TXT/MOBI/AZW3/FB2/CBZ/CBR)
+    val libraryExportBookLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { result ->
+            val spec = pendingExportBookSpec
+            val destinationUri = result.data?.data
+            if (result.resultCode == android.app.Activity.RESULT_OK && spec != null && destinationUri != null) {
+                libraryViewModel.exportBookToUri(spec, destinationUri)
+            }
+            pendingExportBookSpec = null
         }
     )
 
@@ -853,7 +879,57 @@ private fun EpubCleanNavHost(
                             onAddBookToCollection = { colId, bookId ->
                                 libraryViewModel.addBookToCollection(colId, bookId)
                             },
-                            onDeleteCollection = { colId -> libraryViewModel.deleteCollection(colId) }
+                            onDeleteCollection = { colId -> libraryViewModel.deleteCollection(colId) },
+                            bookActionState = libraryBookActionState,
+                            pickedEditCoverUri = pickedLibraryEditCoverUri,
+                            onPickEditCoverFromGallery = {
+                                libraryEditCoverPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onClearPickedEditCoverUri = { pickedLibraryEditCoverUri = null },
+                            onSaveBookEdit = { bookId, title, author, genre, template, customCoverUri ->
+                                libraryViewModel.updateBookMetadataAndCover(
+                                    bookId = bookId,
+                                    newTitle = title,
+                                    newAuthor = author,
+                                    newGenre = genre,
+                                    selectedTemplate = template,
+                                    customCoverUri = customCoverUri
+                                )
+                                pickedLibraryEditCoverUri = null
+                            },
+                            onRequestPreTranslateBook = { book ->
+                                libraryViewModel.requestPreTranslateBook(book)
+                            },
+                            onStartPreTranslateBook = { book, mode ->
+                                libraryViewModel.startPreTranslateBook(book, mode)
+                            },
+                            onCleanBookInPlace = { book ->
+                                libraryViewModel.startCleanLibraryBookInPlace(book)
+                            },
+                            onExportBook = { book ->
+                                libraryViewModel.prepareBookExport(book) { spec ->
+                                    pendingExportBookSpec = spec
+                                    val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = spec.mimeType
+                                        putExtra(Intent.EXTRA_TITLE, spec.suggestedFileName)
+                                    }
+                                    runCatching {
+                                        libraryExportBookLauncher.launch(createIntent)
+                                    }.onFailure {
+                                        pendingExportBookSpec = null
+                                        Toast.makeText(
+                                            context,
+                                            "Không thể mở trình chọn thư mục để xuất sách.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            onCancelBookAction = { libraryViewModel.cancelBookAction() },
+                            onDismissBookAction = { libraryViewModel.dismissBookAction() }
                         )
                     }
 
@@ -954,6 +1030,7 @@ private fun EpubCleanNavHost(
                     libraryViewModel.saveReadingProgress(chapIdx, paraIdx)
                 },
                 onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
+                onSelectFontWeight = { weight -> libraryViewModel.selectReaderFontWeight(weight) },
                 onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
                 onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
                 onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
@@ -1045,6 +1122,12 @@ private fun EpubCleanNavHost(
                 onToggleRegenerateToc = { enabled -> viewModel.setRegenerateToc(enabled) },
                 onToggleDiff = { diffId -> viewModel.toggleDiffAccepted(diffId) },
                 onSetAllDiffs = { accepted -> viewModel.setAllDiffsAccepted(accepted) },
+                onEditSuspiciousSentence = { entry, edited ->
+                    viewModel.editSuspiciousSentence(entry, edited)
+                },
+                onAddQuickReplaceFromSuspicious = { entry, find, repl, applyNow ->
+                    viewModel.addQuickReplaceFromSuspicious(entry, find, repl, applyNow)
+                },
                 onEditMetadataClick = { showReviewMetadataDialog = true },
                 onPickSaveFolderClick = { saveFolderPickerLauncher.launch(null) },
                 onSaveWithMode = { mode -> viewModel.saveProcessedBook(mode) },

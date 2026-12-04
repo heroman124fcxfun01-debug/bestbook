@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import android.net.Uri
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Check
@@ -54,13 +57,17 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -99,11 +106,16 @@ import androidx.compose.ui.unit.sp
 import com.example.data.BookCollection
 import com.example.data.LibraryBook
 import com.example.data.LibraryManager
+import com.example.data.ReaderTranslationMode
+import com.example.ui.LibraryBookActionState
 import com.example.ui.LibraryImportFlowState
 import com.example.ui.components.AddBooksToCollectionDialog
+import com.example.ui.components.BookCoverTemplate
 import com.example.ui.components.CreateCollectionDialog
+import com.example.ui.components.EditLibraryBookDialog
 import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.IosPrimaryButton
+import com.example.ui.components.LibraryBookActionDialogs
 import com.example.ui.components.LibraryBookCoverThumbnail
 import com.example.ui.components.LibraryImportFlowDialogs
 import com.example.ui.components.LibraryInfoStatsDialog
@@ -120,6 +132,7 @@ import com.example.ui.components.neoPaperSurfaceColor
 import com.example.ui.components.neoSecondaryPaperColor
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosDarkBlue
+import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 import com.example.ui.theme.IosSeparator
@@ -190,7 +203,25 @@ fun BookLibraryScreen(
     onCreateCollection: (String) -> Unit,
     onSetCollectionBooks: (collectionId: String, selectedBookIds: Set<String>) -> Unit,
     onAddBookToCollection: (collectionId: String, bookId: String) -> Unit,
-    onDeleteCollection: (String) -> Unit
+    onDeleteCollection: (String) -> Unit,
+    bookActionState: LibraryBookActionState = LibraryBookActionState.Idle,
+    pickedEditCoverUri: Uri? = null,
+    onPickEditCoverFromGallery: () -> Unit = {},
+    onClearPickedEditCoverUri: () -> Unit = {},
+    onSaveBookEdit: (
+        bookId: String,
+        title: String,
+        author: String,
+        genre: String,
+        template: BookCoverTemplate?,
+        customCoverUri: Uri?
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onRequestPreTranslateBook: (LibraryBook) -> Unit = {},
+    onStartPreTranslateBook: (LibraryBook, ReaderTranslationMode) -> Unit = { _, _ -> },
+    onCleanBookInPlace: (LibraryBook) -> Unit = {},
+    onExportBook: (LibraryBook) -> Unit = {},
+    onCancelBookAction: () -> Unit = {},
+    onDismissBookAction: () -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
     val accentBlue = if (isDark) IosDarkBlue else IosBlue
@@ -218,6 +249,7 @@ fun BookLibraryScreen(
     var showCreateCollectionDialog by remember { mutableStateOf(false) }
     var pickerTargetCollection by remember { mutableStateOf<BookCollection?>(null) }
     var assignCollectionBooks by remember { mutableStateOf<List<LibraryBook>?>(null) }
+    var editingBook by remember { mutableStateOf<LibraryBook?>(null) }
 
     val activeCollection = remember(collections, openedCollectionId) {
         collections.firstOrNull { it.id == openedCollectionId }
@@ -261,6 +293,7 @@ fun BookLibraryScreen(
             val matchesQuery = query.isEmpty() ||
                 book.title.lowercase().contains(query) ||
                 book.author.lowercase().contains(query) ||
+                book.genre.lowercase().contains(query) ||
                 book.sourceType.lowercase().contains(query)
             val pct = computeBookProgressPercent(book)
             val matchesStatus = when (statusFilter) {
@@ -403,20 +436,19 @@ fun BookLibraryScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("library_header_title")
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .clickable { showInfoDialog = true }
-                                .testTag("library_info_button"),
-                            contentAlignment = Alignment.Center
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Ios3DCircleIconButton(
+                            onClick = { showInfoDialog = true },
+                            size = 28.dp,
+                            highlighted = showInfoDialog,
+                            highlightBg = IosOrange,
+                            modifier = Modifier.testTag("library_info_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = "Thông tin thư viện",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Rounded.PriorityHigh,
+                                contentDescription = "Hướng dẫn Thư viện sách & CleanBook",
+                                tint = if (showInfoDialog) NeoInkLight else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -907,6 +939,13 @@ fun BookLibraryScreen(
                                     selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
                                 },
                                 onOpenBook = onOpenBook,
+                                onEditBook = {
+                                    onClearPickedEditCoverUri()
+                                    editingBook = it
+                                },
+                                onPreTranslateBook = onRequestPreTranslateBook,
+                                onCleanBook = onCleanBookInPlace,
+                                onExportBook = onExportBook,
                                 onAddToCollection = { assignCollectionBooks = listOf(it) },
                                 onDeleteBook = { bookId ->
                                     val remaining = activeCollection.bookIds.filterNot { it == bookId }.toSet()
@@ -928,6 +967,13 @@ fun BookLibraryScreen(
                                 selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
                             },
                             onOpenBook = onOpenBook,
+                            onEditBook = {
+                                onClearPickedEditCoverUri()
+                                editingBook = it
+                            },
+                            onPreTranslateBook = onRequestPreTranslateBook,
+                            onCleanBook = onCleanBookInPlace,
+                            onExportBook = onExportBook,
                             onAddToCollection = { assignCollectionBooks = listOf(it) },
                             onDeleteBook = onDeleteBook
                         )
@@ -995,6 +1041,13 @@ fun BookLibraryScreen(
                                     selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
                                 },
                                 onOpenBook = onOpenBook,
+                                onEditBook = {
+                                    onClearPickedEditCoverUri()
+                                    editingBook = it
+                                },
+                                onPreTranslateBook = onRequestPreTranslateBook,
+                                onCleanBook = onCleanBookInPlace,
+                                onExportBook = onExportBook,
                                 onAddToCollection = { assignCollectionBooks = listOf(it) },
                                 onDeleteBook = onDeleteBook
                             )
@@ -1043,19 +1096,28 @@ fun BookLibraryScreen(
 
                     activeFilter == LibraryFilterMode.GENRES -> {
                         val genreGroups = remember(processedBooks) {
-                            buildList {
-                                val reading = processedBooks.filter { computeBookProgressPercent(it) in 1..99 }
-                                val unread = processedBooks.filter { computeBookProgressPercent(it) == 0 }
-                                val done = processedBooks.filter { computeBookProgressPercent(it) >= 100 }
-                                if (reading.isNotEmpty()) add("Đang đọc dở" to reading)
-                                if (unread.isNotEmpty()) add("Sách mới chưa đọc" to unread)
-                                if (done.isNotEmpty()) add("Đã đọc hoàn tất" to done)
+                            val hasCustomGenre = processedBooks.any { it.genre.isNotBlank() }
+                            if (hasCustomGenre) {
+                                processedBooks
+                                    .groupBy { it.genre.ifBlank { "Chưa phân loại thể loại" } }
+                                    .entries
+                                    .sortedByDescending { it.value.size }
+                                    .map { it.key to it.value }
+                            } else {
+                                buildList {
+                                    val reading = processedBooks.filter { computeBookProgressPercent(it) in 1..99 }
+                                    val unread = processedBooks.filter { computeBookProgressPercent(it) == 0 }
+                                    val done = processedBooks.filter { computeBookProgressPercent(it) >= 100 }
+                                    if (reading.isNotEmpty()) add("Đang đọc dở" to reading)
+                                    if (unread.isNotEmpty()) add("Sách mới chưa đọc" to unread)
+                                    if (done.isNotEmpty()) add("Đã đọc hoàn tất" to done)
+                                }
                             }
                         }
                         LibraryCategoryGroupList(
                             icon = Icons.Rounded.Category,
                             emptyTitle = "Chưa có phân loại sách",
-                            emptySubtitle = "Sách của bạn sẽ tự động được phân nhóm theo trạng thái đọc tại đây.",
+                            emptySubtitle = "Bấm ⋮ → Sửa trên mỗi cuốn sách để gắn thể loại, hoặc xem theo trạng thái đọc.",
                             groups = genreGroups,
                             subtleBorder = subtleBorder,
                             dividerColor = dividerColor,
@@ -1068,6 +1130,7 @@ fun BookLibraryScreen(
                     activeFilter == LibraryFilterMode.SERIES || activeFilter == LibraryFilterMode.COLLECTIONS -> {
                         CollectionsTabContent(
                             collections = collections,
+                            allBooks = books,
                             subtleBorder = subtleBorder,
                             dividerColor = dividerColor,
                             accentBlue = accentBlue,
@@ -1083,21 +1146,33 @@ fun BookLibraryScreen(
         }
     }
 
-    // Bottom Sheet: Sort, Read Status Filter & Direct jump to Reader General Settings
+    // Bottom Sheet: Neo-Brutalist Raised-Block Sort, Read Status Filter & Reader General Settings
     if (showFilterSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val filterInk = neoInkBorderColor()
+        val filterShadow = neoHardShadowColor()
         ModalBottomSheet(
             onDismissRequest = { showFilterSheet = false },
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            containerColor = surfaceColor
+            containerColor = MaterialTheme.colorScheme.background,
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 6.dp)
+                        .size(width = 40.dp, height = 5.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(filterInk.copy(alpha = 0.35f))
+                )
+            }
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .testTag("library_sort_filter_sheet"),
+                verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1106,71 +1181,98 @@ fun BookLibraryScreen(
                 ) {
                     Text(
                         text = "Sắp xếp & Bộ lọc",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    TextButton(
+                    NeoBrutalistPressBox(
                         onClick = {
                             sortOption = LibrarySortOption.RECENT
                             statusFilter = LibraryReadStatusFilter.ALL
-                        }
+                        },
+                        isPill = true,
+                        shadowOffset = 2.dp,
+                        pressDepth = 1.4.dp,
+                        borderWidth = 1.4.dp,
+                        containerColor = neoPaperSurfaceColor(),
+                        modifier = Modifier
+                            .height(32.dp)
+                            .testTag("library_filter_reset_button")
                     ) {
-                        Text("Đặt lại", fontSize = 13.sp, color = LibraryCoralRed, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Đặt lại",
+                            fontSize = 12.sp,
+                            color = LibraryCoralRed,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
                     }
                 }
 
                 Text(
-                    text = "Trạng thái đọc",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "TRẠNG THÁI ĐỌC",
+                    fontSize = 11.sp,
+                    letterSpacing = 0.6.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     LibraryReadStatusFilter.entries.forEach { st ->
                         val active = st == statusFilter
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (active) LibraryCoralSoft else pillTrackColor,
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (active) LibraryCoralRed.copy(alpha = 0.45f) else Color.Transparent
-                            ),
+                        NeoBrutalistPressBox(
+                            onClick = { statusFilter = st },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.5.dp,
+                            containerColor = if (active) IosOrange else neoPaperSurfaceColor(),
+                            borderColor = filterInk,
+                            shadowColor = filterShadow,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(50))
-                                .clickable { statusFilter = st }
+                                .height(36.dp)
+                                .testTag("library_status_chip_${st.name.lowercase()}")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = st.label,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) LibraryCoralText else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = st.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Bold,
+                                color = if (active) NeoInkLight else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
                         }
                     }
                 }
 
                 Text(
-                    text = "Sắp xếp danh sách",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "SẮP XẾP DANH SÁCH",
+                    fontSize = 11.sp,
+                    letterSpacing = 0.6.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = pillTrackColor,
-                    modifier = Modifier.fillMaxWidth()
+                val sortCardShape = RoundedCornerShape(16.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 3.dp, bottom = 3.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 16.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = filterShadow
+                        )
+                        .clip(sortCardShape)
+                        .background(neoPaperSurfaceColor())
+                        .border(1.5.dp, filterInk, sortCardShape)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         LibrarySortOption.entries.forEachIndexed { idx, opt ->
@@ -1178,32 +1280,43 @@ fun BookLibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(44.dp)
+                                    .height(46.dp)
+                                    .background(if (selected) IosOrange.copy(alpha = 0.22f) else Color.Transparent)
                                     .clickable { sortOption = opt }
-                                    .padding(horizontal = 14.dp),
+                                    .padding(horizontal = 14.dp)
+                                    .testTag("library_sort_option_${opt.name.lowercase()}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
                                     text = opt.label,
                                     fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Đang chọn",
-                                        tint = LibraryCoralRed,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(IosOrange)
+                                            .border(1.2.dp, filterInk, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Đang chọn",
+                                            tint = NeoInkLight,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                             if (idx < LibrarySortOption.entries.lastIndex) {
                                 HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                    thickness = 0.6.dp,
-                                    color = subtleBorder
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    thickness = 1.dp,
+                                    color = filterInk.copy(alpha = 0.14f)
                                 )
                             }
                         }
@@ -1295,7 +1408,7 @@ fun BookLibraryScreen(
         )
     }
 
-    // Dialog 4: Streamlined Multi-Format Import & Unified 1-Layer Deep-Clean Workflow
+    // Dialog 4: Streamlined Multi-Format Import & Unified 2-Layer Deep-Clean Workflow
     LibraryImportFlowDialogs(
         flowState = importFlowState,
         onChooseScanClean = onChooseScanClean,
@@ -1309,6 +1422,35 @@ fun BookLibraryScreen(
         onSaveOverwriteOriginal = onSaveOverwriteOriginal,
         onSaveNewCopy = onSaveNewCopyClick,
         onDismiss = onDismissImportFlow
+    )
+
+    // Dialog 5: Sửa thông tin sách (Tên, Tác giả, Thể loại & tạo ảnh bìa 5 mẫu Canvas / chọn ảnh)
+    val bookBeingEdited = editingBook
+    if (bookBeingEdited != null) {
+        EditLibraryBookDialog(
+            book = bookBeingEdited,
+            pickedCoverUri = pickedEditCoverUri,
+            onPickCoverFromGallery = onPickEditCoverFromGallery,
+            onClearPickedCoverUri = onClearPickedEditCoverUri,
+            onSave = { title, author, genre, template, customUri ->
+                onSaveBookEdit(bookBeingEdited.id, title, author, genre, template, customUri)
+                onClearPickedEditCoverUri()
+                editingBook = null
+            },
+            onDismiss = {
+                onClearPickedEditCoverUri()
+                editingBook = null
+            }
+        )
+    }
+
+    // Dialog 6: Dịch toàn bộ sách & Làm sạch tại chỗ từ menu ⋮
+    LibraryBookActionDialogs(
+        actionState = bookActionState,
+        onStartTranslate = onStartPreTranslateBook,
+        onOpenBook = onOpenBook,
+        onCancel = onCancelBookAction,
+        onDismiss = onDismissBookAction
     )
 }
 
@@ -1445,6 +1587,10 @@ private fun ModernBookVerticalList(
     deleteLabel: String,
     onToggleSelect: (String) -> Unit,
     onOpenBook: (LibraryBook) -> Unit,
+    onEditBook: (LibraryBook) -> Unit,
+    onPreTranslateBook: (LibraryBook) -> Unit,
+    onCleanBook: (LibraryBook) -> Unit,
+    onExportBook: (LibraryBook) -> Unit,
     onAddToCollection: (LibraryBook) -> Unit,
     onDeleteBook: (String) -> Unit
 ) {
@@ -1472,6 +1618,10 @@ private fun ModernBookVerticalList(
                         onOpenBook(book)
                     }
                 },
+                onEditClick = { onEditBook(book) },
+                onPreTranslateClick = { onPreTranslateBook(book) },
+                onCleanClick = { onCleanBook(book) },
+                onExportClick = { onExportBook(book) },
                 onAddToCollectionClick = { onAddToCollection(book) },
                 onDeleteClick = { onDeleteBook(book.id) }
             )
@@ -1487,6 +1637,10 @@ private fun ModernBookRowItem(
     deleteLabel: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onEditClick: () -> Unit,
+    onPreTranslateClick: () -> Unit,
+    onCleanClick: () -> Unit,
+    onExportClick: () -> Unit,
     onAddToCollectionClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -1635,7 +1789,7 @@ private fun ModernBookRowItem(
 
         Spacer(modifier = Modifier.width(4.dp))
 
-        // Far right: Three-dot button (•••)
+        // Far right: Three-dot button (⋮)
         Box {
             Box(
                 modifier = Modifier
@@ -1646,10 +1800,10 @@ private fun ModernBookRowItem(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
+                    imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Tùy chọn sách",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
@@ -1680,6 +1834,120 @@ private fun ModernBookRowItem(
                         menuExpanded = false
                         onClick()
                     }
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    thickness = 1.dp,
+                    color = itemDividerColor
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Sửa",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = null,
+                            tint = IosOrange,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onEditClick()
+                    },
+                    modifier = Modifier.testTag("library_book_edit_menu_item")
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    thickness = 1.dp,
+                    color = itemDividerColor
+                )
+                if (!book.isComic && !book.isNativePdf) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Dịch sách",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null,
+                                tint = IosBlue,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onPreTranslateClick()
+                        },
+                        modifier = Modifier.testTag("library_book_translate_menu_item")
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        thickness = 1.dp,
+                        color = itemDividerColor
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Làm sạch",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                tint = IosGreen,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onCleanClick()
+                        },
+                        modifier = Modifier.testTag("library_book_clean_menu_item")
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        thickness = 1.dp,
+                        color = itemDividerColor
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Xuất sách (${book.sourceType.uppercase().ifBlank { "EPUB" }})",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.FileUpload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onExportClick()
+                    },
+                    modifier = Modifier.testTag("library_book_export_menu_item")
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1748,77 +2016,109 @@ private fun LibraryCategoryGroupList(
             subtitle = emptySubtitle
         )
     } else {
-        val cardShape = RoundedCornerShape(14.dp)
-        Box(
+        val cardShape = RoundedCornerShape(12.dp)
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = 3.dp, bottom = 3.dp)
-                .neoHardOffsetShadow(
-                    shadowColor = hardShadow,
-                    offsetX = 3.dp,
-                    offsetY = 3.dp,
-                    cornerRadius = 14.dp
-                )
-                .clip(cardShape)
-                .background(neoPaperSurfaceColor())
-                .border(1.5.dp, inkBorder, cardShape)
+                .testTag("library_category_group_list"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = 92.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 98.dp)
-            ) {
-                itemsIndexed(groups) { idx, (label, groupBooks) ->
+            itemsIndexed(
+                items = groups,
+                key = { idx, item -> "group_${idx}_${item.first}" }
+            ) { _, (label, groupBooks) ->
+                val representativeBook = remember(groupBooks) {
+                    groupBooks.firstOrNull { !it.coverPath.isNullOrBlank() } ?: groupBooks.firstOrNull()
+                }
+                val descriptionLine = remember(groupBooks, representativeBook) {
+                    val countLabel = "${groupBooks.size} cuốn"
+                    val sampleTitle = representativeBook?.title?.trim().orEmpty()
+                    if (sampleTitle.isNotEmpty()) "$countLabel • $sampleTitle" else "$countLabel sách"
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight()
+                        .padding(end = 2.dp, bottom = 2.dp)
+                        .neoHardOffsetShadow(
+                            shadowColor = hardShadow,
+                            offsetX = 2.dp,
+                            offsetY = 2.dp,
+                            cornerRadius = 12.dp
+                        )
+                        .clip(cardShape)
+                        .background(neoPaperSurfaceColor())
+                        .border(1.5.dp, inkBorder, cardShape)
+                        .clickable { onOpenGroup(label, groupBooks) }
+                        .testTag("library_category_card_$label")
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .clickable { onOpenGroup(label, groupBooks) }
-                            .padding(horizontal = 14.dp),
+                            .wrapContentHeight()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(neoSecondaryPaperColor())
-                                .border(1.2.dp, inkBorder, RoundedCornerShape(8.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = LibraryCoralRed,
-                                modifier = Modifier.size(17.dp)
+                        if (representativeBook != null) {
+                            LibraryBookCoverThumbnail(
+                                title = representativeBook.title.ifBlank { label },
+                                coverPath = representativeBook.coverPath,
+                                width = 40.dp,
+                                height = 54.dp,
+                                cornerRadius = 7.dp
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 40.dp, height = 54.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(neoSecondaryPaperColor())
+                                    .border(1.2.dp, inkBorder, RoundedCornerShape(7.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = LibraryCoralRed,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .wrapContentHeight(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
                                 text = label,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${groupBooks.size} cuốn sách",
+                                text = descriptionLine,
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+
+                        Spacer(modifier = Modifier.width(6.dp))
+
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    if (idx < groups.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 60.dp, end = 14.dp),
-                            thickness = 0.7.dp,
-                            color = dividerColor
                         )
                     }
                 }
@@ -1830,6 +2130,7 @@ private fun LibraryCategoryGroupList(
 @Composable
 private fun CollectionsTabContent(
     collections: List<BookCollection>,
+    allBooks: List<LibraryBook>,
     subtleBorder: Color,
     dividerColor: Color,
     accentBlue: Color,
@@ -1842,10 +2143,11 @@ private fun CollectionsTabContent(
     val inkBorder = neoInkBorderColor()
     val hardShadow = neoHardShadowColor()
     val createLabel = if (isSeriesMode) "Tạo bộ sách mới" else "Tạo bộ sưu tập"
+    val booksById = remember(allBooks) { allBooks.associateBy { it.id } }
 
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1862,7 +2164,7 @@ private fun CollectionsTabContent(
                 modifier = Modifier.testTag("create_collection_pill_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1891,64 +2193,113 @@ private fun CollectionsTabContent(
                 subtitle = "Tạo bộ sách hoặc bộ sưu tập để nhóm các tác phẩm yêu thích theo chủ đề."
             )
         } else {
-            val shape = RoundedCornerShape(14.dp)
-            Box(
+            val cardShape = RoundedCornerShape(12.dp)
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 3.dp, bottom = 3.dp)
-                    .neoHardOffsetShadow(
-                        shadowColor = hardShadow,
-                        offsetX = 3.dp,
-                        offsetY = 3.dp,
-                        cornerRadius = 14.dp
-                    )
-                    .clip(shape)
-                    .background(neoPaperSurfaceColor())
-                    .border(1.5.dp, inkBorder, shape)
+                    .testTag("collections_list"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 92.dp)
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("collections_list"),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 98.dp)
-                ) {
-                    itemsIndexed(
-                        items = collections,
-                        key = { _, item -> item.id }
-                    ) { index, col ->
-                        var colMenuOpen by remember { mutableStateOf(false) }
+                itemsIndexed(
+                    items = collections,
+                    key = { _, item -> item.id }
+                ) { _, col ->
+                    var colMenuOpen by remember { mutableStateOf(false) }
+                    val colBooks = remember(col.bookIds, booksById) {
+                        col.bookIds.mapNotNull { booksById[it] }
+                    }
+                    val representativeBook = remember(colBooks) {
+                        colBooks.firstOrNull { !it.coverPath.isNullOrBlank() } ?: colBooks.firstOrNull()
+                    }
+                    val subtitleLine = remember(col.bookIds.size, representativeBook, isSeriesMode) {
+                        when {
+                            col.bookIds.isEmpty() -> if (isSeriesMode) "0 cuốn • Bộ sách trống" else "0 cuốn • Chưa có sách"
+                            representativeBook != null -> "${col.bookIds.size} cuốn • ${representativeBook.title}"
+                            else -> "${col.bookIds.size} cuốn sách"
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .neoHardOffsetShadow(
+                                shadowColor = hardShadow,
+                                offsetX = 2.dp,
+                                offsetY = 2.dp,
+                                cornerRadius = 12.dp
+                            )
+                            .clip(cardShape)
+                            .background(neoPaperSurfaceColor())
+                            .border(1.5.dp, inkBorder, cardShape)
+                            .clickable { onOpenCollection(col) }
+                            .testTag("collection_row_${col.id}")
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(54.dp)
-                                .clickable { onOpenCollection(col) }
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                .testTag("collection_row_${col.id}"),
+                                .wrapContentHeight()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = LibraryCoralRed,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            if (representativeBook != null) {
+                                LibraryBookCoverThumbnail(
+                                    title = representativeBook.title.ifBlank { col.name },
+                                    coverPath = representativeBook.coverPath,
+                                    width = 40.dp,
+                                    height = 54.dp,
+                                    cornerRadius = 7.dp
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 40.dp, height = 54.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(neoSecondaryPaperColor())
+                                        .border(1.2.dp, inkBorder, RoundedCornerShape(7.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSeriesMode) {
+                                            Icons.Rounded.CollectionsBookmark
+                                        } else {
+                                            Icons.Rounded.Folder
+                                        },
+                                        contentDescription = null,
+                                        tint = LibraryCoralRed,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
                             Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .wrapContentHeight(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
                                     text = col.name,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${col.bookIds.size} cuốn sách",
-                                    fontSize = 11.sp,
+                                    text = subtitleLine,
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+
+                            Spacer(modifier = Modifier.width(6.dp))
 
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -1959,16 +2310,16 @@ private fun CollectionsTabContent(
                                     .testTag("collection_add_books_${col.id}")
                             ) {
                                 Text(
-                                    text = "+ Thêm sách",
+                                    text = "+ Thêm",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = accentBlue,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
 
                             Box {
                                 Box(
@@ -1979,7 +2330,7 @@ private fun CollectionsTabContent(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.MoreHoriz,
+                                        imageVector = Icons.Rounded.MoreVert,
                                         contentDescription = "Tùy chọn bộ sưu tập",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp)
@@ -2006,15 +2357,8 @@ private fun CollectionsTabContent(
                             Icon(
                                 imageVector = Icons.Rounded.ChevronRight,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 modifier = Modifier.size(17.dp)
-                            )
-                        }
-                        if (index < collections.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 42.dp, end = 12.dp),
-                                thickness = 0.7.dp,
-                                color = dividerColor
                             )
                         }
                     }

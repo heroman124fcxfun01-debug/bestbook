@@ -139,6 +139,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -163,6 +164,7 @@ import com.example.data.CustomAmbientTrack
 import com.example.data.CustomImportedFont
 import com.example.data.HorizontalPageEffect
 import com.example.data.LibraryChapterMeta
+import com.example.data.ReaderFontWeight
 import com.example.data.LibraryManager
 import com.example.data.ReaderBookmarkItem
 import com.example.data.ReaderNoteItem
@@ -181,6 +183,7 @@ import com.example.ui.ActiveBookReaderState
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.components.AnimatedAudioPlayingBars
 import com.example.ui.components.ComicImageReaderView
+import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.NativePdfReaderView
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
@@ -223,7 +226,8 @@ import kotlin.math.ceil
 private data class ReaderPageSlice(
     val paragraphIndex: Int,
     val text: String,
-    val translatedText: String? = null
+    val translatedText: String? = null,
+    val startCharInParagraph: Int = 0
 )
 
 private data class ReaderPageData(
@@ -234,7 +238,7 @@ private data class ReaderPageData(
         get() = slices.firstOrNull()?.paragraphIndex ?: 0
 }
 
-// ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, nền vân giấy, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
+// ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, màu nền trơn, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
 
 @OptIn(ExperimentalMaterial3Api::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
@@ -248,6 +252,7 @@ fun BookReaderScreen(
     onConsumeAutoContinueAudio: () -> Unit,
     onSaveProgress: (chapterIndex: Int, paragraphIndex: Int) -> Unit,
     onSelectFont: (String) -> Unit,
+    onSelectFontWeight: (ReaderFontWeight) -> Unit = {},
     onSetFontSize: (Float) -> Unit,
     onAdjustFontSize: (Float) -> Unit,
     onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
@@ -416,13 +421,35 @@ fun BookReaderScreen(
     } else {
         ""
     }
+    val speakingWordStart = if (
+        isThisBookActiveInService &&
+        audioPlaybackState.chapterIndex == readerState.currentChapterIndex
+    ) {
+        audioPlaybackState.activeWordStartInParagraph
+    } else {
+        -1
+    }
+    val speakingWordEnd = if (
+        isThisBookActiveInService &&
+        audioPlaybackState.chapterIndex == readerState.currentChapterIndex
+    ) {
+        audioPlaybackState.activeWordEndInParagraph
+    } else {
+        -1
+    }
     val activeSpeakerName = if (isThisBookActiveInService) audioPlaybackState.activeSpeakerName else null
+    val activeBodyFontWeight = when (readerPrefs.fontWeight) {
+        ReaderFontWeight.LIGHT -> FontWeight.Light
+        ReaderFontWeight.REGULAR -> FontWeight.Normal
+        ReaderFontWeight.MEDIUM -> FontWeight.SemiBold
+        ReaderFontWeight.BOLD -> FontWeight.Bold
+    }
 
     val latestState by rememberUpdatedState(readerState)
     val latestSpeakingIdx by rememberUpdatedState(speakingParagraphIndex)
     val latestTrackedPara by rememberUpdatedState(currentTrackedParagraphIndex)
 
-    // Resolve paper & ink colors from selected theme (solid archival papers, Dark Night, or textured image papers)
+    // Màu nền trơn đồng nhất (không hoa văn / vân giấy) + màu chữ đen đậm độ tương phản cao #0D0D0D
     val isDarkReaderPaper = readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT
     val paperBg = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.BOOK_BROWN -> ReaderBrownPaper
@@ -432,42 +459,12 @@ fun BookReaderScreen(
         ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFFDFD2B8)
         ReaderPaperTheme.OLD_BOOK_PAPER -> Color(0xFFE2D3B8)
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0xFFECE3CE)
-        ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFD5B176)
+        ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFD9BE8C)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFF2EBDC)
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFDDC397)
     }
-    val paperBackgroundDrawableRes: Int? = when (readerPrefs.paperTheme) {
-        ReaderPaperTheme.VINTAGE_FLORAL -> R.drawable.bg_reader_vintage_floral
-        ReaderPaperTheme.OLD_BOOK_PAPER -> R.drawable.img_paper_old_book
-        ReaderPaperTheme.YELLOWED_BOOK_PAPER -> R.drawable.img_paper_yellowed_book
-        ReaderPaperTheme.AGED_BOOK_PAPER -> R.drawable.img_paper_aged_book
-        ReaderPaperTheme.MULBERRY_BOOK_PAPER -> R.drawable.img_paper_mulberry_book
-        ReaderPaperTheme.ANTIQUE_PARCHMENT -> R.drawable.img_paper_antique_parchment
-        else -> null
-    }
-    val paperBackgroundScale = ContentScale.Crop
-    val paperReadabilityVeil = when (readerPrefs.paperTheme) {
-        ReaderPaperTheme.VINTAGE_FLORAL -> Color(0x14F8F2E4)
-        ReaderPaperTheme.OLD_BOOK_PAPER -> Color(0x14FFF9EE)
-        ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0x0CFDF8EB)
-        ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0x22FFF6E3)
-        ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0x0EFFFDF7)
-        ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0x1AFDF4E2)
-        else -> Color.Transparent
-    }
-    val inkColor = when (readerPrefs.paperTheme) {
-        ReaderPaperTheme.BOOK_BROWN -> ReaderBrownInk
-        ReaderPaperTheme.WARM_CREAM -> ReaderCreamInk
-        ReaderPaperTheme.PURE_WHITE -> ReaderWhiteInk
-        ReaderPaperTheme.DARK_NIGHT -> ReaderDarkInk
-        ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFF282017)
-        ReaderPaperTheme.OLD_BOOK_PAPER -> Color(0xFF23180E)
-        ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0xFF241D14)
-        ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFF221408)
-        ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFF1F1912)
-        ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFF2C2318)
-    }
-    val subtleInk = inkColor.copy(alpha = 0.62f)
+    val inkColor = if (isDarkReaderPaper) ReaderDarkInk else Color(0xFF0D0D0D)
+    val subtleInk = inkColor.copy(alpha = 0.68f)
     val subtleSurface = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.BOOK_BROWN -> Color(0xFFDFD3BE)
         ReaderPaperTheme.WARM_CREAM -> Color(0xFFEBE0C8)
@@ -476,7 +473,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFFD6C7AA)
         ReaderPaperTheme.OLD_BOOK_PAPER -> Color(0xFFD7C5A5)
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0xFFE2D7BE)
-        ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFC9A366)
+        ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFCCA974)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFE6DEC9)
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFD2B587)
     }
@@ -506,14 +503,15 @@ fun BookReaderScreen(
         }
     }
 
-    fun playFromParagraph(paraIdx: Int) {
+    fun playFromParagraph(paraIdx: Int, charOffset: Int = 0) {
         val bookId = readerState.book?.id ?: return
         requestNotifPermissionIfNeeded()
         BookAudioPlaybackService.playAt(
             context = context,
             bookId = bookId,
             chapterIndex = readerState.currentChapterIndex,
-            paragraphIndex = paraIdx.coerceAtLeast(0)
+            paragraphIndex = paraIdx.coerceAtLeast(0),
+            charOffset = charOffset.coerceAtLeast(0)
         )
     }
 
@@ -524,27 +522,20 @@ fun BookReaderScreen(
     }
 
     /**
-     * Khóa tuyệt đối việc chạm vào chữ làm tự kích hoạt giọng đọc:
-     * - Khi chưa chủ động bật nút Nghe (Headphones): chạm bất kỳ đoạn văn nào chỉ ẩn/hiện thanh công cụ,
-     *   tuyệt đối KHÔNG tự phát giọng đọc TTS.
-     * - Chỉ sau khi người dùng chủ động nhấn nút Nghe (hoặc đang phát âm thanh): chạm vào đoạn văn nào
-     *   sẽ chuyển và đọc tiếp ngay từ đoạn đó.
-     * - Nhấn giữ đoạn văn: mở tùy chọn Đánh dấu trang / Thêm ghi chú (KHÔNG tự phát giọng đọc).
+     * Khóa tuyệt đối việc chạm vào chữ làm tự kích hoạt giọng đọc khi chưa bật nút Nghe.
+     * Khi trình đọc giọng nói đang bật: chạm vào BẤT KỲ từ nào (đầu, giữa hay cuối đoạn) sẽ lập tức
+     * chuyển giọng đọc và vệt sáng từng chữ sang đúng vị trí từ vừa chạm trở đi (không nhảy về đầu đoạn).
      */
-    fun handleParagraphTap(paraIdx: Int) {
+    fun handleParagraphTap(paraIdx: Int, charOffsetInParagraph: Int = 0) {
         if (showAppearancePopover) {
             showAppearancePopover = false
             return
         }
         val ttsExplicitlyEnabled = isTtsReadingModeActive || showAudioBar || isPlayingAudio
         if (ttsExplicitlyEnabled) {
-            if (paraIdx == speakingParagraphIndex && isPlayingAudio) {
-                showTopChrome = !showTopChrome
-            } else {
-                showAudioBar = true
-                isTtsReadingModeActive = true
-                playFromParagraph(paraIdx)
-            }
+            showAudioBar = true
+            isTtsReadingModeActive = true
+            playFromParagraph(paraIdx, charOffset = charOffsetInParagraph.coerceAtLeast(0))
         } else {
             showTopChrome = !showTopChrome
         }
@@ -872,7 +863,7 @@ fun BookReaderScreen(
                                 start = pageMarginDp,
                                 end = pageMarginDp,
                                 top = 20.dp,
-                                bottom = 92.dp
+                                bottom = if (showAudioBar) 148.dp else 112.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
                         ) {
@@ -917,6 +908,7 @@ fun BookReaderScreen(
                                         translationMode = readerPrefs.translationMode,
                                         isPendingTranslation = isPendingTrans,
                                         fontSize = fontSize,
+                                        fontWeight = activeBodyFontWeight,
                                         lineHeightMultiplier = readerPrefs.lineHeightMultiplier,
                                         lineHeightSp = lineHeightSp,
                                         letterSpacingSp = letterSpacingSp,
@@ -924,7 +916,11 @@ fun BookReaderScreen(
                                         inkColor = inkColor,
                                         highlighted = isSpeakingThis,
                                         activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
-                                        onClick = { handleParagraphTap(index) },
+                                        activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
+                                        activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
+                                        sliceStartCharInParagraph = 0,
+                                        isDarkPaper = isDarkReaderPaper,
+                                        onClickAtCharOffset = { charOff -> handleParagraphTap(index, charOff) },
                                         onLongClick = { handleParagraphLongPress(index) }
                                     )
                                 }
@@ -958,6 +954,7 @@ fun BookReaderScreen(
                             viewportWidthDp,
                             viewportHeightDp,
                             readerPrefs.fontId,
+                            readerPrefs.fontWeight,
                             readerPrefs.fontSizeSp,
                             readerPrefs.pageMarginDp,
                             readerPrefs.lineHeightMultiplier,
@@ -969,6 +966,7 @@ fun BookReaderScreen(
                                 viewportHeightDp = viewportHeightDp,
                                 marginDp = readerPrefs.pageMarginDp,
                                 fontSizeSp = readerPrefs.fontSizeSp,
+                                fontWeight = readerPrefs.fontWeight,
                                 lineHeightMultiplier = readerPrefs.lineHeightMultiplier,
                                 letterSpacingSp = readerPrefs.letterSpacingSp,
                                 translationMode = readerPrefs.translationMode,
@@ -1115,7 +1113,7 @@ fun BookReaderScreen(
                                                 start = pageMarginDp,
                                                 end = pageMarginDp,
                                                 top = 20.dp,
-                                                bottom = 8.dp
+                                                bottom = 26.dp
                                             ),
                                         verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
                                     ) {
@@ -1133,6 +1131,7 @@ fun BookReaderScreen(
                                             )
                                         }
 
+                                        val ttsTapActive = isTtsReadingModeActive || showAudioBar || isPlayingAudio
                                         renderedPage.slices.forEach { slice ->
                                             val imageEntry = remember(slice.text) {
                                                 ReaderMediaToken.parseImageParagraph(slice.text)
@@ -1159,6 +1158,7 @@ fun BookReaderScreen(
                                                     translationMode = readerPrefs.translationMode,
                                                     isPendingTranslation = isPendingTrans,
                                                     fontSize = fontSize,
+                                                    fontWeight = activeBodyFontWeight,
                                                     lineHeightMultiplier = readerPrefs.lineHeightMultiplier,
                                                     lineHeightSp = lineHeightSp,
                                                     letterSpacingSp = letterSpacingSp,
@@ -1166,13 +1166,32 @@ fun BookReaderScreen(
                                                     inkColor = inkColor,
                                                     highlighted = isSpeakingThis,
                                                     activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
-                                                    onClick = { handleParagraphTap(slice.paragraphIndex) },
+                                                    activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
+                                                    activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
+                                                    sliceStartCharInParagraph = slice.startCharInParagraph,
+                                                    isDarkPaper = isDarkReaderPaper,
+                                                    onClickAtCharOffset = { localOffset ->
+                                                        handleParagraphTap(
+                                                            slice.paragraphIndex,
+                                                            slice.startCharInParagraph + localOffset
+                                                        )
+                                                    },
                                                     onLongClick = { handleParagraphLongPress(slice.paragraphIndex) },
-                                                    onPagedTapZone = { tapFraction ->
-                                                        when {
-                                                            tapFraction < 0.30f -> turnToPreviousPage()
-                                                            tapFraction > 0.70f -> turnToNextPage()
-                                                            else -> handleParagraphTap(slice.paragraphIndex)
+                                                    onPagedTapZone = { tapFraction, localOffset ->
+                                                        if (ttsTapActive) {
+                                                            handleParagraphTap(
+                                                                slice.paragraphIndex,
+                                                                slice.startCharInParagraph + localOffset
+                                                            )
+                                                        } else {
+                                                            when {
+                                                                tapFraction < 0.30f -> turnToPreviousPage()
+                                                                tapFraction > 0.70f -> turnToNextPage()
+                                                                else -> handleParagraphTap(
+                                                                    slice.paragraphIndex,
+                                                                    slice.startCharInParagraph + localOffset
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 )
@@ -1182,11 +1201,12 @@ fun BookReaderScreen(
                                 }
                             }
 
-                            // Compact Tap-Page Indicator + Prev/Next Chapter pills on edge pages
+                            // Compact Tap-Page Indicator + Prev/Next Chapter pills on edge pages (tách biệt rõ phía dưới vùng chữ)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    .background(paperBg)
+                                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1551,6 +1571,7 @@ fun BookReaderScreen(
                         detectedSourceLanguageName = readerState.detectedSourceLanguageName,
                         onSelectTranslationMode = onSelectTranslationMode,
                         onSelectFont = onSelectFont,
+                        onSelectFontWeight = onSelectFontWeight,
                         onSetFontSize = onSetFontSize,
                         onDecreaseFont = { onAdjustFontSize(-1f) },
                         onIncreaseFont = { onAdjustFontSize(1f) },
@@ -1664,15 +1685,19 @@ fun BookReaderScreen(
     // 6. iOS Audio Settings Sheet (Narrator, All Voices + Pitch Lưu/Reset, Scan 7 Characters -> OK, Ambient Sound)
     if (showAudioSettingsSheet) {
         val audioSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val audioInk = neoInkBorderColor()
         ModalBottomSheet(
             onDismissRequest = {
                 showAudioSettingsSheet = false
                 onHideCharacterPicker()
             },
             sheetState = audioSheetState,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             containerColor = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onSurface
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(color = audioInk.copy(alpha = 0.45f))
+            }
         ) {
             val currentDensity = LocalDensity.current
             CompositionLocalProvider(
@@ -1804,23 +1829,22 @@ fun BookReaderScreen(
         }
     }
 
-    // 6.5 Cửa sổ trượt từ dưới lên "Sửa cách đọc" (Pronunciation Dictionary)
+    // 6.5 Cửa sổ trượt từ dưới lên "Sửa cách đọc" (Pronunciation Dictionary — Neo-brutalist Raised Block)
     if (showPronunciationSheet) {
         val pronunciationSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val isDarkSheet = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.red < 0.25f
-        val sheetContainerColor = if (isDarkSheet) Color(0xFF18181B) else Color(0xFFF2F2F7)
+        val pronInk = neoInkBorderColor()
         ModalBottomSheet(
             onDismissRequest = {
                 BookAudioPlaybackService.stopPreview(context)
                 showPronunciationSheet = false
             },
             sheetState = pronunciationSheetState,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = sheetContainerColor,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onSurface,
             dragHandle = {
                 BottomSheetDefaults.DragHandle(
-                    color = if (isDarkSheet) Color(0xFF52525B) else Color(0xFFC7C7CC)
+                    color = pronInk.copy(alpha = 0.45f)
                 )
             }
         ) {
@@ -2208,6 +2232,7 @@ private fun ReaderParagraphBox(
     translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF,
     isPendingTranslation: Boolean = false,
     fontSize: Float,
+    fontWeight: FontWeight = FontWeight.Normal,
     lineHeightMultiplier: Float = 1.56f,
     lineHeightSp: androidx.compose.ui.unit.TextUnit,
     letterSpacingSp: androidx.compose.ui.unit.TextUnit,
@@ -2215,16 +2240,21 @@ private fun ReaderParagraphBox(
     inkColor: Color,
     highlighted: Boolean,
     activeSentenceText: String? = null,
-    onClick: () -> Unit,
+    activeWordStartInParagraph: Int = -1,
+    activeWordEndInParagraph: Int = -1,
+    sliceStartCharInParagraph: Int = 0,
+    isDarkPaper: Boolean = false,
+    onClickAtCharOffset: (charOffsetInSlice: Int) -> Unit,
     onLongClick: (() -> Unit)? = null,
-    onPagedTapZone: ((tapFraction: Float) -> Unit)? = null
+    onPagedTapZone: ((tapFraction: Float, charOffsetInSlice: Int) -> Unit)? = null
 ) {
-    val highlightBg = if (highlighted) {
-        IosBlue.copy(alpha = 0.08f)
+    // Vệt sáng từng chữ sắc nét (tông vàng hổ phách nổi bật trên cả nền sáng và nền tối), không tô đen/xanh cả đoạn
+    val wordHighlightBg = if (isDarkPaper) {
+        Color(0x78F5B82E)
     } else {
-        Color.Transparent
+        Color(0x7AF5B82E)
     }
-    val sentenceHighlightBg = IosOrange.copy(alpha = 0.34f)
+    val fallbackSentenceHighlightBg = IosOrange.copy(alpha = 0.24f)
 
     // Xác định đoạn văn bản sẽ áp dụng tô sáng TTS:
     // - Tắt: tô sáng trên văn bản gốc
@@ -2240,86 +2270,139 @@ private fun ReaderParagraphBox(
         else -> effectiveSingleText
     }
 
-    val annotated = remember(highlightTargetText, highlighted, activeSentenceText, sentenceHighlightBg) {
-        if (!highlighted || activeSentenceText.isNullOrBlank()) {
+    val annotated = remember(
+        highlightTargetText,
+        highlighted,
+        activeSentenceText,
+        activeWordStartInParagraph,
+        activeWordEndInParagraph,
+        sliceStartCharInParagraph,
+        wordHighlightBg,
+        fallbackSentenceHighlightBg
+    ) {
+        if (!highlighted || highlightTargetText.isEmpty()) {
             null
         } else {
-            val matchRange = findActiveSentenceRange(highlightTargetText, activeSentenceText)
-            if (matchRange != null) {
-                buildAnnotatedString {
-                    append(highlightTargetText)
-                    addStyle(
-                        style = SpanStyle(
-                            background = sentenceHighlightBg,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        start = matchRange.first,
-                        end = matchRange.last + 1
-                    )
+            val localWordStart = activeWordStartInParagraph - sliceStartCharInParagraph
+            val localWordEnd = activeWordEndInParagraph - sliceStartCharInParagraph
+            if (activeWordStartInParagraph >= 0 &&
+                localWordEnd > localWordStart &&
+                localWordStart < highlightTargetText.length &&
+                localWordEnd > 0
+            ) {
+                val safeStart = localWordStart.coerceIn(0, highlightTargetText.length)
+                val safeEnd = localWordEnd.coerceIn(safeStart, highlightTargetText.length)
+                if (safeEnd > safeStart) {
+                    buildAnnotatedString {
+                        append(highlightTargetText)
+                        addStyle(
+                            style = SpanStyle(
+                                background = wordHighlightBg,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            start = safeStart,
+                            end = safeEnd
+                        )
+                    }
+                } else {
+                    null
+                }
+            } else if (!activeSentenceText.isNullOrBlank()) {
+                val matchRange = findActiveSentenceRange(highlightTargetText, activeSentenceText)
+                if (matchRange != null) {
+                    buildAnnotatedString {
+                        append(highlightTargetText)
+                        addStyle(
+                            style = SpanStyle(
+                                background = fallbackSentenceHighlightBg,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            start = matchRange.first,
+                            end = matchRange.last + 1
+                        )
+                    }
+                } else {
+                    null
                 }
             } else {
                 null
             }
         }
     }
+
     val latestOnPagedTapZone by rememberUpdatedState(onPagedTapZone)
+    val latestOnClickAtCharOffset by rememberUpdatedState(onClickAtCharOffset)
     val latestOnLongClick by rememberUpdatedState(onLongClick)
-    val interactionModifier = if (onPagedTapZone != null) {
-        Modifier.pointerInput(Unit) {
-            detectTapGestures(
-                onTap = { offset ->
-                    val w = size.width.coerceAtLeast(1).toFloat()
-                    latestOnPagedTapZone?.invoke((offset.x / w).coerceIn(0f, 1f))
-                },
-                onLongPress = {
-                    latestOnLongClick?.invoke()
-                }
-            )
-        }
-    } else {
-        Modifier.combinedClickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onClick,
-            onLongClick = onLongClick
-        )
+
+    var primaryTextLayout by remember(effectiveSingleText) { mutableStateOf<TextLayoutResult?>(null) }
+    var bilingualViTextLayout by remember(translatedText) { mutableStateOf<TextLayoutResult?>(null) }
+
+    fun resolveTapCharOffset(layout: TextLayoutResult?, tapOffset: Offset, targetLen: Int): Int {
+        if (layout == null || targetLen <= 0) return 0
+        return runCatching {
+            layout.getOffsetForPosition(tapOffset).coerceIn(0, targetLen - 1)
+        }.getOrDefault(0)
     }
 
     if (translationMode == ReaderTranslationMode.BILINGUAL) {
         val viFontSize = (fontSize * 0.88f).coerceAtLeast(12f)
         val viLineHeightSp = (viFontSize * lineHeightMultiplier).sp
-        val viInk = inkColor.copy(alpha = 0.78f)
+        val viInk = inkColor.copy(alpha = 0.86f)
         val hasVietnamese = !translatedText.isNullOrBlank()
         val viAccentColor = if (highlighted) IosBlue.copy(alpha = 0.85f) else IosBlue.copy(alpha = 0.36f)
 
+        val bilingualTapModifier = Modifier.pointerInput(Unit) {
+            detectTapGestures(
+                onTap = { offset ->
+                    val charOffset = resolveTapCharOffset(bilingualViTextLayout, offset, translatedText.orEmpty().length)
+                    if (latestOnPagedTapZone != null) {
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        latestOnPagedTapZone?.invoke((offset.x / w).coerceIn(0f, 1f), charOffset)
+                    } else {
+                        latestOnClickAtCharOffset(charOffset)
+                    }
+                },
+                onLongPress = { latestOnLongClick?.invoke() }
+            )
+        }
+
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(interactionModifier),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            // Đoạn gốc ngoại ngữ phía trên (không tô sáng khi TTS đang đọc phần dịch song ngữ)
+            // Đoạn gốc ngoại ngữ phía trên
             Text(
                 text = text,
                 fontSize = fontSize.sp,
+                fontWeight = fontWeight,
                 lineHeight = lineHeightSp,
                 letterSpacing = letterSpacingSp,
                 fontFamily = fontFamily,
                 color = inkColor,
-                textAlign = TextAlign.Justify
+                textAlign = TextAlign.Justify,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                if (latestOnPagedTapZone != null) {
+                                    val w = size.width.coerceAtLeast(1).toFloat()
+                                    latestOnPagedTapZone?.invoke((offset.x / w).coerceIn(0f, 1f), 0)
+                                } else {
+                                    latestOnClickAtCharOffset(0)
+                                }
+                            },
+                            onLongPress = { latestOnLongClick?.invoke() }
+                        )
+                    }
             )
 
-            // Đoạn dịch Tiếng Việt song song ngay bên dưới (cỡ nhỏ hơn ~12%, màu dịu hơn, tô sáng TTS chính xác)
+            // Đoạn dịch Tiếng Việt song song ngay bên dưới (chạm đúng từng chữ để đọc tiếp từ từ đó)
             if (hasVietnamese) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(highlightBg)
-                        .padding(
-                            horizontal = if (highlighted) 8.dp else 2.dp,
-                            vertical = if (highlighted) 5.dp else 1.dp
-                        ),
+                        .padding(horizontal = 2.dp, vertical = 1.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
@@ -2334,23 +2417,31 @@ private fun ReaderParagraphBox(
                         Text(
                             text = annotated,
                             fontSize = viFontSize.sp,
+                            fontWeight = fontWeight,
                             lineHeight = viLineHeightSp,
                             letterSpacing = letterSpacingSp,
                             fontFamily = fontFamily,
                             color = viInk,
                             textAlign = TextAlign.Justify,
-                            modifier = Modifier.weight(1f)
+                            onTextLayout = { bilingualViTextLayout = it },
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(bilingualTapModifier)
                         )
                     } else {
                         Text(
                             text = translatedText.orEmpty(),
                             fontSize = viFontSize.sp,
+                            fontWeight = fontWeight,
                             lineHeight = viLineHeightSp,
                             letterSpacing = letterSpacingSp,
                             fontFamily = fontFamily,
                             color = viInk,
                             textAlign = TextAlign.Justify,
-                            modifier = Modifier.weight(1f)
+                            onTextLayout = { bilingualViTextLayout = it },
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(bilingualTapModifier)
                         )
                     }
                 }
@@ -2374,38 +2465,49 @@ private fun ReaderParagraphBox(
         inkColor
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(highlightBg)
-            .then(interactionModifier)
-            .padding(
-                horizontal = if (highlighted) 8.dp else 0.dp,
-                vertical = if (highlighted) 5.dp else 0.dp
-            )
-    ) {
-        if (annotated != null) {
-            Text(
-                text = annotated,
-                fontSize = fontSize.sp,
-                lineHeight = lineHeightSp,
-                letterSpacing = letterSpacingSp,
-                fontFamily = fontFamily,
-                color = effectiveInk,
-                textAlign = TextAlign.Justify
-            )
-        } else {
-            Text(
-                text = effectiveSingleText,
-                fontSize = fontSize.sp,
-                lineHeight = lineHeightSp,
-                letterSpacing = letterSpacingSp,
-                fontFamily = fontFamily,
-                color = effectiveInk,
-                textAlign = TextAlign.Justify
+    val textTapModifier = Modifier
+        .fillMaxWidth()
+        .pointerInput(Unit) {
+            detectTapGestures(
+                onTap = { offset ->
+                    val charOffset = resolveTapCharOffset(primaryTextLayout, offset, effectiveSingleText.length)
+                    if (latestOnPagedTapZone != null) {
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        latestOnPagedTapZone?.invoke((offset.x / w).coerceIn(0f, 1f), charOffset)
+                    } else {
+                        latestOnClickAtCharOffset(charOffset)
+                    }
+                },
+                onLongPress = { latestOnLongClick?.invoke() }
             )
         }
+
+    if (annotated != null) {
+        Text(
+            text = annotated,
+            fontSize = fontSize.sp,
+            fontWeight = fontWeight,
+            lineHeight = lineHeightSp,
+            letterSpacing = letterSpacingSp,
+            fontFamily = fontFamily,
+            color = effectiveInk,
+            textAlign = TextAlign.Justify,
+            onTextLayout = { primaryTextLayout = it },
+            modifier = textTapModifier
+        )
+    } else {
+        Text(
+            text = effectiveSingleText,
+            fontSize = fontSize.sp,
+            fontWeight = fontWeight,
+            lineHeight = lineHeightSp,
+            letterSpacing = letterSpacingSp,
+            fontFamily = fontFamily,
+            color = effectiveInk,
+            textAlign = TextAlign.Justify,
+            onTextLayout = { primaryTextLayout = it },
+            modifier = textTapModifier
+        )
     }
 }
 
@@ -3220,6 +3322,7 @@ private fun IosReaderAppearancePopover(
     detectedSourceLanguageName: String?,
     onSelectTranslationMode: (ReaderTranslationMode) -> Unit,
     onSelectFont: (String) -> Unit,
+    onSelectFontWeight: (ReaderFontWeight) -> Unit,
     onSetFontSize: (Float) -> Unit,
     onDecreaseFont: () -> Unit,
     onIncreaseFont: () -> Unit,
@@ -3245,8 +3348,8 @@ private fun IosReaderAppearancePopover(
 
     Box(
         modifier = Modifier
-            .width(264.dp)
-            .heightIn(max = 468.dp)
+            .width(272.dp)
+            .heightIn(max = 500.dp)
             .padding(end = 4.dp, bottom = 4.dp)
             .neoHardOffsetShadow(
                 cornerRadius = 16.dp,
@@ -3270,31 +3373,31 @@ private fun IosReaderAppearancePopover(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 0. Chọn Font chữ (Dropdown hiện toàn bộ font tích hợp + font đã nhập)
+            // 0. Chọn Font chữ (Mở khung danh sách cuộn dọc độc lập mượt mà qua toàn bộ font)
             var fontMenuExpanded by remember { mutableStateOf(false) }
             val allFontOptions = remember(customFonts) { ReaderFontRegistry.allFontOptions(customFonts) }
             val currentFontName = remember(prefs.fontId, customFonts) {
                 ReaderFontRegistry.findFontDisplayName(prefs.fontId, customFonts)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Font chữ",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk
-                )
-                Box {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Font chữ",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryInk
+                    )
                     NeoBrutalistPressBox(
-                        onClick = { fontMenuExpanded = true },
+                        onClick = { fontMenuExpanded = !fontMenuExpanded },
                         isPill = true,
                         shadowOffset = 2.dp,
                         pressDepth = 1.5.dp,
                         borderWidth = 1.5.dp,
-                        containerColor = trayBg,
+                        containerColor = if (fontMenuExpanded) IosBlue else trayBg,
                         borderColor = inkBorder,
                         shadowColor = hardShadow,
                         modifier = Modifier.testTag("reader_font_family_selector")
@@ -3308,77 +3411,172 @@ private fun IosReaderAppearancePopover(
                                 text = currentFontName,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = IosBlue,
+                                color = if (fontMenuExpanded) Color.White else IosBlue,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 112.dp)
+                                modifier = Modifier.widthIn(max = 120.dp)
                             )
                             Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                imageVector = if (fontMenuExpanded) {
+                                    Icons.Rounded.KeyboardArrowUp
+                                } else {
+                                    Icons.Rounded.KeyboardArrowDown
+                                },
                                 contentDescription = "Chọn font chữ",
-                                tint = IosBlue,
+                                tint = if (fontMenuExpanded) Color.White else IosBlue,
                                 modifier = Modifier.size(14.dp)
                             )
                         }
                     }
+                }
 
-                    Neo3DDropdownMenu(
-                        expanded = fontMenuExpanded,
-                        onDismissRequest = { fontMenuExpanded = false },
-                        containerColor = cardBg,
-                        borderColor = inkBorder,
-                        shadowColor = hardShadow,
-                        modifier = Modifier.heightIn(max = 320.dp)
+                AnimatedVisibility(visible = fontMenuExpanded) {
+                    val fontListScrollLock = remember {
+                        object : NestedScrollConnection {
+                            override fun onPostScroll(
+                                consumed: Offset,
+                                available: Offset,
+                                source: NestedScrollSource
+                            ): Offset = available
+
+                            override suspend fun onPostFling(
+                                consumed: Velocity,
+                                available: Velocity
+                            ): Velocity = available
+                        }
+                    }
+                    val fontTrayShape = RoundedCornerShape(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 216.dp)
+                            .clip(fontTrayShape)
+                            .background(trayBg)
+                            .border(1.2.dp, inkBorder, fontTrayShape)
+                            .nestedScroll(fontListScrollLock)
                     ) {
-                        allFontOptions.forEach { fontOpt ->
-                            val selected = prefs.fontId == fontOpt.id
-                            val itemFamily = remember(fontOpt.id, customFonts) {
-                                ReaderFontRegistry.resolveFontFamily(fontOpt.id, customFonts)
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(1.dp)
-                                        ) {
-                                            Text(
-                                                text = fontOpt.displayName,
-                                                fontSize = 12.5.sp,
-                                                fontFamily = itemFamily,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) IosBlue else primaryInk,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = fontOpt.subtitle,
-                                                fontSize = 9.5.sp,
-                                                color = secondaryInk,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (selected) {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = IosBlue,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    fontMenuExpanded = false
-                                    onSelectFont(fontOpt.id)
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 216.dp)
+                                .testTag("reader_font_scroll_list"),
+                            contentPadding = PaddingValues(vertical = 4.dp)
+                        ) {
+                            itemsIndexed(
+                                items = allFontOptions,
+                                key = { _, opt -> opt.id }
+                            ) { idx, fontOpt ->
+                                val selected = prefs.fontId == fontOpt.id
+                                val itemFamily = remember(fontOpt.id, customFonts) {
+                                    ReaderFontRegistry.resolveFontFamily(fontOpt.id, customFonts)
                                 }
-                            )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onSelectFont(fontOpt.id)
+                                        }
+                                        .background(if (selected) IosBlue.copy(alpha = 0.12f) else Color.Transparent)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        .testTag("reader_font_option_${fontOpt.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = fontOpt.displayName,
+                                            fontSize = 12.5.sp,
+                                            fontFamily = itemFamily,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) IosBlue else primaryInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = fontOpt.subtitle,
+                                            fontSize = 9.5.sp,
+                                            color = secondaryInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (selected) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Đang chọn",
+                                            tint = IosBlue,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                                if (idx < allFontOptions.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        thickness = 0.6.dp,
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 0a. Độ đậm chữ (Font Weight): Mảnh / Thường / Đậm vừa / Đậm
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Độ đậm chữ",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ReaderFontWeight.entries.forEach { weightOpt ->
+                        val selected = prefs.fontWeight == weightOpt
+                        val previewWeight = when (weightOpt) {
+                            ReaderFontWeight.LIGHT -> FontWeight.Light
+                            ReaderFontWeight.REGULAR -> FontWeight.Normal
+                            ReaderFontWeight.MEDIUM -> FontWeight.SemiBold
+                            ReaderFontWeight.BOLD -> FontWeight.Bold
+                        }
+                        NeoBrutalistPressBox(
+                            onClick = { onSelectFontWeight(weightOpt) },
+                            cornerRadius = 8.dp,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = if (selected) 1.8.dp else 1.2.dp,
+                            containerColor = if (selected) IosBlue else trayBg,
+                            borderColor = inkBorder,
+                            shadowColor = hardShadow,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .testTag("reader_font_weight_${weightOpt.storageKey}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = weightOpt.label,
+                                    fontSize = 10.sp,
+                                    fontWeight = previewWeight,
+                                    color = if (selected) Color.White else primaryInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -3824,15 +4022,16 @@ private fun IosReaderAppearancePopover(
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
 
-            // 6. Paper Color (4 square 3D paper cards: Nâu sách cũ, Vàng ngả, Trắng ngà, Nền tối)
+            // 6. Màu nền trơn đồng nhất (không hoa văn / vân giấy, dịu mắt & tương phản cao)
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(
-                    text = "Màu nền giấy",
+                    text = "Màu nền đọc",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk
                 )
 
+                val deepBlackInk = Color(0xFF0D0D0D)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3841,10 +4040,9 @@ private fun IosReaderAppearancePopover(
                     PaperSwatchSquareCard(
                         color = ReaderBrownPaper,
                         label = "Cổ điển",
-                        labelInk = ReaderBrownInk,
-                        paperThemePreview = ReaderPaperTheme.BOOK_BROWN,
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.BOOK_BROWN,
-                        contentDescription = "Giấy cổ điển (Sepia Parchment)",
+                        contentDescription = "Nền cổ điển",
                         tag = "paper_theme_brown",
                         onClick = { onSelectTheme(ReaderPaperTheme.BOOK_BROWN) },
                         modifier = Modifier.weight(1f)
@@ -3852,10 +4050,9 @@ private fun IosReaderAppearancePopover(
                     PaperSwatchSquareCard(
                         color = ReaderCreamPaper,
                         label = "Vàng ấm",
-                        labelInk = ReaderCreamInk,
-                        paperThemePreview = ReaderPaperTheme.WARM_CREAM,
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.WARM_CREAM,
-                        contentDescription = "Giấy vàng ấm (Warm Vintage)",
+                        contentDescription = "Nền vàng ấm",
                         tag = "paper_theme_cream",
                         onClick = { onSelectTheme(ReaderPaperTheme.WARM_CREAM) },
                         modifier = Modifier.weight(1f)
@@ -3863,10 +4060,9 @@ private fun IosReaderAppearancePopover(
                     PaperSwatchSquareCard(
                         color = ReaderWhitePaper,
                         label = "Ngà sáng",
-                        labelInk = ReaderWhiteInk,
-                        paperThemePreview = ReaderPaperTheme.PURE_WHITE,
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.PURE_WHITE,
-                        contentDescription = "Giấy ngà sáng (Soft Ivory)",
+                        contentDescription = "Nền ngà sáng",
                         tag = "paper_theme_white",
                         onClick = { onSelectTheme(ReaderPaperTheme.PURE_WHITE) },
                         modifier = Modifier.weight(1f)
@@ -3875,7 +4071,6 @@ private fun IosReaderAppearancePopover(
                         color = ReaderDarkPaper,
                         label = "Tối",
                         labelInk = ReaderDarkInk,
-                        paperThemePreview = ReaderPaperTheme.DARK_NIGHT,
                         selected = prefs.paperTheme == ReaderPaperTheme.DARK_NIGHT,
                         contentDescription = "Chế độ nền tối",
                         tag = "paper_theme_dark",
@@ -3884,76 +4079,75 @@ private fun IosReaderAppearancePopover(
                     )
                 }
 
-                // Textured archival paper image templates (Giấy cũ, Ngả vàng, Sách tuổi, Dâu tằm, Giấy cổ hoa văn)
+                // Các tông màu giấy trơn bổ sung (loại bỏ hoàn toàn hoa văn / ảnh nền)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PaperImageSwatchCard(
-                        drawableRes = R.drawable.img_paper_old_book,
+                    PaperSwatchSquareCard(
+                        color = Color(0xFFE2D3B8),
                         label = "Giấy cũ",
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.OLD_BOOK_PAPER,
-                        contentDescription = "Nền sách giấy cũ",
+                        contentDescription = "Nền màu giấy cũ trơn",
                         tag = "paper_theme_old_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.OLD_BOOK_PAPER) },
                         modifier = Modifier.weight(1f)
                     )
-                    PaperImageSwatchCard(
-                        drawableRes = R.drawable.img_paper_yellowed_book,
+                    PaperSwatchSquareCard(
+                        color = Color(0xFFECE3CE),
                         label = "Ngả vàng",
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.YELLOWED_BOOK_PAPER,
-                        contentDescription = "Nền sách ngả vàng",
+                        contentDescription = "Nền màu ngả vàng trơn",
                         tag = "paper_theme_yellowed_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.YELLOWED_BOOK_PAPER) },
                         modifier = Modifier.weight(1f)
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PaperImageSwatchCard(
-                        drawableRes = R.drawable.img_paper_aged_book,
+                    PaperSwatchSquareCard(
+                        color = Color(0xFFD9BE8C),
                         label = "Sách tuổi",
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.AGED_BOOK_PAPER,
-                        contentDescription = "Nền sách tuổi",
+                        contentDescription = "Nền màu sách tuổi trơn",
                         tag = "paper_theme_aged_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.AGED_BOOK_PAPER) },
                         modifier = Modifier.weight(1f)
                     )
-                    PaperImageSwatchCard(
-                        drawableRes = R.drawable.img_paper_mulberry_book,
-                        label = "Dâu tằm",
-                        selected = prefs.paperTheme == ReaderPaperTheme.MULBERRY_BOOK_PAPER,
-                        contentDescription = "Nền sách dâu tằm",
-                        tag = "paper_theme_mulberry_book",
-                        onClick = { onSelectTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
-                    )
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PaperImageSwatchCard(
-                        drawableRes = R.drawable.bg_reader_vintage_floral,
-                        label = "Giấy cổ hoa văn",
+                    PaperSwatchSquareCard(
+                        color = Color(0xFFF2EBDC),
+                        label = "Dâu tằm",
+                        labelInk = deepBlackInk,
+                        selected = prefs.paperTheme == ReaderPaperTheme.MULBERRY_BOOK_PAPER,
+                        contentDescription = "Nền màu dâu tằm trơn",
+                        tag = "paper_theme_mulberry_book",
+                        onClick = { onSelectTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PaperSwatchSquareCard(
+                        color = Color(0xFFDFD2B8),
+                        label = "Kem cổ",
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
-                        contentDescription = "Nền giấy cổ hoa văn",
+                        contentDescription = "Nền màu kem cổ trơn",
                         tag = "paper_theme_vintage_floral",
                         onClick = { onSelectTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
                         modifier = Modifier.weight(1f)
                     )
-                    PaperImageSwatchCard(
-                        drawableRes = R.drawable.img_paper_antique_parchment,
-                        label = "Giấy sách cổ",
+                    PaperSwatchSquareCard(
+                        color = Color(0xFFDDC397),
+                        label = "Sách cổ",
+                        labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
-                        contentDescription = "Nền giấy sách cổ",
+                        contentDescription = "Nền màu sách cổ trơn",
                         tag = "paper_theme_antique_parchment",
                         onClick = { onSelectTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
                         modifier = Modifier.weight(1f)
@@ -4063,8 +4257,7 @@ private fun PaperSwatchSquareCard(
     contentDescription: String,
     tag: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    paperThemePreview: ReaderPaperTheme? = null
+    modifier: Modifier = Modifier
 ) {
     NeoBrutalistPressBox(
         onClick = onClick,
@@ -4080,133 +4273,37 @@ private fun PaperSwatchSquareCard(
             .testTag(tag)
     ) {
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (paperThemePreview != null && paperThemePreview != ReaderPaperTheme.DARK_NIGHT) {
-                ReaderPaperBackgroundLayer(
-                    theme = paperThemePreview,
-                    modifier = Modifier.fillMaxSize(),
-                    showVignette = true
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(IosGreen)
-                            .border(1.2.dp, NeoInkLight, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = contentDescription,
-                            tint = Color.White,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                } else {
-                    Text(
-                        text = label,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = labelInk,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PaperImageSwatchCard(
-    drawableRes: Int,
-    label: String,
-    selected: Boolean,
-    contentDescription: String,
-    tag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    NeoBrutalistPressBox(
-        onClick = onClick,
-        cornerRadius = 9.dp,
-        shadowOffset = 2.dp,
-        pressDepth = 2.dp,
-        borderWidth = if (selected) 2.dp else 1.5.dp,
-        containerColor = Color(0xFFE5D2AE),
-        borderColor = neoInkBorderColor(),
-        shadowColor = neoHardShadowColor(),
-        modifier = modifier
-            .height(48.dp)
-            .testTag(tag)
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(id = drawableRes),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (drawableRes == R.drawable.img_paper_aged_book) {
-                            scaleX = 1.06f
-                            scaleY = 1.06f
-                        }
-                    }
-            )
-            // Soft bottom-center label pill so the paper texture stays clearly visible
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xD8FAF3E3))
-                    .border(1.dp, Color(0xFF3A2816), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(IosGreen)
+                        .border(1.2.dp, NeoInkLight, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(IosGreen)
-                                .border(1.dp, NeoInkLight, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(9.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = label,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF23160A),
-                        maxLines = 1,
-                        softWrap = false
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = contentDescription,
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
                     )
                 }
+            } else {
+                Text(
+                    text = label,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = labelInk,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -4262,24 +4359,24 @@ private fun ReaderTocNotebookDrawer(
 ) {
     var activeTab by remember { mutableStateOf(ReaderNavSheetTab.TOC) }
 
-    val sheetBg = if (isDarkPaper) Color(0xFF18181B) else Color(0xFFF7F7F8)
-    val pillSurface = if (isDarkPaper) Color(0xFF242428) else Color.White
-    val activePillBg = if (isDarkPaper) Color(0xFF36363D) else Color(0xFFF0F1F4)
-    val cardBg = if (isDarkPaper) Color(0xFF232327) else Color.White
-    val galleryTileBg = if (isDarkPaper) Color(0xFF28282E) else Color(0xFFE7E7EA)
-    val primaryInk = if (isDarkPaper) Color(0xFFF4F4F5) else Color(0xFF121214)
-    val secondaryInk = if (isDarkPaper) Color(0xFFA1A1AA) else Color(0xFF71717A)
-    val dividerColor = if (isDarkPaper) Color(0xFF2E2E33) else Color(0xFFE7E7EB)
+    val sheetBg = MaterialTheme.colorScheme.background
+    val cardBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+    val dividerColor = inkBorder.copy(alpha = 0.16f)
     val accentBurgundy = Color(0xFFA81E2B)
-    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
-    Surface(
-        shape = sheetShape,
-        color = sheetBg,
-        shadowElevation = 14.dp,
+    Box(
         modifier = Modifier
             .widthIn(max = 620.dp)
             .fillMaxSize()
+            .clip(sheetShape)
+            .background(sheetBg)
+            .border(width = 1.8.dp, color = inkBorder, shape = sheetShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -4292,7 +4389,7 @@ private fun ReaderTocNotebookDrawer(
                 .fillMaxSize()
                 .navigationBarsPadding()
         ) {
-            // Top subtle drag handle
+            // Top Neo-brutalist drag handle
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4301,25 +4398,25 @@ private fun ReaderTocNotebookDrawer(
             ) {
                 Box(
                     modifier = Modifier
-                        .width(38.dp)
-                        .height(4.dp)
+                        .width(42.dp)
+                        .height(4.5.dp)
                         .clip(CircleShape)
-                        .background(if (isDarkPaper) Color(0xFF45454C) else Color(0xFFD4D4D8))
+                        .background(inkBorder.copy(alpha = 0.42f))
                 )
             }
 
-            // Header: Book title + Circular X Close button
+            // Header: Book title + Circular Neo-brutalist X Close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                    .padding(start = 18.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = bookTitle.ifBlank { "Mục lục sách" },
-                    fontSize = 21.sp,
-                    lineHeight = 26.sp,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
                     letterSpacing = (-0.4).sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk,
@@ -4328,28 +4425,21 @@ private fun ReaderTocNotebookDrawer(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
-                Surface(
+                Ios3DCircleIconButton(
                     onClick = onClose,
-                    shape = CircleShape,
-                    color = pillSurface,
-                    shadowElevation = if (isDarkPaper) 0.dp else 3.dp,
-                    border = BorderStroke(0.7.dp, dividerColor),
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("reader_toc_close_button")
+                    size = 36.dp,
+                    modifier = Modifier.testTag("reader_toc_close_button")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Đóng bảng điều hướng",
-                            tint = primaryInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Đóng bảng điều hướng",
+                        tint = primaryInk,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
-            // 4-Tab Bar: Floating White Pill [Mục lục | Dấu trang N | Ghi chú N] + Circular Gallery Button
+            // 4-Tab Bar: Neo-brutalist Raised Pill [Mục lục | Dấu trang N | Ghi chú N] + Circular Gallery Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4357,26 +4447,34 @@ private fun ReaderTocNotebookDrawer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = pillSurface,
-                    shadowElevation = if (isDarkPaper) 0.dp else 4.dp,
-                    border = BorderStroke(0.7.dp, dividerColor),
+                val pillShape = RoundedCornerShape(999.dp)
+                Box(
                     modifier = Modifier
                         .weight(1f)
+                        .padding(end = 3.dp, bottom = 3.dp)
                         .height(44.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 999.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = hardShadow
+                        )
+                        .clip(pillShape)
+                        .background(trayBg)
+                        .border(1.5.dp, inkBorder, pillShape)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         ReaderNavPillTabItem(
                             label = "Mục lục",
                             count = null,
                             selected = activeTab == ReaderNavSheetTab.TOC,
-                            activeBg = activePillBg,
+                            inkBorder = inkBorder,
                             primaryInk = primaryInk,
                             secondaryInk = secondaryInk,
                             tag = "reader_toc_tab_chapters",
@@ -4387,7 +4485,7 @@ private fun ReaderTocNotebookDrawer(
                             label = "Dấu trang",
                             count = bookmarks.size,
                             selected = activeTab == ReaderNavSheetTab.BOOKMARKS,
-                            activeBg = activePillBg,
+                            inkBorder = inkBorder,
                             primaryInk = primaryInk,
                             secondaryInk = secondaryInk,
                             tag = "reader_toc_tab_bookmarks",
@@ -4398,7 +4496,7 @@ private fun ReaderTocNotebookDrawer(
                             label = "Ghi chú",
                             count = notes.size,
                             selected = activeTab == ReaderNavSheetTab.NOTES,
-                            activeBg = activePillBg,
+                            inkBorder = inkBorder,
                             primaryInk = primaryInk,
                             secondaryInk = secondaryInk,
                             tag = "reader_toc_tab_notes",
@@ -4408,26 +4506,21 @@ private fun ReaderTocNotebookDrawer(
                     }
                 }
 
-                // 4th Tab: Circular Hình ảnh (Gallery) Icon Button
+                // 4th Tab: Circular Neo-brutalist Hình ảnh (Gallery) Icon Button
                 val isImagesActive = activeTab == ReaderNavSheetTab.IMAGES
-                Surface(
+                Ios3DCircleIconButton(
                     onClick = { activeTab = ReaderNavSheetTab.IMAGES },
-                    shape = CircleShape,
-                    color = if (isImagesActive) accentBurgundy else pillSurface,
-                    shadowElevation = if (isDarkPaper) 0.dp else 4.dp,
-                    border = if (isImagesActive) null else BorderStroke(0.7.dp, dividerColor),
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("reader_toc_tab_images")
+                    size = 42.dp,
+                    highlighted = isImagesActive,
+                    highlightBg = IosOrange,
+                    modifier = Modifier.testTag("reader_toc_tab_images")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PhotoLibrary,
-                            contentDescription = "Hình ảnh trong sách (${illustrations.size})",
-                            tint = if (isImagesActive) Color.White else primaryInk,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoLibrary,
+                        contentDescription = "Hình ảnh trong sách (${illustrations.size})",
+                        tint = if (isImagesActive) NeoInkLight else primaryInk,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
 
@@ -4446,61 +4539,58 @@ private fun ReaderTocNotebookDrawer(
                                 .fillMaxSize()
                                 .testTag("reader_toc_list"),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             itemsIndexed(
                                 items = chapters,
                                 key = { _, c -> "toc_${c.index}" }
                             ) { idx, chapter ->
                                 val isCurrent = idx == currentChapterIndex
-                                Surface(
-                                    onClick = { onSelectChapter(idx) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isCurrent) {
-                                        accentBurgundy.copy(alpha = if (isDarkPaper) 0.24f else 0.10f)
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
+                                val itemShape = RoundedCornerShape(13.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 2.5.dp, bottom = 2.5.dp)
+                                        .neoHardOffsetShadow(
+                                            cornerRadius = 13.dp,
+                                            offsetX = 2.5.dp,
+                                            offsetY = 2.5.dp,
+                                            shadowColor = hardShadow
+                                        )
+                                        .clip(itemShape)
+                                        .background(if (isCurrent) IosOrange else cardBg)
+                                        .border(1.5.dp, inkBorder, itemShape)
+                                        .clickable { onSelectChapter(idx) }
                                 ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 13.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "${idx + 1}.",
-                                                fontSize = 12.5.sp,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (isCurrent) accentBurgundy else secondaryInk,
-                                                modifier = Modifier.width(30.dp)
-                                            )
-                                            Text(
-                                                text = chapter.title,
-                                                fontSize = 14.sp,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (isCurrent) accentBurgundy else primaryInk,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (isCurrent) {
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = "Chương đang đọc",
-                                                    tint = accentBurgundy,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                        if (!isCurrent && idx < chapters.lastIndex) {
-                                            HorizontalDivider(
-                                                modifier = Modifier.padding(horizontal = 12.dp),
-                                                thickness = 0.7.dp,
-                                                color = dividerColor
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}.",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isCurrent) NeoInkLight else secondaryInk,
+                                            modifier = Modifier.width(30.dp)
+                                        )
+                                        Text(
+                                            text = chapter.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (isCurrent) NeoInkLight else primaryInk,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isCurrent) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Chương đang đọc",
+                                                tint = NeoInkLight,
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }
@@ -4518,24 +4608,24 @@ private fun ReaderTocNotebookDrawer(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             item(key = "toggle_current_bookmark_btn") {
-                                Surface(
+                                NeoBrutalistPressBox(
                                     onClick = onToggleCurrentBookmark,
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isCurrentPositionBookmarked) {
-                                        accentBurgundy.copy(alpha = 0.12f)
-                                    } else {
-                                        cardBg
-                                    },
-                                    border = BorderStroke(
-                                        0.9.dp,
-                                        if (isCurrentPositionBookmarked) accentBurgundy.copy(alpha = 0.4f) else dividerColor
-                                    ),
+                                    isPill = false,
+                                    cornerRadius = 14.dp,
+                                    shadowOffset = 3.dp,
+                                    pressDepth = 2.dp,
+                                    borderWidth = 1.5.dp,
+                                    containerColor = if (isCurrentPositionBookmarked) IosOrange else cardBg,
+                                    borderColor = inkBorder,
+                                    shadowColor = hardShadow,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("reader_add_current_bookmark_button")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center
                                     ) {
@@ -4546,7 +4636,7 @@ private fun ReaderTocNotebookDrawer(
                                                 Icons.Rounded.BookmarkBorder
                                             },
                                             contentDescription = null,
-                                            tint = accentBurgundy,
+                                            tint = if (isCurrentPositionBookmarked) NeoInkLight else accentBurgundy,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -4557,8 +4647,8 @@ private fun ReaderTocNotebookDrawer(
                                                 "Đánh dấu trang đang đọc (${currentChapterTitle.ifBlank { "Ch.${currentChapterIndex + 1}" }})"
                                             },
                                             fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isCurrentPositionBookmarked) accentBurgundy else primaryInk,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isCurrentPositionBookmarked) NeoInkLight else primaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -4588,12 +4678,21 @@ private fun ReaderTocNotebookDrawer(
                                             armedDelete = false
                                         }
                                     }
-                                    Surface(
-                                        onClick = { onJumpToLocation(bookmark.chapterIndex, bookmark.paragraphIndex) },
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = cardBg,
-                                        border = BorderStroke(0.8.dp, dividerColor),
-                                        modifier = Modifier.fillMaxWidth()
+                                    val bmShape = RoundedCornerShape(14.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 3.dp, bottom = 3.dp)
+                                            .neoHardOffsetShadow(
+                                                cornerRadius = 14.dp,
+                                                offsetX = 3.dp,
+                                                offsetY = 3.dp,
+                                                shadowColor = hardShadow
+                                            )
+                                            .clip(bmShape)
+                                            .background(cardBg)
+                                            .border(1.5.dp, inkBorder, bmShape)
+                                            .clickable { onJumpToLocation(bookmark.chapterIndex, bookmark.paragraphIndex) }
                                     ) {
                                         Row(
                                             modifier = Modifier
@@ -4646,7 +4745,8 @@ private fun ReaderTocNotebookDrawer(
                                                         onDeleteBookmark(bookmark.id)
                                                     },
                                                     shape = RoundedCornerShape(999.dp),
-                                                    color = accentBurgundy
+                                                    color = accentBurgundy,
+                                                    border = BorderStroke(1.2.dp, inkBorder)
                                                 ) {
                                                     Text(
                                                         text = "Xóa?",
@@ -4682,31 +4782,38 @@ private fun ReaderTocNotebookDrawer(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             item(key = "add_note_current_btn") {
-                                Surface(
+                                NeoBrutalistPressBox(
                                     onClick = onOpenAddNoteAtCurrent,
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = cardBg,
-                                    border = BorderStroke(0.9.dp, dividerColor),
+                                    isPill = false,
+                                    cornerRadius = 14.dp,
+                                    shadowOffset = 3.dp,
+                                    pressDepth = 2.dp,
+                                    borderWidth = 1.5.dp,
+                                    containerColor = cardBg,
+                                    borderColor = inkBorder,
+                                    shadowColor = hardShadow,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("reader_add_current_note_button")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.EditNote,
                                             contentDescription = null,
-                                            tint = accentBurgundy,
+                                            tint = IosBlue,
                                             modifier = Modifier.size(19.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = "+ Thêm ghi chú tại đoạn đang đọc",
                                             fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = FontWeight.ExtraBold,
                                             color = primaryInk
                                         )
                                     }
@@ -4735,12 +4842,21 @@ private fun ReaderTocNotebookDrawer(
                                             armedDelete = false
                                         }
                                     }
-                                    Surface(
-                                        onClick = { onJumpToLocation(note.chapterIndex, note.paragraphIndex) },
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = cardBg,
-                                        border = BorderStroke(0.8.dp, dividerColor),
-                                        modifier = Modifier.fillMaxWidth()
+                                    val noteShape = RoundedCornerShape(14.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 3.dp, bottom = 3.dp)
+                                            .neoHardOffsetShadow(
+                                                cornerRadius = 14.dp,
+                                                offsetX = 3.dp,
+                                                offsetY = 3.dp,
+                                                shadowColor = hardShadow
+                                            )
+                                            .clip(noteShape)
+                                            .background(cardBg)
+                                            .border(1.5.dp, inkBorder, noteShape)
+                                            .clickable { onJumpToLocation(note.chapterIndex, note.paragraphIndex) }
                                     ) {
                                         Column(
                                             modifier = Modifier
@@ -4756,7 +4872,7 @@ private fun ReaderTocNotebookDrawer(
                                                 Text(
                                                     text = note.chapterTitle,
                                                     fontSize = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontWeight = FontWeight.Bold,
                                                     color = accentBurgundy,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -4769,7 +4885,8 @@ private fun ReaderTocNotebookDrawer(
                                                             onDeleteNote(note.id)
                                                         },
                                                         shape = RoundedCornerShape(999.dp),
-                                                        color = accentBurgundy
+                                                        color = accentBurgundy,
+                                                        border = BorderStroke(1.2.dp, inkBorder)
                                                     ) {
                                                         Text(
                                                             text = "Xóa?",
@@ -4803,7 +4920,7 @@ private fun ReaderTocNotebookDrawer(
                                                             .width(3.dp)
                                                             .height(34.dp)
                                                             .clip(CircleShape)
-                                                            .background(accentBurgundy.copy(alpha = 0.5f))
+                                                            .background(IosOrange)
                                                     )
                                                     Text(
                                                         text = note.excerpt,
@@ -4820,7 +4937,7 @@ private fun ReaderTocNotebookDrawer(
                                                 text = note.noteText,
                                                 fontSize = 13.5.sp,
                                                 lineHeight = 19.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                fontWeight = FontWeight.SemiBold,
                                                 color = primaryInk
                                             )
                                             val dateStr = formatReaderMetaDate(note.createdAtMillis)
@@ -4870,7 +4987,9 @@ private fun ReaderTocNotebookDrawer(
                                 ) { _, item ->
                                     ReaderBookIllustrationGridCard(
                                         item = item,
-                                        tileBg = galleryTileBg,
+                                        tileBg = cardBg,
+                                        inkBorder = inkBorder,
+                                        hardShadow = hardShadow,
                                         captionColor = secondaryInk,
                                         onJumpToImage = {
                                             onJumpToLocation(item.chapterIndex, item.paragraphIndex)
@@ -4892,18 +5011,22 @@ private fun ReaderNavPillTabItem(
     label: String,
     count: Int?,
     selected: Boolean,
-    activeBg: Color,
+    inkBorder: Color,
     primaryInk: Color,
     secondaryInk: Color,
     tag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pillShape = RoundedCornerShape(999.dp)
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) activeBg else Color.Transparent)
+            .clip(pillShape)
+            .background(if (selected) IosOrange else Color.Transparent)
+            .then(
+                if (selected) Modifier.border(1.2.dp, inkBorder, pillShape) else Modifier
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp)
             .testTag(tag),
@@ -4915,9 +5038,9 @@ private fun ReaderNavPillTabItem(
         ) {
             Text(
                 text = label,
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
-                color = primaryInk,
+                color = if (selected) NeoInkLight else primaryInk,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
@@ -4925,9 +5048,9 @@ private fun ReaderNavPillTabItem(
             if (count != null) {
                 Text(
                     text = "$count",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = secondaryInk,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) NeoInkLight.copy(alpha = 0.8f) else secondaryInk,
                     maxLines = 1,
                     softWrap = false
                 )
@@ -4940,6 +5063,8 @@ private fun ReaderNavPillTabItem(
 private fun ReaderBookIllustrationGridCard(
     item: BookIllustrationItem,
     tileBg: Color,
+    inkBorder: Color,
+    hardShadow: Color,
     captionColor: Color,
     onJumpToImage: () -> Unit,
     onZoomImage: () -> Unit
@@ -4947,6 +5072,7 @@ private fun ReaderBookIllustrationGridCard(
     val thumbBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = item.absolutePath) {
         value = ReaderImageCache.loadBitmap(item.absolutePath, maxEdgePx = 640)
     }
+    val tileShape = RoundedCornerShape(14.dp)
 
     Column(
         modifier = Modifier
@@ -4958,9 +5084,17 @@ private fun ReaderBookIllustrationGridCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(end = 3.dp, bottom = 3.dp)
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(14.dp))
+                .neoHardOffsetShadow(
+                    cornerRadius = 14.dp,
+                    offsetX = 3.dp,
+                    offsetY = 3.dp,
+                    shadowColor = hardShadow
+                )
+                .clip(tileShape)
                 .background(tileBg)
+                .border(1.5.dp, inkBorder, tileShape)
                 .padding(10.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -4972,8 +5106,7 @@ private fun ReaderBookIllustrationGridCard(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .shadow(elevation = 4.dp, shape = RoundedCornerShape(4.dp))
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(6.dp))
                 )
             } else {
                 Icon(
@@ -4988,7 +5121,8 @@ private fun ReaderBookIllustrationGridCard(
             Surface(
                 onClick = onZoomImage,
                 shape = CircleShape,
-                color = Color(0xB818181B),
+                color = NeoInkLight,
+                border = BorderStroke(1.2.dp, Color.White),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .size(30.dp)
@@ -5008,7 +5142,7 @@ private fun ReaderBookIllustrationGridCard(
         Text(
             text = item.chapterTitle.ifBlank { item.caption },
             fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             color = captionColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -5065,6 +5199,7 @@ private fun paginateChapterIntoPages(
     viewportHeightDp: Float,
     marginDp: Float,
     fontSizeSp: Float,
+    fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR,
     lineHeightMultiplier: Float,
     letterSpacingSp: Float,
     translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF,
@@ -5074,9 +5209,14 @@ private fun paginateChapterIntoPages(
         return listOf(ReaderPageData(isFirstPageOfChapter = true, slices = emptyList()))
     }
     val contentWidth = (viewportWidthDp - marginDp * 2f).coerceAtLeast(120f)
-    // Reserve ~44dp for bottom page bar & padding
-    val usableHeight = (viewportHeightDp - 52f).coerceAtLeast(140f)
-    val avgCharWidth = (fontSizeSp * 0.54f + letterSpacingSp).coerceAtLeast(6f)
+    // Chừa khoảng đệm đáy an toàn cao hơn hẳn thanh trạng thái "Trang X / Y • Ch.Z" + top/bottom padding
+    val usableHeight = (viewportHeightDp - 104f).coerceAtLeast(130f)
+    val weightWidthFactor = when (fontWeight) {
+        ReaderFontWeight.BOLD -> 0.585f
+        ReaderFontWeight.MEDIUM -> 0.568f
+        else -> 0.555f
+    }
+    val avgCharWidth = (fontSizeSp * weightWidthFactor + letterSpacingSp).coerceAtLeast(6f)
     val charsPerLine = (contentWidth / avgCharWidth).toInt().coerceAtLeast(6)
     val lineHeightDp = (fontSizeSp * lineHeightMultiplier).coerceAtLeast(16f)
     val paraGapDp = (fontSizeSp * 0.55f).coerceIn(8f, 22f)
@@ -5084,7 +5224,7 @@ private fun paginateChapterIntoPages(
 
     // Trong chế độ Dịch song ngữ, ước lượng thêm chiều cao của dòng Tiếng Việt nhỏ hơn ~12% bên dưới
     val viFontSizeSp = (fontSizeSp * 0.88f).coerceAtLeast(12f)
-    val viAvgCharWidth = (viFontSizeSp * 0.54f + letterSpacingSp).coerceAtLeast(5.5f)
+    val viAvgCharWidth = (viFontSizeSp * weightWidthFactor + letterSpacingSp).coerceAtLeast(5.5f)
     val viCharsPerLine = (contentWidth / viAvgCharWidth).toInt().coerceAtLeast(7)
     val viLineHeightDp = (viFontSizeSp * lineHeightMultiplier).coerceAtLeast(14f)
 
@@ -5129,7 +5269,7 @@ private fun paginateChapterIntoPages(
             if (estImageHeight > spaceLeft && currentSlices.isNotEmpty()) {
                 flushPage()
             }
-            currentSlices.add(ReaderPageSlice(paragraphIndex = paraIdx, text = rawOriginal))
+            currentSlices.add(ReaderPageSlice(paragraphIndex = paraIdx, text = rawOriginal, startCharInParagraph = 0))
             usedHeight += estImageHeight
             continue
         }
@@ -5159,7 +5299,8 @@ private fun paginateChapterIntoPages(
                     ReaderPageSlice(
                         paragraphIndex = paraIdx,
                         text = remaining,
-                        translatedText = currentViSlice
+                        translatedText = currentViSlice,
+                        startCharInParagraph = consumedChars
                     )
                 )
                 usedHeight += estHeight
@@ -5178,7 +5319,8 @@ private fun paginateChapterIntoPages(
                             ReaderPageSlice(
                                 paragraphIndex = paraIdx,
                                 text = remaining,
-                                translatedText = currentViSlice
+                                translatedText = currentViSlice,
+                                startCharInParagraph = consumedChars
                             )
                         )
                         usedHeight += estHeight
@@ -5198,12 +5340,15 @@ private fun paginateChapterIntoPages(
                                 ReaderPageSlice(
                                     paragraphIndex = paraIdx,
                                     text = head,
-                                    translatedText = headVi
+                                    translatedText = headVi,
+                                    startCharInParagraph = consumedChars
                                 )
                             )
                         }
-                        consumedChars += cut
-                        remaining = remaining.substring(cut).trimStart()
+                        val tailRaw = remaining.substring(cut)
+                        val trimmedLeadSpaces = tailRaw.length - tailRaw.trimStart().length
+                        consumedChars += cut + trimmedLeadSpaces
+                        remaining = tailRaw.trimStart()
                         flushPage()
                     }
                 } else {
@@ -5227,11 +5372,14 @@ private fun paginateChapterIntoPages(
                             ReaderPageSlice(
                                 paragraphIndex = paraIdx,
                                 text = remaining.substring(0, cut).trim(),
-                                translatedText = headVi
+                                translatedText = headVi,
+                                startCharInParagraph = consumedChars
                             )
                         )
-                        consumedChars += cut
-                        remaining = remaining.substring(cut).trimStart()
+                        val tailRaw = remaining.substring(cut)
+                        val trimmedLeadSpaces = tailRaw.length - tailRaw.trimStart().length
+                        consumedChars += cut + trimmedLeadSpaces
+                        remaining = tailRaw.trimStart()
                         flushPage()
                     }
                 }

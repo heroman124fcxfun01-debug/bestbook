@@ -13,6 +13,7 @@ import java.io.File
 import kotlin.coroutines.coroutineContext
 
 private const val MAX_PREVIEW_DIFFS = 400
+private const val MAX_SUSPICIOUS_SENTENCES = 200
 
 class EpubCleanPipeline(
     private val context: Context,
@@ -31,6 +32,8 @@ class EpubCleanPipeline(
         var tocInspection: TocInspectionResult? = null
         var defaultRegenerateToc = false
         val diffs = mutableListOf<DiffEntry>()
+        val suspiciousSentences = mutableListOf<SuspiciousSentenceEntry>()
+        val seenSuspiciousKeys = HashSet<String>()
 
         fun emit(
             step: PipelineStep,
@@ -40,6 +43,11 @@ class EpubCleanPipeline(
             workspace: PreparedWorkspace? = null,
             error: String? = null
         ): ProcessingSnapshot {
+            val sortedSuspicious = if (phase == ProcessingPhase.COMPLETED && suspiciousSentences.isNotEmpty()) {
+                suspiciousSentences.sortedBy { it.semanticScore }.take(MAX_SUSPICIOUS_SENTENCES)
+            } else {
+                suspiciousSentences.toList()
+            }
             val snap = ProcessingSnapshot(
                 phase = phase,
                 sourceFile = source,
@@ -47,9 +55,10 @@ class EpubCleanPipeline(
                 stepStates = stepStates.toMap(),
                 progressFraction = progress.coerceIn(0f, 1f),
                 statusDetail = detail,
-                stats = stats,
+                stats = stats.copy(suspiciousSentenceCount = sortedSuspicious.size),
                 bookContext = bookContext,
                 diffs = diffs.toList(),
+                suspiciousSentences = sortedSuspicious,
                 workspace = workspace,
                 metadata = metadata ?: workspace?.metadata,
                 tocInspection = tocInspection ?: workspace?.tocInspection,
@@ -61,15 +70,19 @@ class EpubCleanPipeline(
         }
 
         // ------------------------------------------------------------------
-        // BƯỚC 0: Giải nén / Trích xuất PDF, nạp Từ điển Việt + Anh Offline & Đọc ngữ cảnh
+        // BƯỚC 0: Giải nén / Trích xuất PDF, nạp Từ điển Việt + Anh + Từ ghép Lớp 2 & Đọc ngữ cảnh
         // ------------------------------------------------------------------
         stepStates[PipelineStep.STEP_0_UNPACK_CONTEXT] = StepState.RUNNING
-        emit(PipelineStep.STEP_0_UNPACK_CONTEXT, 0.03f, "Đang nạp bộ từ điển Việt – Anh ngoại tuyến…")
+        emit(PipelineStep.STEP_0_UNPACK_CONTEXT, 0.03f, "Đang nạp bộ từ điển Việt – Anh & từ ghép ngữ cảnh…")
         OfflineVietnameseDict.ensureLoaded(context)
         EnglishDictionary.ensureLoaded(context)
+        if (options.enableSemanticLayer2) {
+            VietnameseCompoundDictionary.ensureLoaded(context)
+        }
         val unifiedEngine = UnifiedDeepCleanEngine(
             viDict = OfflineVietnameseDict,
             enDict = EnglishDictionary,
+            compoundDict = VietnameseCompoundDictionary,
             proofreader = proofreader
         )
 
@@ -413,7 +426,9 @@ class EpubCleanPipeline(
             enableVietnameseSyllableRepair = options.fixWhitespace,
             enableEnglishRepair = options.fixSpelling || options.optimizeContent,
             enableVietnameseProofread = options.fixSpelling,
-            enablePunctuationNormalize = options.fixWhitespace || options.fixSpelling || options.optimizeContent
+            enablePunctuationNormalize = options.fixWhitespace || options.fixSpelling || options.optimizeContent,
+            enableSemanticLayer2 = options.enableSemanticLayer2,
+            detectSuspiciousSentences = options.enableSemanticLayer2
         )
 
         if (options.fixWhitespace || options.optimizeContent) {
@@ -453,11 +468,11 @@ class EpubCleanPipeline(
         stepStates[PipelineStep.STEP_3_NORMALIZE_WHITESPACE] = StepState.COMPLETED
 
         // ------------------------------------------------------------------
-        // BƯỚC 4: Chạy Unified Deep-Clean Engine (1 lớp thống nhất) & Đóng gói EPUB
+        // BƯỚC 4: Chạy Bộ lọc làm sạch 2 lớp thống nhất (Lớp 1 Âm tiết + Lớp 2 Ngữ cảnh câu) & Đóng gói EPUB
         // ------------------------------------------------------------------
         stepStates[PipelineStep.STEP_4_AI_PROOFREAD_PACK] = StepState.RUNNING
 
-        if (options.fixSpelling || options.fixWhitespace || options.optimizeContent) {
+        if (options.fixSpelling || options.fixWhitespace || options.optimizeContent || options.enableSemanticLayer2) {
             workspace.chapters.forEachIndexed { chapIdx, chapter ->
                 coroutineContext.ensureActive()
                 val file = File(chapter.filePath)
@@ -467,6 +482,7 @@ class EpubCleanPipeline(
                 var chapterModified = false
                 var chapterWsFixes = 0
                 var chapterSpellFixes = 0
+                var chapterSemanticFixes = 0
                 var chapterJunkFixes = 0
 
                 editableElements.forEachIndexed { pIdx, el ->
@@ -478,6 +494,7 @@ class EpubCleanPipeline(
                         chapterModified = true
                         chapterWsFixes += cleanRes.totalWhitespaceAndSyllableFixes
                         chapterSpellFixes += cleanRes.totalSpellingAndLibraryFixes
+                        chapterSemanticFixes += cleanRes.semanticLayer2Fixes
                         chapterJunkFixes += cleanRes.errorMemoryJunkDeletions
 
                         if (cleanRes.cleanedText.isBlank()) {
@@ -485,7 +502,7 @@ class EpubCleanPipeline(
                         } else {
                             EpubXhtmlTextExtractor.applyTextPreservingInlineHtml(el, cleanRes.cleanedText)
                             val combinedReason = cleanRes.reasons.joinToString(" · ")
-                                .ifBlank { "Bộ lọc làm sạch sâu thống nhất" }
+                                .ifBlank { "Bộ lọc làm sạch 2 lớp thống nhất" }
                             val key = "${chapter.fileName}#$pIdx"
                             val existingIdx = diffIndexByKey[key]
                             if (existingIdx != null) {
@@ -511,6 +528,32 @@ class EpubCleanPipeline(
                             }
                         }
                     }
+
+                    // Collect remaining low-probability / suspicious sentences from Layer 2
+                    if (cleanRes.suspiciousSentences.isNotEmpty() &&
+                        cleanRes.cleanedText.isNotBlank() &&
+                        suspiciousSentences.size < MAX_SUSPICIOUS_SENTENCES * 2
+                    ) {
+                        for ((sIdx, detected) in cleanRes.suspiciousSentences.withIndex()) {
+                            val dedupKey = "${chapter.fileName}#$pIdx#${detected.sentenceText}"
+                            if (seenSuspiciousKeys.add(dedupKey)) {
+                                suspiciousSentences.add(
+                                    SuspiciousSentenceEntry(
+                                        id = "sus_${chapter.fileName}_${pIdx}_$sIdx",
+                                        chapterFileName = chapter.fileName,
+                                        chapterTitle = chapter.title,
+                                        paragraphIndex = pIdx,
+                                        sentenceText = detected.sentenceText,
+                                        paragraphText = cleanRes.cleanedText,
+                                        semanticScore = detected.semanticScore,
+                                        suspectTokens = detected.suspectTokens,
+                                        reason = detected.reason,
+                                        resolved = false
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Làm sạch đồng nhất các thẻ li, blockquote không chứa ảnh
@@ -523,6 +566,7 @@ class EpubCleanPipeline(
                             chapterModified = true
                             chapterWsFixes += cleanRes.totalWhitespaceAndSyllableFixes
                             chapterSpellFixes += cleanRes.totalSpellingAndLibraryFixes
+                            chapterSemanticFixes += cleanRes.semanticLayer2Fixes
                         }
                     }
                 }
@@ -534,14 +578,20 @@ class EpubCleanPipeline(
                 stats = stats.copy(
                     whitespaceFixes = stats.whitespaceFixes + chapterWsFixes,
                     spellingFixes = stats.spellingFixes + chapterSpellFixes,
+                    semanticLayer2Fixes = stats.semanticLayer2Fixes + chapterSemanticFixes,
                     junkLinksRemoved = stats.junkLinksRemoved + chapterJunkFixes
                 )
 
                 val frac = 0.64f + ((chapIdx + 1).toFloat() / totalChapters) * 0.30f
+                val stepLabel = if (options.enableSemanticLayer2) {
+                    "Đang chạy bộ lọc 2 lớp (Âm tiết + Ngữ cảnh câu) (${chapIdx + 1}/$totalChapters chương)…"
+                } else {
+                    "Đang chạy bộ lọc làm sạch Lớp 1 (${chapIdx + 1}/$totalChapters chương)…"
+                }
                 emit(
                     PipelineStep.STEP_4_AI_PROOFREAD_PACK,
                     frac,
-                    "Đang chạy bộ lọc làm sạch sâu thống nhất (${chapIdx + 1}/$totalChapters chương)…"
+                    stepLabel
                 )
             }
         }
@@ -607,6 +657,27 @@ class EpubCleanPipeline(
             }
         }
         EpubWorkspaceManager.packStandardEpub(workspace, regenerateToc = regenerateToc)
+    }
+
+    /**
+     * Applies a direct user edit from CleanBook's "Câu cần kiểm tra" quick-review card
+     * straight into the staged chapter XHTML so saving or continuing to Manual Editor keeps the fix.
+     */
+    suspend fun applyDirectParagraphEdit(
+        workspace: PreparedWorkspace,
+        chapterFileName: String,
+        paragraphIndex: Int,
+        updatedParagraphText: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val chapter = workspace.chapters.firstOrNull { it.fileName == chapterFileName } ?: return@withContext false
+        val file = File(chapter.filePath)
+        if (!file.exists()) return@withContext false
+        val doc = parseXhtml(file)
+        val editable = TextCleaningEngine.extractEditableParagraphs(doc)
+        val el = editable.getOrNull(paragraphIndex) ?: return@withContext false
+        EpubXhtmlTextExtractor.applyTextPreservingInlineHtml(el, updatedParagraphText)
+        saveXhtml(file, chapter.title, doc)
+        true
     }
 
     /**

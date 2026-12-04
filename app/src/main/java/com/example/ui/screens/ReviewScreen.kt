@@ -69,8 +69,10 @@ import com.example.pipeline.DiffEntry
 import com.example.pipeline.ManualEditorMode
 import com.example.pipeline.ProcessingSnapshot
 import com.example.pipeline.SaveMode
+import com.example.pipeline.SuspiciousSentenceEntry
 import com.example.pipeline.TocInspectionResult
 import com.example.ui.SaveUiState
+import com.example.ui.components.EditSuspiciousSentenceDialog
 import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.Ios3DSurfacePillButton
 import com.example.ui.components.IosCard
@@ -80,7 +82,9 @@ import com.example.ui.components.IosPrimaryButton
 import com.example.ui.components.IosSaveSuccessDialog
 import com.example.ui.components.IosSectionHeader
 import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.QuickReplaceFromSuspiciousDialog
 import com.example.ui.components.SaveDialog
+import com.example.ui.components.SuspiciousSentenceCard
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
 import com.example.ui.components.neoInkBorderColor
@@ -100,6 +104,8 @@ fun ReviewScreen(
     onToggleRegenerateToc: (Boolean) -> Unit,
     onToggleDiff: (String) -> Unit,
     onSetAllDiffs: (Boolean) -> Unit,
+    onEditSuspiciousSentence: (SuspiciousSentenceEntry, String) -> Unit = { _, _ -> },
+    onAddQuickReplaceFromSuspicious: (SuspiciousSentenceEntry, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onEditMetadataClick: () -> Unit,
     onPickSaveFolderClick: () -> Unit,
     onSaveWithMode: (SaveMode) -> Unit,
@@ -115,9 +121,15 @@ fun ReviewScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var showContinueEditDialog by remember { mutableStateOf(false) }
     var expandProperNouns by remember { mutableStateOf(false) }
+    var expandSuspiciousSection by remember { mutableStateOf(true) }
+    var editingSuspiciousEntry by remember { mutableStateOf<SuspiciousSentenceEntry?>(null) }
+    var quickReplaceSuspiciousEntry by remember { mutableStateOf<SuspiciousSentenceEntry?>(null) }
 
     val acceptedCount = remember(snapshot.diffs) { snapshot.diffs.count { it.accepted } }
     val allSelected = snapshot.diffs.isNotEmpty() && acceptedCount == snapshot.diffs.size
+    val unresolvedSuspiciousCount = remember(snapshot.suspiciousSentences) {
+        snapshot.suspiciousSentences.count { !it.resolved }
+    }
 
     Box(
         modifier = Modifier
@@ -235,13 +247,43 @@ fun ReviewScreen(
 
                         if (snapshot.stats.mergedParagraphs > 0 ||
                             snapshot.stats.imagesOptimized > 0 ||
-                            snapshot.stats.footnotesRemoved > 0
+                            snapshot.stats.footnotesRemoved > 0 ||
+                            snapshot.stats.semanticLayer2Fixes > 0 ||
+                            snapshot.suspiciousSentences.isNotEmpty()
                         ) {
                             Spacer(modifier = Modifier.height(8.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                if (snapshot.stats.semanticLayer2Fixes > 0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = "Lớp 2 sửa ${snapshot.stats.semanticLayer2Fixes} ngữ cảnh câu",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                if (snapshot.suspiciousSentences.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer
+                                    ) {
+                                        Text(
+                                            text = "$unresolvedSuspiciousCount câu cần kiểm tra",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
                                 if (snapshot.stats.footnotesRemoved > 0) {
                                     Surface(
                                         shape = RoundedCornerShape(50),
@@ -368,6 +410,50 @@ fun ReviewScreen(
                                     Text("Đóng", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // 2.5. Layer 2 Quick-Review Section: "Câu cần kiểm tra"
+                if (snapshot.suspiciousSentences.isNotEmpty()) {
+                    item(key = "suspicious_header") {
+                        IosSectionHeader(
+                            title = "${stringResource(R.string.review_section_suspicious)} ($unresolvedSuspiciousCount/${snapshot.suspiciousSentences.size})",
+                            trailing = {
+                                NeoBrutalistPressBox(
+                                    onClick = { expandSuspiciousSection = !expandSuspiciousSection },
+                                    isPill = true,
+                                    shadowOffset = 2.dp,
+                                    pressDepth = 1.5.dp,
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    borderColor = neoInkBorderColor(),
+                                    shadowColor = neoHardShadowColor(),
+                                    modifier = Modifier.testTag("toggle_suspicious_section_btn")
+                                ) {
+                                    Text(
+                                        text = if (expandSuspiciousSection) "Thu gọn" else "Mở xem",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        )
+                    }
+
+                    if (expandSuspiciousSection) {
+                        items(
+                            items = snapshot.suspiciousSentences,
+                            key = { it.id }
+                        ) { entry ->
+                            SuspiciousSentenceCard(
+                                entry = entry,
+                                onEditClick = { editingSuspiciousEntry = entry },
+                                onAddQuickReplaceClick = { quickReplaceSuspiciousEntry = entry }
+                            )
                         }
                     }
                 }
@@ -541,6 +627,32 @@ fun ReviewScreen(
                 onSaveWithMode(mode)
             },
             onDismiss = { showSaveDialog = false }
+        )
+    }
+
+    // Direct Edit Dialog for "Câu cần kiểm tra"
+    val activeEditSuspicious = editingSuspiciousEntry
+    if (activeEditSuspicious != null) {
+        EditSuspiciousSentenceDialog(
+            entry = activeEditSuspicious,
+            onSave = { updatedSentence ->
+                editingSuspiciousEntry = null
+                onEditSuspiciousSentence(activeEditSuspicious, updatedSentence)
+            },
+            onDismiss = { editingSuspiciousEntry = null }
+        )
+    }
+
+    // Add to Quick-Replace Library Dialog for "Câu cần kiểm tra"
+    val activeQuickReplace = quickReplaceSuspiciousEntry
+    if (activeQuickReplace != null) {
+        QuickReplaceFromSuspiciousDialog(
+            entry = activeQuickReplace,
+            onSaveRule = { findText, replaceText, applyNow ->
+                quickReplaceSuspiciousEntry = null
+                onAddQuickReplaceFromSuspicious(activeQuickReplace, findText, replaceText, applyNow)
+            },
+            onDismiss = { quickReplaceSuspiciousEntry = null }
         )
     }
 

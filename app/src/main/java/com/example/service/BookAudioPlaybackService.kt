@@ -26,6 +26,7 @@ import com.example.audio.AmbientSoundTrack
 import com.example.audio.BilingualContextDetector
 import com.example.audio.DetectedLanguage
 import com.example.audio.StoryCharacterScanner
+import com.example.audio.TtsWordHighlightTracker
 import com.example.audio.VietnameseTtsTextNormalizer
 import com.example.audio.vieneu.PronunciationDictionaryManager
 import com.example.audio.vieneu.VieNeuNanoStreamPlayer
@@ -44,6 +45,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -95,12 +98,25 @@ class BookAudioPlaybackService : Service() {
     private var activeCharacterVoices: Map<String, ReaderVoiceProfile> = emptyMap()
     private var activePrefs: ReaderPreferences = ReaderPreferences()
 
-    // Trạng thái theo dõi hàng đợi câu & đoạn đang đọc (hỗ trợ tô sáng câu & Lùi/Tiến câu)
+    // Trạng thái theo dõi hàng đợi câu & đoạn đang đọc (hỗ trợ tô sáng từng chữ & chạm từ bất kỳ)
     private var speakingParagraphIndex = -1
     private var currentParagraphSentences: List<String> = emptyList()
     private var speakingSentenceIndex = -1
     private var speakingSentenceText = ""
-    private val utteranceSentenceMap = ConcurrentHashMap<String, Pair<Int, String>>()
+    private var speakingWordStartInParagraph = -1
+    private var speakingWordEndInParagraph = -1
+    private var speakingWordText = ""
+    private var activeSpokenParagraphTexts: Map<Int, String> = emptyMap()
+    private val utteranceSentenceMap = ConcurrentHashMap<String, UtteranceWordMeta>()
+    private var systemWordTickerJob: Job? = null
+    @Volatile
+    private var systemRangeStartReceivedForUtterance: String? = null
+
+    // Bộ nhớ đệm vị trí cụm chữ của chunk đang phát để tìm từ tiến tịnh tiến (không nhảy ngược lại từ trùng lặp)
+    private var lastVieNeuChunkCacheKey = ""
+    private var lastVieNeuChunkSpans: List<TtsWordHighlightTracker.WordSpan> = emptyList()
+    private var vieNeuSearchCursorParaIdx = -1
+    private var vieNeuSearchCursorOffset = 0
 
     private var activeSpeakerName: String? = null
     private var paragraphFinalUtteranceId = ""
@@ -146,12 +162,19 @@ class BookAudioPlaybackService : Service() {
         }
     }
 
-
+    private data class UtteranceWordMeta(
+        val sentenceIndex: Int,
+        val sentenceText: String,
+        val sentenceStartInParagraph: Int,
+        val wordSpans: List<TtsWordHighlightTracker.WordSpan>,
+        val speechRate: Float
+    )
 
     private data class PendingStartRequest(
         val bookId: String,
         val chapterIndex: Int,
-        val paragraphIndex: Int
+        val paragraphIndex: Int,
+        val charOffset: Int = 0
     )
 
     private data class PendingPreviewRequest(
@@ -203,12 +226,13 @@ class BookAudioPlaybackService : Service() {
                     }
                     val chapIdx = intent.getIntExtra(EXTRA_CHAPTER_INDEX, 0)
                     val paraIdx = intent.getIntExtra(EXTRA_PARAGRAPH_INDEX, 0)
+                    val charOffset = intent.getIntExtra(EXTRA_CHAR_OFFSET, 0).coerceAtLeast(0)
                     ensureForegroundNotification(
                         title = activeBookTitle.ifBlank { "Đang chuẩn bị giọng đọc…" },
                         subtitle = "Sách nói ngoại tuyến",
                         playing = true
                     )
-                    startOrJumpPlayback(bookId, chapIdx, paraIdx)
+                    startOrJumpPlayback(bookId, chapIdx, paraIdx, charOffset)
                 }
 
                 ACTION_TOGGLE_PLAY_PAUSE -> {
@@ -394,13 +418,50 @@ class BookAudioPlaybackService : Service() {
 
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        val sentenceInfo = utteranceId?.let { utteranceSentenceMap[it] } ?: return
+                        val uttId = utteranceId ?: return
+                        val meta = utteranceSentenceMap[uttId] ?: return
                         val capturedGen = activeParagraphGeneration
+                        systemRangeStartReceivedForUtterance = null
                         mainHandler.post {
                             if (!isPlaying || capturedGen != activeParagraphGeneration) return@post
-                            speakingSentenceIndex = sentenceInfo.first
-                            speakingSentenceText = sentenceInfo.second
+                            speakingSentenceIndex = meta.sentenceIndex
+                            speakingSentenceText = meta.sentenceText
+                            val firstSpan = meta.wordSpans.firstOrNull()
+                            if (firstSpan != null) {
+                                speakingWordStartInParagraph = firstSpan.startInParagraph
+                                speakingWordEndInParagraph = firstSpan.endInParagraph
+                                speakingWordText = firstSpan.text
+                            } else {
+                                speakingWordStartInParagraph = -1
+                                speakingWordEndInParagraph = -1
+                                speakingWordText = ""
+                            }
                             publishState()
+                            startSystemWordFallbackTicker(uttId, meta, capturedGen)
+                        }
+                    }
+
+                    override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                        val uttId = utteranceId ?: return
+                        val meta = utteranceSentenceMap[uttId] ?: return
+                        val capturedGen = activeParagraphGeneration
+                        systemRangeStartReceivedForUtterance = uttId
+                        val span = TtsWordHighlightTracker.resolveWordSpanByRelativeCharIndex(
+                            spans = meta.wordSpans,
+                            sentenceStartInParagraph = meta.sentenceStartInParagraph,
+                            relativeCharStart = start
+                        ) ?: return
+                        mainHandler.post {
+                            if (!isPlaying || capturedGen != activeParagraphGeneration) return@post
+                            systemWordTickerJob?.cancel()
+                            if (speakingWordStartInParagraph != span.startInParagraph ||
+                                speakingWordEndInParagraph != span.endInParagraph
+                            ) {
+                                speakingWordStartInParagraph = span.startInParagraph
+                                speakingWordEndInParagraph = span.endInParagraph
+                                speakingWordText = span.text
+                                publishState()
+                            }
                         }
                     }
 
@@ -425,6 +486,7 @@ class BookAudioPlaybackService : Service() {
                             .toLong()
                         mainHandler.postDelayed({
                             if (!isPlaying || capturedGen != activeParagraphGeneration) return@postDelayed
+                            systemWordTickerJob?.cancel()
                             advanceToNextParagraphOrChapter()
                         }, interParagraphPause)
                     }
@@ -449,7 +511,8 @@ class BookAudioPlaybackService : Service() {
                         startOrJumpPlayback(
                             pendingPlay.bookId,
                             pendingPlay.chapterIndex,
-                            pendingPlay.paragraphIndex
+                            pendingPlay.paragraphIndex,
+                            pendingPlay.charOffset
                         )
                     } else {
                         val pendingPreview = pendingPreviewRequest
@@ -606,9 +669,15 @@ class BookAudioPlaybackService : Service() {
     // 2. Điều phối đọc đoạn văn bằng QUEUE_ADD + playSilentUtterance (nhịp thở tự nhiên)
     // -------------------------------------------------------------------------
 
-    private fun startOrJumpPlayback(bookId: String, chapterIndex: Int, paragraphIndex: Int) {
+    private fun startOrJumpPlayback(
+        bookId: String,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        charOffset: Int = 0
+    ) {
+        val safeCharOffset = charOffset.coerceAtLeast(0)
         if (activePrefs.ttsEngineType == TtsEngineType.SYSTEM_TTS && !isTtsReady) {
-            pendingStartRequest = PendingStartRequest(bookId, chapterIndex, paragraphIndex)
+            pendingStartRequest = PendingStartRequest(bookId, chapterIndex, paragraphIndex, safeCharOffset)
             return
         }
         val needReload = activeBookId != bookId ||
@@ -616,14 +685,19 @@ class BookAudioPlaybackService : Service() {
             activeParagraphs.isEmpty()
 
         if (needReload) {
-            loadChapterAndSpeak(bookId, chapterIndex, paragraphIndex)
+            loadChapterAndSpeak(bookId, chapterIndex, paragraphIndex, safeCharOffset)
         } else {
             activeCharacterVoices = libraryManager.loadCharacterVoiceAssignments(bookId)
-            speakParagraphAt(paragraphIndex)
+            speakParagraphAt(paragraphIndex, startSentenceIndex = 0, startCharOffset = safeCharOffset)
         }
     }
 
-    private fun loadChapterAndSpeak(bookId: String, chapterIndex: Int, paragraphIndex: Int) {
+    private fun loadChapterAndSpeak(
+        bookId: String,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        charOffset: Int = 0
+    ) {
         serviceScope.launch {
             val (books, _) = libraryManager.loadLibraryIndex()
             val book = books.firstOrNull { it.id == bookId }
@@ -645,12 +719,16 @@ class BookAudioPlaybackService : Service() {
                 activeChapterTitle = content.title
                 activeParagraphs = content.paragraphs
                 activeCharacterVoices = charVoices
-                speakParagraphAt(safePara)
+                speakParagraphAt(safePara, startSentenceIndex = 0, startCharOffset = charOffset.coerceAtLeast(0))
             }
         }
     }
 
-    private fun speakParagraphAt(startIndex: Int, startSentenceIndex: Int = 0) {
+    private fun speakParagraphAt(
+        startIndex: Int,
+        startSentenceIndex: Int = 0,
+        startCharOffset: Int = 0
+    ) {
         if (activeParagraphs.isEmpty()) return
         val useVieNeu = activePrefs.ttsEngineType.isVieNeu
         val engine = ttsEngine
@@ -659,12 +737,18 @@ class BookAudioPlaybackService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         translationPrepareJob?.cancel()
         translationPrefetchJob?.cancel()
+        systemWordTickerJob?.cancel()
+        systemRangeStartReceivedForUtterance = null
         stopVoicePreviewInternal(publish = false)
         if (::vieNeuPlayer.isInitialized) {
             vieNeuPlayer.stop()
         }
         runCatching { ttsEngine?.stop() }
         utteranceSentenceMap.clear()
+        lastVieNeuChunkCacheKey = ""
+        lastVieNeuChunkSpans = emptyList()
+        vieNeuSearchCursorParaIdx = -1
+        vieNeuSearchCursorOffset = 0
         lastPlaybackNotice = null
         isSynthesizingAi = false
 
@@ -680,6 +764,9 @@ class BookAudioPlaybackService : Service() {
             isPlaying = true
             isSynthesizingAi = useVieNeu
             speakingParagraphIndex = startIndex.coerceIn(0, paragraphsSnapshot.lastIndex)
+            speakingWordStartInParagraph = -1
+            speakingWordEndInParagraph = -1
+            speakingWordText = ""
             publishState()
 
             translationPrepareJob = serviceScope.launch {
@@ -738,6 +825,7 @@ class BookAudioPlaybackService : Service() {
                     startResolvedParagraphPlayback(
                         startIndex = targetIdx,
                         startSentenceIndex = startSentenceIndex,
+                        startCharOffset = if (targetIdx == startIndex) startCharOffset else 0,
                         translatedMap = translatedBatch,
                         vieNeuBatchEndExclusive = if (useVieNeu) (batchEndIdx + 1) else null,
                         reuseGeneration = generation
@@ -750,6 +838,7 @@ class BookAudioPlaybackService : Service() {
         startResolvedParagraphPlayback(
             startIndex = startIndex,
             startSentenceIndex = startSentenceIndex,
+            startCharOffset = startCharOffset,
             translatedMap = emptyMap(),
             vieNeuBatchEndExclusive = null,
             reuseGeneration = null
@@ -759,6 +848,7 @@ class BookAudioPlaybackService : Service() {
     private fun startResolvedParagraphPlayback(
         startIndex: Int,
         startSentenceIndex: Int,
+        startCharOffset: Int = 0,
         translatedMap: Map<Int, String>,
         vieNeuBatchEndExclusive: Int?,
         reuseGeneration: Long?
@@ -780,15 +870,25 @@ class BookAudioPlaybackService : Service() {
         // Tìm đoạn kế tiếp có nội dung đọc được sau khi chuẩn hóa tiếng Việt (bỏ qua khối hình ảnh)
         var targetIdx = startIndex.coerceIn(0, activeParagraphs.lastIndex)
         var sentences: List<String> = emptyList()
+        var effectiveStartCharOffset = 0
+        var targetFullDisplayText = ""
         while (targetIdx < activeParagraphs.size) {
             val spokenPara = resolveSpokenParagraph(targetIdx)
             if (spokenPara.isNotEmpty()) {
+                val sliced = if (targetIdx == startIndex && startCharOffset > 0) {
+                    TtsWordHighlightTracker.extractSuffixFromTappedCharOffset(spokenPara, startCharOffset)
+                } else {
+                    TtsWordHighlightTracker.TappedSliceResult(0, spokenPara)
+                }
+                val textToSplit = sliced.remainingText.ifBlank { spokenPara }
+                effectiveStartCharOffset = if (sliced.remainingText.isNotBlank()) sliced.snappedCharOffset else 0
+                targetFullDisplayText = spokenPara
                 sentences = if (useVieNeu) {
                     com.example.audio.vieneu.VieNeuTextNormalizer
-                        .splitParagraphIntoNaturalSentences(spokenPara)
+                        .splitParagraphIntoNaturalSentences(textToSplit)
                 } else {
                     VietnameseTtsTextNormalizer.splitIntoSmartSentences(
-                        rawText = spokenPara,
+                        rawText = textToSplit,
                         context = applicationContext
                     )
                 }
@@ -831,11 +931,19 @@ class BookAudioPlaybackService : Service() {
             val chapterQueue = ArrayList<VieNeuNanoStreamPlayer.ChapterParagraphItem>(
                 (queueUpperBound - targetIdx).coerceAtLeast(1)
             )
+            val resolvedParagraphMap = HashMap<Int, String>((queueUpperBound - targetIdx).coerceAtLeast(1))
             for (paraIdx in targetIdx until queueUpperBound) {
                 val spokenPara = resolveSpokenParagraph(paraIdx)
                 if (spokenPara.isEmpty()) continue
+                resolvedParagraphMap[paraIdx] = spokenPara
+                val paraCharOffset = if (paraIdx == targetIdx) effectiveStartCharOffset else 0
+                val textToSpeak = if (paraCharOffset > 0 && paraCharOffset < spokenPara.length) {
+                    spokenPara.substring(paraCharOffset)
+                } else {
+                    spokenPara
+                }
                 val paraSentences = com.example.audio.vieneu.VieNeuTextNormalizer
-                    .splitParagraphIntoNaturalSentences(spokenPara)
+                    .splitParagraphIntoNaturalSentences(textToSpeak)
                 if (paraSentences.isEmpty()) continue
                 val (paraProfile, paraSpeaker) = if (paraIdx == targetIdx) {
                     targetProfile to speakerName
@@ -860,6 +968,7 @@ class BookAudioPlaybackService : Service() {
                         } else {
                             0
                         },
+                        paragraphCharOffset = paraCharOffset,
                         voiceName = paraVieNeuVoice,
                         speakerLabel = paraSpeaker ?: paraVieNeuVoice,
                         speed = paraSpeed
@@ -876,6 +985,7 @@ class BookAudioPlaybackService : Service() {
                 return
             }
 
+            activeSpokenParagraphTexts = resolvedParagraphMap
             val firstItem = chapterQueue.first()
             val generation = reuseGeneration ?: run {
                 activeParagraphGeneration += 1L
@@ -889,6 +999,14 @@ class BookAudioPlaybackService : Service() {
             isPlaying = true
             isSynthesizingAi = true
             paragraphFinalUtteranceId = ""
+            val initialWord = seedInitialWordSpan(
+                paragraphText = resolvedParagraphMap[firstItem.paragraphIndex].orEmpty(),
+                searchFromOffset = firstItem.paragraphCharOffset,
+                sentenceText = speakingSentenceText
+            )
+            speakingWordStartInParagraph = initialWord?.startInParagraph ?: -1
+            speakingWordEndInParagraph = initialWord?.endInParagraph ?: -1
+            speakingWordText = initialWord?.text.orEmpty()
 
             publishState()
             syncAmbientPlayback()
@@ -949,6 +1067,61 @@ class BookAudioPlaybackService : Service() {
                         }
                     }
                 },
+                onChunkPlaybackProgress = { paraIdx, paraCharOffset, sentIdx, sentText, displayChunkText, progressFraction ->
+                    mainHandler.post {
+                        if (!isPlaying || generation != activeParagraphGeneration) return@post
+                        val fullPara = activeSpokenParagraphTexts[paraIdx]
+                            ?: activeParagraphs.getOrNull(paraIdx)
+                            ?: return@post
+                        val chunkCacheKey = "$generation:$paraIdx:$sentIdx:$displayChunkText"
+                        val spans = if (chunkCacheKey == lastVieNeuChunkCacheKey) {
+                            lastVieNeuChunkSpans
+                        } else {
+                            if (vieNeuSearchCursorParaIdx != paraIdx) {
+                                vieNeuSearchCursorParaIdx = paraIdx
+                                vieNeuSearchCursorOffset = paraCharOffset.coerceIn(0, fullPara.length)
+                            }
+                            val range = TtsWordHighlightTracker.locateClauseInParagraph(
+                                paragraph = fullPara,
+                                clauseOrSentence = displayChunkText.ifBlank { sentText },
+                                searchFromOffset = vieNeuSearchCursorOffset
+                            ) ?: TtsWordHighlightTracker.locateClauseInParagraph(
+                                paragraph = fullPara,
+                                clauseOrSentence = sentText,
+                                searchFromOffset = vieNeuSearchCursorOffset
+                            )
+                            val resolvedSpans = if (range != null) {
+                                vieNeuSearchCursorOffset = (range.last + 1).coerceIn(0, fullPara.length)
+                                TtsWordHighlightTracker.extractWordSpans(
+                                    paragraph = fullPara,
+                                    startIndex = range.first,
+                                    endExclusive = range.last + 1
+                                )
+                            } else {
+                                emptyList()
+                            }
+                            lastVieNeuChunkCacheKey = chunkCacheKey
+                            lastVieNeuChunkSpans = resolvedSpans
+                            resolvedSpans
+                        }
+                        val activeWord = TtsWordHighlightTracker.resolveWordSpanAtProgress(
+                            spans = spans,
+                            progressFraction = progressFraction
+                        ) ?: return@post
+                        if (speakingParagraphIndex != paraIdx ||
+                            speakingWordStartInParagraph != activeWord.startInParagraph ||
+                            speakingWordEndInParagraph != activeWord.endInParagraph
+                        ) {
+                            speakingParagraphIndex = paraIdx
+                            speakingSentenceIndex = sentIdx
+                            speakingSentenceText = sentText
+                            speakingWordStartInParagraph = activeWord.startInParagraph
+                            speakingWordEndInParagraph = activeWord.endInParagraph
+                            speakingWordText = activeWord.text
+                            publishState()
+                        }
+                    }
+                },
                 onChapterCompleted = {
                     mainHandler.post {
                         if (!isPlaying || generation != activeParagraphGeneration) return@post
@@ -988,12 +1161,22 @@ class BookAudioPlaybackService : Service() {
             activeParagraphGeneration += 1L
             activeParagraphGeneration
         }
+        activeSpokenParagraphTexts = mapOf(targetIdx to targetFullDisplayText)
         speakingParagraphIndex = targetIdx
         currentParagraphSentences = sentences
         speakingSentenceIndex = safeSentenceStart
         speakingSentenceText = sentences[safeSentenceStart]
         activeSpeakerName = speakerName
         isPlaying = true
+
+        val initialSysWord = seedInitialWordSpan(
+            paragraphText = targetFullDisplayText,
+            searchFromOffset = effectiveStartCharOffset,
+            sentenceText = speakingSentenceText
+        )
+        speakingWordStartInParagraph = initialSysWord?.startInParagraph ?: -1
+        speakingWordEndInParagraph = initialSysWord?.endInParagraph ?: -1
+        speakingWordText = initialSysWord?.text.orEmpty()
 
         applyVoiceConfiguration(
             engine = sysEngine,
@@ -1023,6 +1206,8 @@ class BookAudioPlaybackService : Service() {
             engine = sysEngine,
             sentences = remainingSentences,
             sentenceIndexOffset = safeSentenceStart,
+            displayParagraphText = targetFullDisplayText,
+            initialSearchCharOffset = effectiveStartCharOffset,
             pauseMs = activePrefs.sentencePauseMs.toLong(),
             idPrefix = "para_${generation}_${activeChapterIndex}_$targetIdx",
             fallbackProfile = targetProfile,
@@ -1038,10 +1223,73 @@ class BookAudioPlaybackService : Service() {
      * - Giữa mỗi câu chèn khoảng lặng tự nhiên bằng `playSilentUtterance(pauseMs, QUEUE_ADD, ...)`.
      * - Các câu kế tiếp dùng `QUEUE_ADD` để đọc nối tiếp mượt mà, không bị giật cục hay hụt tiếng.
      */
+    private fun seedInitialWordSpan(
+        paragraphText: String,
+        searchFromOffset: Int,
+        sentenceText: String
+    ): TtsWordHighlightTracker.WordSpan? {
+        if (paragraphText.isEmpty()) return null
+        val range = TtsWordHighlightTracker.locateClauseInParagraph(
+            paragraph = paragraphText,
+            clauseOrSentence = sentenceText,
+            searchFromOffset = searchFromOffset
+        ) ?: return TtsWordHighlightTracker.extractWordSpans(
+            paragraph = paragraphText,
+            startIndex = searchFromOffset.coerceIn(0, paragraphText.length),
+            endExclusive = paragraphText.length
+        ).firstOrNull()
+        return TtsWordHighlightTracker.extractWordSpans(
+            paragraph = paragraphText,
+            startIndex = range.first,
+            endExclusive = range.last + 1
+        ).firstOrNull()
+    }
+
+    private fun startSystemWordFallbackTicker(
+        utteranceId: String,
+        meta: UtteranceWordMeta,
+        generation: Long
+    ) {
+        systemWordTickerJob?.cancel()
+        if (meta.wordSpans.size <= 1) return
+        val totalDurationMs = TtsWordHighlightTracker.estimateUtteranceDurationMs(
+            spans = meta.wordSpans,
+            speechRate = meta.speechRate
+        )
+        val startedAtMs = System.currentTimeMillis()
+        systemWordTickerJob = serviceScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                delay(40L)
+                if (systemRangeStartReceivedForUtterance == utteranceId) break
+                val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+                val progress = (elapsed.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+                val span = TtsWordHighlightTracker.resolveWordSpanAtProgress(
+                    spans = meta.wordSpans,
+                    progressFraction = progress
+                ) ?: break
+                mainHandler.post {
+                    if (!isPlaying || generation != activeParagraphGeneration) return@post
+                    if (systemRangeStartReceivedForUtterance == utteranceId) return@post
+                    if (speakingWordStartInParagraph != span.startInParagraph ||
+                        speakingWordEndInParagraph != span.endInParagraph
+                    ) {
+                        speakingWordStartInParagraph = span.startInParagraph
+                        speakingWordEndInParagraph = span.endInParagraph
+                        speakingWordText = span.text
+                        publishState()
+                    }
+                }
+                if (progress >= 0.995f) break
+            }
+        }
+    }
+
     private fun enqueueSentencesWithNaturalPauses(
         engine: TextToSpeech,
         sentences: List<String>,
         sentenceIndexOffset: Int = 0,
+        displayParagraphText: String = "",
+        initialSearchCharOffset: Int = 0,
         pauseMs: Long,
         idPrefix: String,
         fallbackProfile: ReaderVoiceProfile,
@@ -1072,6 +1320,8 @@ class BookAudioPlaybackService : Service() {
         } else {
             null
         }
+        val activeSpeechRate = activePrefs.resolvePlaybackRate(fallbackProfile, isCharacterOverride)
+        var paragraphSearchCursor = initialSearchCharOffset.coerceIn(0, displayParagraphText.length)
 
         var lastUttId = ""
         var enqueuedFirstUtterance = false
@@ -1085,6 +1335,34 @@ class BookAudioPlaybackService : Service() {
                     sentenceIndex = idx
                 ) ?: sentence
                 if (spokenSentence.isBlank()) return@forEachIndexed
+
+                val sentRange = if (displayParagraphText.isNotEmpty()) {
+                    TtsWordHighlightTracker.locateClauseInParagraph(
+                        paragraph = displayParagraphText,
+                        clauseOrSentence = sentence,
+                        searchFromOffset = paragraphSearchCursor
+                    )
+                } else {
+                    null
+                }
+                val sentStartInPara = sentRange?.first ?: paragraphSearchCursor
+                val sentWordSpans = if (sentRange != null) {
+                    paragraphSearchCursor = (sentRange.last + 1).coerceIn(0, displayParagraphText.length)
+                    TtsWordHighlightTracker.extractWordSpans(
+                        paragraph = displayParagraphText,
+                        startIndex = sentRange.first,
+                        endExclusive = sentRange.last + 1
+                    )
+                } else {
+                    emptyList()
+                }
+                val uttMeta = UtteranceWordMeta(
+                    sentenceIndex = sentenceIndexOffset + idx,
+                    sentenceText = sentence,
+                    sentenceStartInParagraph = sentStartInPara,
+                    wordSpans = sentWordSpans,
+                    speechRate = activeSpeechRate
+                )
 
                 if (enqueuedFirstUtterance && clampedPauseMs > 0L) {
                     val silenceId = "${idPrefix}_pause_$idx"
@@ -1105,7 +1383,7 @@ class BookAudioPlaybackService : Service() {
                     val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                     val uttId = "${idPrefix}_s$idx"
                     lastUttId = uttId
-                    utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
+                    utteranceSentenceMap[uttId] = uttMeta
                     val cleanSentence = spans.firstOrNull()?.text ?: spokenSentence
                 val status = runCatching {
                     engine.speak(cleanSentence, queueMode, params, uttId)
@@ -1138,7 +1416,7 @@ class BookAudioPlaybackService : Service() {
                     val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                     val uttId = "${idPrefix}_s${idx}_p$spanIdx"
                     lastUttId = uttId
-                    utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
+                    utteranceSentenceMap[uttId] = uttMeta
                     runCatching {
                         engine.speak(span.text, queueMode, params, uttId)
                     }
@@ -1162,7 +1440,7 @@ class BookAudioPlaybackService : Service() {
                 val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                 val uttId = "${idPrefix}_s$idx"
                 lastUttId = uttId
-                utteranceSentenceMap[uttId] = (sentenceIndexOffset + idx) to sentence
+                utteranceSentenceMap[uttId] = uttMeta
                 runCatching {
                     engine.speak(adaptedSentence.ifBlank { spokenSentence }, queueMode, params, uttId)
                 }
@@ -1194,6 +1472,7 @@ class BookAudioPlaybackService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         translationPrepareJob?.cancel()
         translationPrefetchJob?.cancel()
+        systemWordTickerJob?.cancel()
         activeParagraphGeneration += 1L
         isPlaying = false
         isSynthesizingAi = false
@@ -1749,6 +2028,9 @@ class BookAudioPlaybackService : Service() {
                 paragraphIndex = speakingParagraphIndex,
                 activeSentenceIndex = speakingSentenceIndex,
                 activeSentenceText = speakingSentenceText,
+                activeWordStartInParagraph = speakingWordStartInParagraph,
+                activeWordEndInParagraph = speakingWordEndInParagraph,
+                activeWordText = speakingWordText,
                 isPlaying = isPlaying,
                 isPaused = !isPlaying && activeBookId != null,
                 isTtsReady = isTtsReady,
@@ -1780,6 +2062,7 @@ class BookAudioPlaybackService : Service() {
 
     private fun stopPlaybackAndService() {
         mainHandler.removeCallbacksAndMessages(null)
+        systemWordTickerJob?.cancel()
         stopVoicePreviewInternal(publish = false)
         clearSleepTimerInternal(publish = false)
         activeParagraphGeneration += 1L
@@ -1788,6 +2071,12 @@ class BookAudioPlaybackService : Service() {
         paragraphFinalUtteranceId = ""
         speakingSentenceIndex = -1
         speakingSentenceText = ""
+        speakingWordStartInParagraph = -1
+        speakingWordEndInParagraph = -1
+        speakingWordText = ""
+        activeSpokenParagraphTexts = emptyMap()
+        lastVieNeuChunkCacheKey = ""
+        lastVieNeuChunkSpans = emptyList()
         currentParagraphSentences = emptyList()
         utteranceSentenceMap.clear()
         runCatching { ttsEngine?.stop() }
@@ -1942,6 +2231,7 @@ class BookAudioPlaybackService : Service() {
         private const val EXTRA_BOOK_ID = "extra_book_id"
         private const val EXTRA_CHAPTER_INDEX = "extra_chapter_index"
         private const val EXTRA_PARAGRAPH_INDEX = "extra_paragraph_index"
+        private const val EXTRA_CHAR_OFFSET = "extra_char_offset"
         private const val EXTRA_VOICE_KEY = "extra_voice_key"
         private const val EXTRA_VOICE_PITCH = "extra_voice_pitch"
         private const val EXTRA_VOICE_RATE = "extra_voice_rate"
@@ -1954,12 +2244,19 @@ class BookAudioPlaybackService : Service() {
         private const val EXTRA_AMBIENT_PREVIEW_ACTIVE = "extra_ambient_preview_active"
         private const val EXTRA_SLEEP_TIMER_MINUTES = "extra_sleep_timer_minutes"
 
-        fun playAt(context: Context, bookId: String, chapterIndex: Int, paragraphIndex: Int) {
+        fun playAt(
+            context: Context,
+            bookId: String,
+            chapterIndex: Int,
+            paragraphIndex: Int,
+            charOffset: Int = 0
+        ) {
             val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
                 action = ACTION_PLAY_AT
                 putExtra(EXTRA_BOOK_ID, bookId)
                 putExtra(EXTRA_CHAPTER_INDEX, chapterIndex)
                 putExtra(EXTRA_PARAGRAPH_INDEX, paragraphIndex)
+                putExtra(EXTRA_CHAR_OFFSET, charOffset.coerceAtLeast(0))
             }
             runCatching {
                 ContextCompat.startForegroundService(context.applicationContext, intent)

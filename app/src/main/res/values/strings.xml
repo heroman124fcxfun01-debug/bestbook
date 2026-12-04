@@ -52,6 +52,13 @@
     <string name="review_select_all">Chọn tất cả</string>
     <string name="review_deselect_all">Bỏ chọn tất cả</string>
     <string name="cd_back">Quay lại</string>
+    <string name="feature_semantic_layer2">Quét ngữ cảnh câu (Lớp 2)</string>
+    <string name="review_section_suspicious">CÂU CẦN KIỂM TRA</string>
+    <string name="review_suspicious_edit">Sửa trực tiếp</string>
+    <string name="review_suspicious_add_replace">Thay thế nhanh</string>
+    <string name="review_suspicious_resolved">Đã sửa</string>
+    <string name="review_suspicious_edit_dialog_title">Sửa câu cần kiểm tra</string>
+    <string name="review_suspicious_replace_dialog_title">Thêm vào Thư viện thay thế nhanh</string>
 
     <!-- iOS Action Sheet -->
     <string name="sheet_save_title">Lưu tệp EPUB đã làm sạch</string>

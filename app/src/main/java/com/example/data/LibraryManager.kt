@@ -49,7 +49,8 @@ data class LibraryBook(
     val lastOpenedAtMillis: Long = 0L,
     val lastChapterIndex: Int = 0,
     val lastParagraphIndex: Int = 0,
-    val readingMode: String = LibraryManager.READING_MODE_TEXT
+    val readingMode: String = LibraryManager.READING_MODE_TEXT,
+    val genre: String = ""
 ) {
     val isComic: Boolean
         get() = readingMode == LibraryManager.READING_MODE_COMIC_IMAGE ||
@@ -59,6 +60,13 @@ data class LibraryBook(
     val isNativePdf: Boolean
         get() = readingMode == LibraryManager.READING_MODE_NATIVE_PDF
 }
+
+data class ExportableBookSpec(
+    val file: File,
+    val extension: String,
+    val mimeType: String,
+    val suggestedFileName: String
+)
 
 /**
  * User-created book collection inside Apple Books style Library.
@@ -125,6 +133,19 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
         fun fromKey(key: String?): ReaderPaperTheme {
             if (key == "open_book") return OLD_BOOK_PAPER
             return entries.firstOrNull { it.storageKey == key } ?: BOOK_BROWN
+        }
+    }
+}
+
+enum class ReaderFontWeight(val storageKey: String, val label: String) {
+    LIGHT("light", "Mảnh"),
+    REGULAR("regular", "Thường"),
+    MEDIUM("medium", "Đậm vừa"),
+    BOLD("bold", "Đậm");
+
+    companion object {
+        fun fromKey(key: String?): ReaderFontWeight {
+            return entries.firstOrNull { it.storageKey == key } ?: REGULAR
         }
     }
 }
@@ -308,6 +329,7 @@ data class CustomAmbientTrack(
 data class ReaderPreferences(
     val fontSizeSp: Float = 17f,
     val fontId: String = "literata",
+    val fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR,
     val paperTheme: ReaderPaperTheme = ReaderPaperTheme.BOOK_BROWN,
     val scrollDirection: ReaderScrollDirection = ReaderScrollDirection.VERTICAL,
     val horizontalPageEffect: HorizontalPageEffect = HorizontalPageEffect.PAGE_CURL,
@@ -431,7 +453,8 @@ class LibraryManager(
                         lastOpenedAtMillis = obj.optLong("lastOpenedAtMillis", 0L),
                         lastChapterIndex = obj.optInt("lastChapterIndex", 0).coerceAtLeast(0),
                         lastParagraphIndex = obj.optInt("lastParagraphIndex", 0).coerceAtLeast(0),
-                        readingMode = obj.optString("readingMode").ifBlank { defaultMode }
+                        readingMode = obj.optString("readingMode").ifBlank { defaultMode },
+                        genre = obj.optString("genre", "").trim()
                     )
                 )
             }
@@ -487,6 +510,7 @@ class LibraryManager(
                     put("lastChapterIndex", book.lastChapterIndex)
                     put("lastParagraphIndex", book.lastParagraphIndex)
                     put("readingMode", book.readingMode)
+                    put("genre", book.genre)
                 }
             )
         }
@@ -1318,6 +1342,216 @@ class LibraryManager(
         return sortAllBooks(updatedBooks) to updatedCollections
     }
 
+    /**
+     * Cập nhật Tên sách, Tác giả, Thể loại và/hoặc Ảnh bìa (từ mẫu Canvas tạo trực tiếp hoặc ảnh chọn từ máy).
+     * Lưu ảnh bìa mới dưới tên `cover_<timestamp>.jpg` để UI Compose tải lại tức thì không bị cache ảnh cũ.
+     */
+    @Synchronized
+    fun updateBookMetadataAndCover(
+        context: Context,
+        bookId: String,
+        newTitle: String,
+        newAuthor: String,
+        newGenre: String,
+        generatedCoverBitmap: Bitmap? = null,
+        customCoverUri: Uri? = null
+    ): Pair<List<LibraryBook>, LibraryBook?> {
+        val (books, collections) = loadLibraryIndex()
+        val existing = books.firstOrNull { it.id == bookId } ?: return sortAllBooks(books) to null
+        val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
+
+        var resolvedCoverPath = existing.coverPath
+        val newCoverFile = File(bookDir, "cover_${System.currentTimeMillis()}.jpg")
+
+        val savedNewCover: String? = when {
+            generatedCoverBitmap != null -> {
+                runCatching {
+                    FileOutputStream(newCoverFile).use { out ->
+                        generatedCoverBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    }
+                    newCoverFile.takeIf { it.isFile && it.length() > 0L }?.absolutePath
+                }.getOrNull()
+            }
+            customCoverUri != null -> {
+                runCatching {
+                    val rawBytes = context.contentResolver.openInputStream(customCoverUri)?.use { it.readBytes() }
+                    if (rawBytes != null && rawBytes.isNotEmpty()) {
+                        saveCompressedCoverBytes(rawBytes, newCoverFile)
+                    } else null
+                }.getOrNull()
+            }
+            else -> null
+        }
+
+        if (!savedNewCover.isNullOrBlank()) {
+            // Dọn các tệp ảnh bìa cũ để không tốn dung lượng bộ nhớ
+            bookDir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("cover") && it.absolutePath != savedNewCover }
+                ?.forEach { old -> runCatching { old.delete() } }
+            resolvedCoverPath = savedNewCover
+        }
+
+        val updatedBook = existing.copy(
+            title = newTitle.trim().ifBlank { existing.title },
+            author = newAuthor.trim().ifBlank { "Không rõ tác giả" },
+            genre = newGenre.trim(),
+            coverPath = resolvedCoverPath
+        )
+
+        val updatedBooks = books.map { if (it.id == bookId) updatedBook else it }
+        saveLibraryIndex(updatedBooks, collections)
+        return sortAllBooks(updatedBooks) to updatedBook
+    }
+
+    /**
+     * Ghi đè nội dung đã làm sạch của 1 chương tại chỗ (`chap_XXXX.json`) — giữ nguyên vị trí đọc & bookmark.
+     */
+    fun overwriteChapterParagraphs(
+        bookId: String,
+        chapterMeta: LibraryChapterMeta,
+        title: String,
+        paragraphs: List<String>
+    ) {
+        val chaptersDir = File(File(booksRootDir, bookId), CHAPTERS_SUBDIR).apply { mkdirs() }
+        val chapFile = File(chaptersDir, chapterMeta.fileName)
+        writeChapterJson(
+            file = chapFile,
+            title = title.ifBlank { chapterMeta.title },
+            paragraphs = paragraphs.ifEmpty { listOf("(Chương trống.)") }
+        )
+    }
+
+    /**
+     * Sau khi làm sạch tại chỗ trong Thư viện, đồng bộ lại tệp nguồn lưu trữ (`source.txt` hoặc `source.epub`)
+     * nếu phù hợp để khi người dùng bấm "Xuất sách" sẽ nhận được bản đã làm sạch.
+     */
+    fun refreshArchivedSourceAfterClean(book: LibraryBook) {
+        if (book.isComic || book.isNativePdf) return
+        val bookDir = File(booksRootDir, book.id)
+        if (!bookDir.exists()) return
+        val toc = loadBookToc(book.id)
+        if (toc.isEmpty()) return
+
+        when (book.sourceType.uppercase()) {
+            "TXT" -> {
+                runCatching {
+                    val outTxt = File(bookDir, "source.txt")
+                    val sb = StringBuilder()
+                    toc.forEachIndexed { idx, meta ->
+                        val content = loadChapterContent(book.id, meta)
+                        if (idx > 0) sb.append("\n\n")
+                        if (content.title.isNotBlank()) {
+                            sb.append(content.title.trim()).append("\n\n")
+                        }
+                        content.paragraphs.forEach { para ->
+                            if (!ReaderMediaToken.isImageParagraph(para)) {
+                                sb.append(para.trim()).append("\n\n")
+                            }
+                        }
+                    }
+                    outTxt.writeText(sb.toString().trim(), Charsets.UTF_8)
+                }
+            }
+            "EPUB" -> {
+                runCatching {
+                    val outEpub = File(bookDir, SOURCE_EPUB_FILE_NAME)
+                    val scrapedChapters = toc.map { meta ->
+                        val content = loadChapterContent(book.id, meta)
+                        com.example.wde.WdeScrapedChapter(
+                            index = meta.index + 1,
+                            title = content.title,
+                            sourceUrl = "",
+                            paragraphs = content.paragraphs.filterNot { ReaderMediaToken.isImageParagraph(it) }
+                                .ifEmpty { listOf("(Chương trống.)") }
+                        )
+                    }
+                    val tmpEpub = File(bookDir, "source_cleaned.epub.tmp")
+                    com.example.wde.WdeEpubBuilder.buildEpub(
+                        outputFile = tmpEpub,
+                        bookTitle = book.title,
+                        author = book.author,
+                        chapters = scrapedChapters
+                    )
+                    if (tmpEpub.isFile && tmpEpub.length() > 0L) {
+                        if (outEpub.exists()) outEpub.delete()
+                        if (!tmpEpub.renameTo(outEpub)) {
+                            tmpEpub.copyTo(outEpub, overwrite = true)
+                            tmpEpub.delete()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Xác định chính xác tệp nguồn theo đúng định dạng hiện tại của sách trong Thư viện
+     * (EPUB, PDF, TXT, MOBI, AZW3, FB2, CBZ, CBR) kèm MIME type và tên tệp xuất hợp lệ cho SAF.
+     */
+    fun resolveExportableBookFile(book: LibraryBook): ExportableBookSpec? {
+        val bookDir = File(booksRootDir, book.id)
+        if (!bookDir.exists()) return null
+
+        val matchedType = InputFileType.entries.firstOrNull {
+            it.label.equals(book.sourceType, ignoreCase = true)
+        }
+        val preferredExt = matchedType?.extension
+            ?: book.sourceType.trim().lowercase().takeIf { it.isNotBlank() }
+            ?: "epub"
+
+        // 1. Ưu tiên tuyệt đối tệp đúng định dạng gốc lưu trong thư mục sách
+        val exactSource = File(bookDir, "source.$preferredExt")
+        if (exactSource.isFile && exactSource.length() > 0L) {
+            return buildExportSpec(book.title, exactSource, preferredExt)
+        }
+
+        // 2. Nếu sách là TXT mà chưa có `source.txt`, tổng hợp trực tiếp từ các chương đã lưu
+        if (preferredExt == "txt") {
+            refreshArchivedSourceAfterClean(book)
+            if (exactSource.isFile && exactSource.length() > 0L) {
+                return buildExportSpec(book.title, exactSource, "txt")
+            }
+        }
+
+        // 3. Fallback an toàn (giữ đúng đuôi thực tế của tệp tìm thấy hoặc đóng gói EPUB)
+        val syncable = getOrBuildSyncableBookFile(book) ?: return null
+        val actualExt = syncable.extension.lowercase().ifBlank { preferredExt }
+        return buildExportSpec(book.title, syncable, actualExt)
+    }
+
+    private fun buildExportSpec(bookTitle: String, file: File, rawExt: String): ExportableBookSpec {
+        val ext = rawExt.lowercase().trimStart('.').ifBlank { "epub" }
+        val mime = when (ext) {
+            "epub" -> "application/epub+zip"
+            "pdf" -> "application/pdf"
+            "txt" -> "text/plain"
+            "fb2" -> "application/x-fictionbook+xml"
+            "cbz" -> "application/vnd.comicbook+zip"
+            "cbr" -> "application/vnd.comicbook-rar"
+            "mobi" -> "application/x-mobipocket-ebook"
+            "azw3" -> "application/vnd.amazon.ebook"
+            else -> "application/octet-stream"
+        }
+        val sanitizedBase = bookTitle
+            .trim()
+            .replace(Regex("[\\\\/:*?\"<>|\\r\\n]+"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim('.', ' ', '_')
+            .take(80)
+            .ifBlank { "BookFlux_Sach" }
+        val fileName = if (sanitizedBase.lowercase().endsWith(".$ext")) {
+            sanitizedBase
+        } else {
+            "$sanitizedBase.$ext"
+        }
+        return ExportableBookSpec(
+            file = file,
+            extension = ext,
+            mimeType = mime,
+            suggestedFileName = fileName
+        )
+    }
+
     // -------------------------------------------------------------------------
     // Cloud Sync Helpers: Source EPUB/PDF Export, MD5 Identity, Bookmarks & Import
     // -------------------------------------------------------------------------
@@ -1834,6 +2068,7 @@ class LibraryManager(
         return ReaderPreferences(
             fontSizeSp = p.getFloat(KEY_FONT_SIZE, 17f).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
             fontId = p.getString(KEY_FONT_ID, DEFAULT_FONT_ID)?.takeIf { it.isNotBlank() } ?: DEFAULT_FONT_ID,
+            fontWeight = ReaderFontWeight.fromKey(p.getString(KEY_FONT_WEIGHT, null)),
             paperTheme = ReaderPaperTheme.fromKey(p.getString(KEY_PAPER_THEME, null)),
             scrollDirection = ReaderScrollDirection.fromKey(p.getString(KEY_SCROLL_DIRECTION, null)),
             horizontalPageEffect = HorizontalPageEffect.fromKey(p.getString(KEY_HORIZONTAL_PAGE_EFFECT, null)),
@@ -1884,6 +2119,7 @@ class LibraryManager(
         prefs?.edit()
             ?.putFloat(KEY_FONT_SIZE, readerPrefs.fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP))
             ?.putString(KEY_FONT_ID, readerPrefs.fontId.ifBlank { DEFAULT_FONT_ID })
+            ?.putString(KEY_FONT_WEIGHT, readerPrefs.fontWeight.storageKey)
             ?.putString(KEY_PAPER_THEME, readerPrefs.paperTheme.storageKey)
             ?.putString(KEY_SCROLL_DIRECTION, readerPrefs.scrollDirection.storageKey)
             ?.putString(KEY_HORIZONTAL_PAGE_EFFECT, readerPrefs.horizontalPageEffect.storageKey)
@@ -2316,6 +2552,7 @@ class LibraryManager(
         private const val PREFS_NAME = "epub_clean_book_reader_prefs"
         private const val KEY_FONT_SIZE = "reader_font_size_sp"
         private const val KEY_FONT_ID = "reader_font_id"
+        private const val KEY_FONT_WEIGHT = "reader_font_weight"
         private const val KEY_PAPER_THEME = "reader_paper_theme"
         private const val KEY_SCROLL_DIRECTION = "reader_scroll_direction"
         private const val KEY_HORIZONTAL_PAGE_EFFECT = "reader_horizontal_page_effect"

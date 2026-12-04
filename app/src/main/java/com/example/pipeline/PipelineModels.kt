@@ -104,6 +104,8 @@ data class RealtimeStats(
     val junkLinksRemoved: Int = 0,
     val whitespaceFixes: Int = 0,
     val spellingFixes: Int = 0,
+    val semanticLayer2Fixes: Int = 0,
+    val suspiciousSentenceCount: Int = 0,
     val mergedParagraphs: Int = 0,
     val imagesOptimized: Int = 0,
     val headersFootersRemoved: Int = 0,
@@ -125,6 +127,23 @@ data class DiffEntry(
     val accepted: Boolean = true
 )
 
+/**
+ * Low-probability / suspicious sentence detected by Layer 2 Semantic Scoring
+ * for quick user review ("Câu cần kiểm tra") after CleanBook finishes scanning.
+ */
+data class SuspiciousSentenceEntry(
+    val id: String,
+    val chapterFileName: String,
+    val chapterTitle: String,
+    val paragraphIndex: Int,
+    val sentenceText: String,
+    val paragraphText: String,
+    val semanticScore: Float,
+    val suspectTokens: List<String> = emptyList(),
+    val reason: String = "",
+    val resolved: Boolean = false
+)
+
 data class ChapterDescriptor(
     val id: String,
     val fileName: String,
@@ -137,7 +156,8 @@ data class CleaningOptions(
     val fixFonts: Boolean = true,
     val fixSpelling: Boolean = true,
     val fixWhitespace: Boolean = true,
-    val optimizeContent: Boolean = true
+    val optimizeContent: Boolean = true,
+    val enableSemanticLayer2: Boolean = true
 )
 
 data class PreparedWorkspace(
@@ -229,6 +249,7 @@ data class ProcessingSnapshot(
     val stats: RealtimeStats = RealtimeStats(),
     val bookContext: BookContext? = null,
     val diffs: List<DiffEntry> = emptyList(),
+    val suspiciousSentences: List<SuspiciousSentenceEntry> = emptyList(),
     val workspace: PreparedWorkspace? = null,
     val metadata: EpubMetadata? = null,
     val tocInspection: TocInspectionResult? = null,

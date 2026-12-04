@@ -5,10 +5,10 @@ import com.example.data.CustomReplaceRule
 import com.example.data.ErrorMemoryManager
 import com.example.data.ErrorMemoryRule
 
-// ==================== PHẦN 3: BỘ LỌC LÀM SẠCH 1 LỚP (CleanBook, ghép âm tiết tiếng Việt, thư viện thay thế & ghi nhớ lỗi) ====================
+// ==================== PHẦN 3: BỘ LỌC LÀM SẠCH 2 LỚP (Lớp 1: Cấu trúc âm tiết + Thư viện người dùng; Lớp 2: Viterbi ngữ cảnh câu & Từ ghép) ====================
 
 /**
- * Configuration for [UnifiedDeepCleanEngine] — the single shared 1-layer deep-clean engine
+ * Configuration for [UnifiedDeepCleanEngine] — the single shared 2-layer deep-clean engine
  * used identically by both CleanBook (`EpubCleanPipeline`), manual spacing repair, and Library Import.
  */
 data class UnifiedDeepCleanConfig(
@@ -19,7 +19,9 @@ data class UnifiedDeepCleanConfig(
     val enableVietnameseSyllableRepair: Boolean = true,
     val enableEnglishRepair: Boolean = true,
     val enableVietnameseProofread: Boolean = true,
-    val enablePunctuationNormalize: Boolean = true
+    val enablePunctuationNormalize: Boolean = true,
+    val enableSemanticLayer2: Boolean = true,
+    val detectSuspiciousSentences: Boolean = false
 )
 
 data class UnifiedDeepCleanResult(
@@ -33,6 +35,9 @@ data class UnifiedDeepCleanResult(
     val englishFixes: Int = 0,
     val proofreadFixes: Int = 0,
     val punctuationFixes: Int = 0,
+    val semanticLayer2Fixes: Int = 0,
+    val averageSemanticScore: Float = 1.0f,
+    val suspiciousSentences: List<DetectedSuspiciousSentence> = emptyList(),
     val reasons: List<String> = emptyList()
 ) {
     val totalFixes: Int
@@ -44,39 +49,47 @@ data class UnifiedDeepCleanResult(
             errorMemoryJunkDeletions +
             englishFixes +
             proofreadFixes +
-            punctuationFixes
+            punctuationFixes +
+            semanticLayer2Fixes
 
     val totalWhitespaceAndSyllableFixes: Int
         get() = spaceCollapseFixes + syllableMergeFixes + slidingSpaceFixes + punctuationFixes
 
     val totalSpellingAndLibraryFixes: Int
-        get() = customReplaceFixes + errorMemoryVocabFixes + englishFixes + proofreadFixes
+        get() = customReplaceFixes + errorMemoryVocabFixes + englishFixes + proofreadFixes + semanticLayer2Fixes
 }
 
 /**
- * Unified 1-Layer Deep-Clean Engine shared across CleanBook and Book Library Import.
+ * Unified 2-Layer Deep-Clean Engine shared across CleanBook and Book Library Import.
  *
- * Processing pipeline per paragraph:
+ * Layer 1 (Syllable Structure & User Libraries — preserved intact):
  * 1. Unicode NFC normalization, hidden/invisible character stripping (`\u00A0`, `\u200B`..`\u200D`,
  *    `\u2060`, `\u00AD`, `\uFEFF`), and excess whitespace collapse.
  * 2. Automatic execution of user libraries:
  *    - "Thư viện thay thế nhanh" ([CustomReplaceManager])
  *    - "Thư viện ghi nhớ lỗi" ([ErrorMemoryManager])
- * 3. ~7,000+ Standard Vietnamese Syllable 1-space fragment merge + lone consonant rejoin
- *    (`"đ ược"` -> `"được"`, `"ng ười"` -> `"người"`, `"nà y"` -> `"này"`, `"củ a"` -> `"của"`,
- *    `"tô i"` -> `"tôi"`, `"nhi ều"` -> `"nhiều"`, `"đi ểm"` -> `"điểm"`) + sliding-space repair
- *    (`"chú ýt ới"` -> `"chú ý tới"`, `"cóm ột"` -> `"có một"`) with strict guardrails for
- *    mid-sentence capitalized proper nouns and common English dictionary words.
+ * 3. Standard Vietnamese syllable 1-space fragment merge, missing-vowel rejoin (`n ày` -> `này`,
+ *    `xu yên` -> `xuyên`), and 3-syllable sliding-space repair (`khó co à` -> `khóc òa`) with
+ *    strict guardrails for mid-sentence proper nouns and English words.
  * 4. Optional English broken-word repair, Vietnamese on-device proofreading, and punctuation normalization.
- * 5. Post-repair user library pass so phrases revealed after rejoining syllables are also matched.
+ *
+ * Layer 2 (Whole-Sentence Semantic Evaluation via Weighted Compounds & Viterbi DP):
+ * 5. Runs [SentenceSemanticViterbiEngine] over every complete sentence after Layer 1 using
+ *    [VietnameseCompoundDictionary] (~45.5k weighted 2-4 syllable compounds) to repair split
+ *    syllables that only resolve in full-sentence context (`không có thờ i gian`, `đưa bàn ta y`,
+ *    `tự nhi ên`, `nhất đ ịnh`) while protecting pronouns/function words (`cô ta y hệt`), proper
+ *    nouns, and foreign words, and scoring residual suspicious sentences.
+ * 6. Post-repair user library pass so phrases revealed after Layer 1 / Layer 2 merges are also matched.
  */
 class UnifiedDeepCleanEngine(
     private val viDict: OfflineVietnameseDict = OfflineVietnameseDict,
     private val enDict: EnglishDictionary = EnglishDictionary,
+    private val compoundDict: VietnameseCompoundDictionary = VietnameseCompoundDictionary,
     private val proofreader: OnDeviceVietnameseProofreader = OnDeviceVietnameseProofreader()
 ) {
     private val textCleaner = TextCleaner(viDict)
     private val englishWordFixer = EnglishWordFixer(enDict, viDict)
+    private val semanticViterbiEngine = SentenceSemanticViterbiEngine(viDict, compoundDict, enDict)
 
     fun cleanParagraph(
         rawText: String,
@@ -87,7 +100,7 @@ class UnifiedDeepCleanEngine(
         val reasons = linkedSetOf<String>()
         var working = rawText
 
-        // Step 1: Unicode NFC + invisible chars (\u00A0, \u200B...) + excess whitespace collapse
+        // Step 1 (Layer 1): Unicode NFC + invisible chars (\u00A0, \u200B...) + excess whitespace collapse
         // (Do NOT split domain dots like ".vn"/".com" yet so ErrorMemoryManager URL/junk rules match verbatim!)
         val (collapsed, spaceCount) = normalizeInvisibleAndSpacesPreservingUrls(working)
         working = collapsed
@@ -102,7 +115,7 @@ class UnifiedDeepCleanEngine(
         var memVocabHits = 0
         var memJunkHits = 0
 
-        // Step 2: Run user libraries ("Thư viện thay thế nhanh" & "Thư viện ghi nhớ lỗi")
+        // Step 2 (Layer 1): Run user libraries ("Thư viện thay thế nhanh" & "Thư viện ghi nhớ lỗi")
         if (config.customReplaceRules.isNotEmpty()) {
             val (afterCustom, hits) = CustomReplaceManager.applyRulesToText(working, config.customReplaceRules)
             if (hits > 0 && afterCustom != working) {
@@ -140,7 +153,7 @@ class UnifiedDeepCleanEngine(
             }
         }
 
-        // Step 3: Unified Vietnamese syllable 1-space merge, lone consonant rejoin & sliding-space repair
+        // Step 3 (Layer 1): Unified Vietnamese syllable 1-space merge, lone consonant rejoin & sliding-space repair
         var totalSpaceFixes = spaceCount
         var mergeFixes = 0
         var slidingFixes = 0
@@ -155,7 +168,7 @@ class UnifiedDeepCleanEngine(
             }
         }
 
-        // Step 4: English broken-word repair (protected against valid Vietnamese phrases)
+        // Step 4 (Layer 1): English broken-word repair (protected against valid Vietnamese phrases)
         var englishFixes = 0
         if (config.enableEnglishRepair && enDict.isLoaded) {
             val enRes = englishWordFixer.fixText(working, config.protectedProperNouns)
@@ -166,7 +179,7 @@ class UnifiedDeepCleanEngine(
             }
         }
 
-        // Step 5: On-device Vietnamese spelling & diacritic proofreader
+        // Step 5 (Layer 1): On-device Vietnamese spelling & diacritic proofreader
         var proofreadFixes = 0
         if (config.enableVietnameseProofread) {
             val fix = proofreader.proofreadParagraph(working, config.bookContext)
@@ -177,7 +190,7 @@ class UnifiedDeepCleanEngine(
             }
         }
 
-        // Step 6: Punctuation spacing normalization
+        // Step 6 (Layer 1): Punctuation spacing normalization
         var punctFixes = 0
         if (config.enablePunctuationNormalize) {
             val punctRes = PunctuationFixer.fixParagraph(working)
@@ -188,8 +201,27 @@ class UnifiedDeepCleanEngine(
             }
         }
 
-        // Step 7: Post-repair pass for user libraries (catches rules whose findText became contiguous after syllable merge)
-        if (mergeFixes + slidingFixes > 0) {
+        // Step 6.5 (Layer 2): Whole-sentence semantic Viterbi scoring using weighted compound dictionary
+        var semanticFixes = 0
+        var avgSemanticScore = 1.0f
+        var suspiciousList: List<DetectedSuspiciousSentence> = emptyList()
+        if (config.enableSemanticLayer2) {
+            val layer2Res = semanticViterbiEngine.refineAndScoreParagraph(
+                paragraph = working,
+                protectedProperNouns = config.protectedProperNouns,
+                detectSuspicious = config.detectSuspiciousSentences
+            )
+            avgSemanticScore = layer2Res.averageSemanticScore
+            suspiciousList = layer2Res.suspiciousSentences
+            if (layer2Res.semanticFixCount > 0 && layer2Res.cleanedText != working) {
+                working = layer2Res.cleanedText
+                semanticFixes = layer2Res.semanticFixCount
+                reasons.add("Ngữ cảnh câu (Lớp 2)")
+            }
+        }
+
+        // Step 7: Post-repair pass for user libraries (catches rules whose findText became contiguous after Layer 1/2 merges)
+        if (mergeFixes + slidingFixes + semanticFixes > 0) {
             if (config.customReplaceRules.isNotEmpty()) {
                 val (afterCustom2, hits2) = CustomReplaceManager.applyRulesToText(working, config.customReplaceRules)
                 if (hits2 > 0 && afterCustom2 != working) {
@@ -220,6 +252,9 @@ class UnifiedDeepCleanEngine(
             englishFixes = englishFixes,
             proofreadFixes = proofreadFixes,
             punctuationFixes = punctFixes,
+            semanticLayer2Fixes = semanticFixes,
+            averageSemanticScore = avgSemanticScore,
+            suspiciousSentences = suspiciousList,
             reasons = reasons.toList()
         )
     }

@@ -64,6 +64,44 @@ object ProcessingStateHolder {
         }
     }
 
+    fun updateSuspiciousSentence(
+        entryId: String,
+        updatedSentenceText: String,
+        updatedParagraphText: String
+    ) {
+        _snapshot.update { current ->
+            val target = current.suspiciousSentences.firstOrNull { it.id == entryId }
+            val updatedSuspicious = current.suspiciousSentences.map { item ->
+                if (item.id == entryId) {
+                    item.copy(
+                        sentenceText = updatedSentenceText,
+                        paragraphText = updatedParagraphText,
+                        resolved = true
+                    )
+                } else {
+                    item
+                }
+            }
+            val updatedDiffs = if (target != null) {
+                current.diffs.map { diff ->
+                    if (diff.chapterFileName == target.chapterFileName &&
+                        diff.paragraphIndex == target.paragraphIndex
+                    ) {
+                        diff.copy(afterText = updatedParagraphText, accepted = true)
+                    } else {
+                        diff
+                    }
+                }
+            } else {
+                current.diffs
+            }
+            current.copy(
+                suspiciousSentences = updatedSuspicious,
+                diffs = updatedDiffs
+            )
+        }
+    }
+
     fun reset() {
         pendingMetadata = null
         _snapshot.value = ProcessingSnapshot()

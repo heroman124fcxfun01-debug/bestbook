@@ -960,6 +960,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ProcessingStateHolder.setAllDiffsAccepted(accepted)
     }
 
+    /**
+     * PHẦN 3 (Lớp 2): Sửa trực tiếp một câu trong mục "Câu cần kiểm tra" và ghi thẳng vào chương XHTML tạm.
+     */
+    fun editSuspiciousSentence(
+        entry: com.example.pipeline.SuspiciousSentenceEntry,
+        editedSentence: String
+    ) {
+        val cleanedEdit = editedSentence.trim()
+        if (cleanedEdit.isEmpty()) return
+        val workspace = processingSnapshot.value.workspace ?: return
+
+        val updatedParagraph = if (entry.sentenceText.isNotBlank() &&
+            entry.paragraphText.contains(entry.sentenceText)
+        ) {
+            entry.paragraphText.replaceFirst(entry.sentenceText, cleanedEdit)
+        } else {
+            cleanedEdit
+        }
+
+        viewModelScope.launch {
+            val saved = EpubCleanPipeline(appContext).applyDirectParagraphEdit(
+                workspace = workspace,
+                chapterFileName = entry.chapterFileName,
+                paragraphIndex = entry.paragraphIndex,
+                updatedParagraphText = updatedParagraph
+            )
+            if (saved) {
+                ProcessingStateHolder.updateSuspiciousSentence(
+                    entryId = entry.id,
+                    updatedSentenceText = cleanedEdit,
+                    updatedParagraphText = updatedParagraph
+                )
+                _statusToastMessage.value = "Đã cập nhật câu trong ${entry.chapterTitle}"
+            }
+        }
+    }
+
+    /**
+     * PHẦN 3 (Lớp 2): Thêm cặp lỗi từ mục "Câu cần kiểm tra" vào Thư viện thay thế nhanh
+     * và tùy chọn áp dụng ngay lên đoạn văn bản hiện tại.
+     */
+    fun addQuickReplaceFromSuspicious(
+        entry: com.example.pipeline.SuspiciousSentenceEntry,
+        findText: String,
+        replaceText: String,
+        applyImmediately: Boolean
+    ) {
+        val trimmedFind = findText.trim()
+        if (trimmedFind.isEmpty()) return
+        addCustomReplaceRule(trimmedFind, replaceText)
+
+        if (applyImmediately && entry.paragraphText.contains(trimmedFind)) {
+            val updatedSentence = entry.sentenceText.replace(trimmedFind, replaceText)
+            val updatedParagraph = entry.paragraphText.replace(trimmedFind, replaceText)
+            val workspace = processingSnapshot.value.workspace
+            if (workspace != null) {
+                viewModelScope.launch {
+                    val saved = EpubCleanPipeline(appContext).applyDirectParagraphEdit(
+                        workspace = workspace,
+                        chapterFileName = entry.chapterFileName,
+                        paragraphIndex = entry.paragraphIndex,
+                        updatedParagraphText = updatedParagraph
+                    )
+                    if (saved) {
+                        ProcessingStateHolder.updateSuspiciousSentence(
+                            entryId = entry.id,
+                            updatedSentenceText = updatedSentence,
+                            updatedParagraphText = updatedParagraph
+                        )
+                    }
+                }
+            }
+        }
+        _statusToastMessage.value = "Đã lưu \"$trimmedFind\" → \"$replaceText\" vào Thư viện thay thế nhanh"
+    }
+
     fun saveProcessedBook(mode: SaveMode) {
         val snapshot = processingSnapshot.value
         val source = snapshot.sourceFile ?: return

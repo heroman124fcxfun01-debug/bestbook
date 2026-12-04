@@ -30,6 +30,8 @@ import com.example.audio.VietnameseTtsTextNormalizer
 import com.example.audio.vieneu.PronunciationDictionaryManager
 import com.example.audio.vieneu.VieNeuNanoModelManager
 import com.example.audio.vieneu.VieNeuNanoStreamPlayer
+import com.example.audio.vieneu.VieNeuTurboModelManager
+import com.example.audio.vieneu.VieNeuTurboVoiceRepository
 import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.LibraryChapterMeta
 import com.example.data.LibraryManager
@@ -294,7 +296,7 @@ class BookAudioPlaybackService : Service() {
                     return START_NOT_STICKY
                 }
                 val voiceName = intent.getStringExtra(EXTRA_VIENEU_VOICE_NAME)
-                    ?.takeIf { it.isNotBlank() } ?: activePrefs.vieNeuVoiceName
+                    ?.takeIf { it.isNotBlank() } ?: activePrefs.activeVieNeuVoiceName
                 val steps = intent.getIntExtra(EXTRA_VIENEU_STEPS, activePrefs.vieNeuSteps)
                 val speed = intent.getFloatExtra(EXTRA_VOICE_RATE, activePrefs.speechRate)
                 previewVieNeuVoiceSample(
@@ -324,7 +326,7 @@ class BookAudioPlaybackService : Service() {
                 if (::vieNeuPlayer.isInitialized) {
                     vieNeuPlayer.releaseEngine()
                 }
-                if (activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO && isPlaying) {
+                if (activePrefs.ttsEngineType.isVieNeu && isPlaying) {
                     pausePlayback()
                 }
             }
@@ -652,7 +654,7 @@ class BookAudioPlaybackService : Service() {
 
     private fun speakParagraphAt(startIndex: Int, startSentenceIndex: Int = 0) {
         if (activeParagraphs.isEmpty()) return
-        val useVieNeu = activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO
+        val useVieNeu = activePrefs.ttsEngineType.isVieNeu
         val engine = ttsEngine
         if (!useVieNeu && (!isTtsReady || engine == null)) return
 
@@ -764,7 +766,7 @@ class BookAudioPlaybackService : Service() {
         reuseGeneration: Long?
     ) {
         if (activeParagraphs.isEmpty()) return
-        val useVieNeu = activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO
+        val useVieNeu = activePrefs.ttsEngineType.isVieNeu
         val engine = ttsEngine
         if (!useVieNeu && (!isTtsReady || engine == null)) return
 
@@ -814,13 +816,23 @@ class BookAudioPlaybackService : Service() {
         val isCharacterOverride = speakerName != null
 
         // =====================================================================
-        // CHẾ ĐỘ VIENEU-TTS V3 NANO (ONNX CPU OFFLINE 24 KHZ — PREFETCH LIÊN TỤC CẢ CHƯƠNG)
+        // CHẾ ĐỘ VIENEU-TTS V3 NANO (24 KHZ) & V3 TURBO (48 KHZ) — PREFETCH LIÊN TỤC
         // =====================================================================
         if (useVieNeu) {
-            if (!VieNeuNanoModelManager.areAllModelsReady(applicationContext)) {
+            val isTurbo = activePrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO
+            val modelsReady = if (isTurbo) {
+                VieNeuTurboModelManager.areAllModelsReady(applicationContext)
+            } else {
+                VieNeuNanoModelManager.areAllModelsReady(applicationContext)
+            }
+            if (!modelsReady) {
                 isPlaying = false
                 isSynthesizingAi = false
-                lastPlaybackNotice = "Chưa tải mô hình VieNeu v3 Nano. Mở Cài đặt âm thanh để tải 4 tệp ONNX."
+                lastPlaybackNotice = if (isTurbo) {
+                    "Chưa tải mô hình VieNeu v3 Turbo (48 kHz). Mở Studio hoặc Cài đặt nghe để tải."
+                } else {
+                    "Chưa tải mô hình VieNeu v3 Nano. Mở Cài đặt âm thanh để tải 4 tệp ONNX."
+                }
                 publishState()
                 return
             }
@@ -842,10 +854,15 @@ class BookAudioPlaybackService : Service() {
                     resolveVoiceForParagraph(activeParagraphs, paraIdx)
                 }
                 val paraIsCharOverride = paraSpeaker != null
+                val narratorVoice = activePrefs.activeVieNeuVoiceName
                 val paraVieNeuVoice = if (paraIsCharOverride) {
-                    VieNeuVoiceRepository.mapCharacterProfileToVoice(paraProfile, activePrefs.vieNeuVoiceName)
+                    if (isTurbo) {
+                        VieNeuTurboVoiceRepository.mapCharacterProfileToVoice(paraProfile, narratorVoice)
+                    } else {
+                        VieNeuVoiceRepository.mapCharacterProfileToVoice(paraProfile, narratorVoice)
+                    }
                 } else {
-                    activePrefs.vieNeuVoiceName
+                    narratorVoice
                 }
                 val paraSpeed = activePrefs.resolvePlaybackRate(paraProfile, paraIsCharOverride)
                     .coerceIn(0.70f, 1.80f)
@@ -907,6 +924,7 @@ class BookAudioPlaybackService : Service() {
             vieNeuPlayer.playChapterQueue(
                 items = chapterQueue,
                 bookId = activeBookId,
+                engineType = activePrefs.ttsEngineType,
                 steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
                 cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
                 clarityBoost = false,
@@ -1319,8 +1337,22 @@ class BookAudioPlaybackService : Service() {
         speed: Float,
         previewTag: String
     ) {
-        if (!VieNeuNanoModelManager.areAllModelsReady(applicationContext)) {
-            lastPlaybackNotice = "Vui lòng tải 4 tệp mô hình VieNeu v3 Nano trước khi nghe thử giọng AI."
+        val targetEngine = if (activePrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
+            TtsEngineType.VIENEU_TURBO
+        } else {
+            TtsEngineType.VIENEU_NANO
+        }
+        val modelsReady = if (targetEngine == TtsEngineType.VIENEU_TURBO) {
+            VieNeuTurboModelManager.areAllModelsReady(applicationContext)
+        } else {
+            VieNeuNanoModelManager.areAllModelsReady(applicationContext)
+        }
+        if (!modelsReady) {
+            lastPlaybackNotice = if (targetEngine == TtsEngineType.VIENEU_TURBO) {
+                "Vui lòng tải bộ mô hình VieNeu v3 Turbo (48 kHz) trước khi nghe thử giọng AI."
+            } else {
+                "Vui lòng tải 4 tệp mô hình VieNeu v3 Nano trước khi nghe thử giọng AI."
+            }
             publishState()
             return
         }
@@ -1338,6 +1370,7 @@ class BookAudioPlaybackService : Service() {
 
         vieNeuPlayer.previewVoice(
             voiceName = voiceName,
+            engineType = targetEngine,
             steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
             cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
             clarityBoost = false,
@@ -1386,10 +1419,17 @@ class BookAudioPlaybackService : Service() {
         val cleanPhrase = phraseText.trim()
         if (cleanPhrase.isEmpty()) return
 
-        val canUseVieNeu = VieNeuNanoModelManager.areAllModelsReady(applicationContext)
-        val preferVieNeu = activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO || canUseVieNeu
+        val canUseTurbo = VieNeuTurboModelManager.areAllModelsReady(applicationContext)
+        val canUseNano = VieNeuNanoModelManager.areAllModelsReady(applicationContext)
+        val targetEngine = when {
+            activePrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO && canUseTurbo -> TtsEngineType.VIENEU_TURBO
+            activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO && canUseNano -> TtsEngineType.VIENEU_NANO
+            canUseTurbo -> TtsEngineType.VIENEU_TURBO
+            canUseNano -> TtsEngineType.VIENEU_NANO
+            else -> null
+        }
 
-        if (preferVieNeu && canUseVieNeu) {
+        if (targetEngine != null) {
             if (isPlaying) {
                 pausePlayback()
             }
@@ -1402,9 +1442,15 @@ class BookAudioPlaybackService : Service() {
             isSynthesizingAi = true
             publishState()
 
+            val targetVoice = if (targetEngine == TtsEngineType.VIENEU_TURBO) {
+                activePrefs.vieNeuTurboVoiceName
+            } else {
+                activePrefs.vieNeuVoiceName
+            }
             vieNeuPlayer.previewCustomText(
                 text = cleanPhrase,
-                voiceName = activePrefs.vieNeuVoiceName,
+                voiceName = targetVoice,
+                engineType = targetEngine,
                 steps = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS,
                 cfg = com.example.audio.vieneu.VieNeuNanoOnnxEngine.DEFAULT_CFG,
                 clarityBoost = false,
@@ -1444,7 +1490,7 @@ class BookAudioPlaybackService : Service() {
 
         val engine = ttsEngine
         if (engine == null || !isTtsReady) {
-            lastPlaybackNotice = if (activePrefs.ttsEngineType == TtsEngineType.VIENEU_NANO) {
+            lastPlaybackNotice = if (activePrefs.ttsEngineType.isVieNeu) {
                 "Vui lòng tải 4 tệp mô hình VieNeu v3 Nano trước khi nghe thử cụm từ."
             } else {
                 "Bộ đọc giọng hệ thống đang khởi tạo, vui lòng thử lại."
@@ -1766,7 +1812,7 @@ class BookAudioPlaybackService : Service() {
                 speechRate = activeRate,
                 voiceProfile = activePrefs.voiceProfile,
                 activeEngineType = activePrefs.ttsEngineType,
-                activeVieNeuVoiceName = activePrefs.vieNeuVoiceName,
+                activeVieNeuVoiceName = activePrefs.activeVieNeuVoiceName,
                 isSynthesizingAi = isSynthesizingAi,
                 availableDeviceVoices = cachedDeviceVoiceModels,
                 sleepTimerEndAtMillis = sleepTimerEndAtMillis,

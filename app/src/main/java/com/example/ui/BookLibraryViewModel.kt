@@ -9,6 +9,8 @@ import com.example.audio.DetectedCharacter
 import com.example.audio.vieneu.VieNeuAudioDecoder
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuNanoModelManager
+import com.example.audio.vieneu.VieNeuTurboModelManager
+import com.example.audio.vieneu.VieNeuTurboVoiceRepository
 import com.example.audio.vieneu.VieNeuVoiceCloner
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.audio.vieneu.VieNeuVoiceRepository
@@ -47,8 +49,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -226,7 +231,21 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     val audioPlaybackState: StateFlow<BookAudioPlaybackState> = AudioPlaybackStateHolder.state
 
-    val vieNeuModelState: StateFlow<VieNeuModelDownloadState> = VieNeuNanoModelManager.state
+    val vieNeuModelState: StateFlow<VieNeuModelDownloadState> = combine(
+        _readerPrefs,
+        VieNeuNanoModelManager.state,
+        VieNeuTurboModelManager.state
+    ) { prefs, nanoState, turboState ->
+        if (prefs.ttsEngineType == TtsEngineType.VIENEU_TURBO) turboState else nanoState
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = if (_readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
+            VieNeuTurboModelManager.state.value
+        } else {
+            VieNeuNanoModelManager.state.value
+        }
+    )
 
     private val _vieNeuVoices = MutableStateFlow<List<VieNeuVoiceMeta>>(emptyList())
     val vieNeuVoices: StateFlow<List<VieNeuVoiceMeta>> = _vieNeuVoices.asStateFlow()
@@ -1785,7 +1804,13 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             runCatching {
                 val app = getApplication<Application>()
                 VieNeuNanoModelManager.refreshStatus(app)
-                val catalog = VieNeuVoiceRepository.loadVoiceCatalog(app)
+                VieNeuTurboModelManager.refreshStatus(app)
+                val isTurbo = _readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO
+                val catalog = if (isTurbo) {
+                    VieNeuTurboVoiceRepository.loadVoiceCatalog(app)
+                } else {
+                    VieNeuVoiceRepository.loadVoiceCatalog(app)
+                }
                 _vieNeuVoices.value = catalog
                 com.example.audio.vieneu.PronunciationDictionaryManager.reloadFromDisk(app)
             }
@@ -1818,7 +1843,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun cycleVoiceProfile() {
-        if (_readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_NANO) {
+        if (_readerPrefs.value.ttsEngineType.isVieNeu) {
             cycleVieNeuVoice()
         } else {
             val nextVoice: ReaderVoiceProfile = _readerPrefs.value.voiceProfile.next()
@@ -1829,16 +1854,26 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun cycleVieNeuVoice() {
         val catalog = _vieNeuVoices.value
         if (catalog.isEmpty()) return
-        val current = _readerPrefs.value.vieNeuVoiceName
+        val current = _readerPrefs.value.activeVieNeuVoiceName
         val idx = catalog.indexOfFirst { it.name == current }
         val nextName = catalog[(idx + 1).coerceAtLeast(0) % catalog.size].name
         selectVieNeuVoice(nextName)
     }
 
     fun selectVieNeuVoice(voiceName: String) {
-        val clean = voiceName.trim().ifBlank { LibraryManager.DEFAULT_VIENEU_VOICE_NAME }
+        val isTurbo = _readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO
+        val fallback = if (isTurbo) {
+            LibraryManager.DEFAULT_VIENEU_TURBO_VOICE_NAME
+        } else {
+            LibraryManager.DEFAULT_VIENEU_VOICE_NAME
+        }
+        val clean = voiceName.trim().ifBlank { fallback }
         BookAudioPlaybackService.stopPreview(getApplication())
-        val updated = _readerPrefs.value.copy(vieNeuVoiceName = clean)
+        val updated = if (isTurbo) {
+            _readerPrefs.value.copy(vieNeuTurboVoiceName = clean)
+        } else {
+            _readerPrefs.value.copy(vieNeuVoiceName = clean)
+        }
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
         BookAudioPlaybackService.syncSettings(getApplication())
@@ -1868,11 +1903,21 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun downloadVieNeuModels() {
-        VieNeuNanoModelManager.startDownload(getApplication())
+        val app = getApplication<Application>()
+        if (_readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
+            VieNeuTurboModelManager.startDownload(app)
+        } else {
+            VieNeuNanoModelManager.startDownload(app)
+        }
     }
 
     fun cancelVieNeuDownload() {
-        VieNeuNanoModelManager.cancelDownload(getApplication())
+        val app = getApplication<Application>()
+        if (_readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
+            VieNeuTurboModelManager.cancelDownload(app)
+        } else {
+            VieNeuNanoModelManager.cancelDownload(app)
+        }
     }
 
     fun deleteVieNeuModels() {
@@ -1880,8 +1925,13 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         voiceCloneJob?.cancel()
         voiceCloneJob = null
         BookAudioPlaybackService.releaseVieNeuEngine(app)
-        VieNeuNanoModelManager.deleteModels(app)
-        _statusMessage.value = "Đã xóa các tệp mô hình VieNeu v3 Nano để giải phóng bộ nhớ"
+        if (_readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
+            VieNeuTurboModelManager.deleteModels(app)
+            _statusMessage.value = "Đã xóa các tệp mô hình VieNeu v3 Turbo (48 kHz) để giải phóng bộ nhớ"
+        } else {
+            VieNeuNanoModelManager.deleteModels(app)
+            _statusMessage.value = "Đã xóa các tệp mô hình VieNeu v3 Nano để giải phóng bộ nhớ"
+        }
     }
 
     fun onImportVieNeuCloneAudio(uri: Uri) {
@@ -1890,6 +1940,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         voiceCloneJob = null
         BookAudioPlaybackService.stopPreview(app)
         VieNeuVoiceRepository.clearDraftVoice()
+        VieNeuTurboVoiceRepository.clearDraftVoice()
 
         val displayName = VieNeuAudioDecoder.queryDisplayName(app, uri)
         val suggestedVoiceName = displayName
@@ -1952,6 +2003,13 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 existingDraft.copy(meta = existingDraft.meta.copy(name = updatedName))
             )
         }
+        val existingTurboDraft = VieNeuTurboVoiceRepository.getDraftVoice()
+        if (existingTurboDraft != null) {
+            val updatedName = clipped.trim().ifBlank { existingTurboDraft.meta.name }
+            VieNeuTurboVoiceRepository.setDraftVoice(
+                existingTurboDraft.copy(meta = existingTurboDraft.meta.copy(name = updatedName))
+            )
+        }
     }
 
     fun createClonedVieNeuVoice() {
@@ -1964,11 +2022,13 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (current.isCloning) return
 
+        val isTurbo = _readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO
         val chosenSteps = current.cloneSteps
         val chosenDenoise = current.cloneDenoiseEnabled
         val app = getApplication<Application>()
         BookAudioPlaybackService.stopPreview(app)
         VieNeuVoiceRepository.clearDraftVoice()
+        VieNeuTurboVoiceRepository.clearDraftVoice()
 
         voiceCloneJob?.cancel()
         voiceCloneJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1977,40 +2037,76 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     isCloning = true,
                     draftReady = false,
                     cloneProgress = 0.03f,
-                    cloneStatusText = "Đang chuẩn bị tạo giọng nhân bản ($chosenSteps bước)...",
+                    cloneStatusText = if (isTurbo) {
+                        "Đang chuẩn bị tạo giọng nhân bản Turbo 48 kHz..."
+                    } else {
+                        "Đang chuẩn bị tạo giọng nhân bản ($chosenSteps bước)..."
+                    },
                     errorMessage = null
                 )
             }
             try {
-                val draft = VieNeuVoiceCloner.cloneFromUri(
-                    context = app,
-                    audioUri = uri,
-                    voiceName = _vieNeuCloneState.value.customVoiceName,
-                    enableNoiseReduction = chosenDenoise,
-                    preferredSteps = chosenSteps
-                ) { statusText, progress ->
+                if (isTurbo) {
+                    val draft = VieNeuVoiceCloner.cloneTurboFromUri(
+                        context = app,
+                        audioUri = uri,
+                        voiceName = _vieNeuCloneState.value.customVoiceName,
+                        enableNoiseReduction = chosenDenoise
+                    ) { statusText, progress ->
+                        _vieNeuCloneState.update {
+                            it.copy(
+                                cloneStatusText = statusText,
+                                cloneProgress = progress.coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                    ensureActive()
+                    VieNeuTurboVoiceRepository.setDraftVoice(draft.voiceData)
+                    val secLabel = String.format(java.util.Locale.US, "%.1f", draft.durationSec)
                     _vieNeuCloneState.update {
                         it.copy(
-                            cloneStatusText = statusText,
-                            cloneProgress = progress.coerceIn(0f, 1f)
+                            isCloning = false,
+                            draftReady = true,
+                            draftDurationSec = draft.durationSec,
+                            draftSteps = chosenSteps,
+                            draftDenoised = draft.denoised,
+                            draftDenoiseSummary = draft.denoiseSummary,
+                            cloneProgress = 1f,
+                            cloneStatusText = "Đã tạo xong giọng Turbo 48 kHz (${draft.denoiseSummary} • ${secLabel}s). Bấm Nghe thử hoặc Lưu!",
+                            errorMessage = null
                         )
                     }
-                }
-                ensureActive()
-                VieNeuVoiceRepository.setDraftVoice(draft.voiceData)
-                val secLabel = String.format(java.util.Locale.US, "%.1f", draft.durationSec)
-                _vieNeuCloneState.update {
-                    it.copy(
-                        isCloning = false,
-                        draftReady = true,
-                        draftDurationSec = draft.durationSec,
-                        draftSteps = draft.preferredSteps,
-                        draftDenoised = draft.denoised,
-                        draftDenoiseSummary = draft.denoiseSummary,
-                        cloneProgress = 1f,
-                        cloneStatusText = "Đã tạo xong (${draft.preferredSteps} bước • ${draft.denoiseSummary} • ${secLabel}s). Bấm Nghe thử hoặc Lưu!",
-                        errorMessage = null
-                    )
+                } else {
+                    val draft = VieNeuVoiceCloner.cloneFromUri(
+                        context = app,
+                        audioUri = uri,
+                        voiceName = _vieNeuCloneState.value.customVoiceName,
+                        enableNoiseReduction = chosenDenoise,
+                        preferredSteps = chosenSteps
+                    ) { statusText, progress ->
+                        _vieNeuCloneState.update {
+                            it.copy(
+                                cloneStatusText = statusText,
+                                cloneProgress = progress.coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                    ensureActive()
+                    VieNeuVoiceRepository.setDraftVoice(draft.voiceData)
+                    val secLabel = String.format(java.util.Locale.US, "%.1f", draft.durationSec)
+                    _vieNeuCloneState.update {
+                        it.copy(
+                            isCloning = false,
+                            draftReady = true,
+                            draftDurationSec = draft.durationSec,
+                            draftSteps = draft.preferredSteps,
+                            draftDenoised = draft.denoised,
+                            draftDenoiseSummary = draft.denoiseSummary,
+                            cloneProgress = 1f,
+                            cloneStatusText = "Đã tạo xong (${draft.preferredSteps} bước • ${draft.denoiseSummary} • ${secLabel}s). Bấm Nghe thử hoặc Lưu!",
+                            errorMessage = null
+                        )
+                    }
                 }
             } catch (_: CancellationException) {
                 _vieNeuCloneState.update {
@@ -2019,7 +2115,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             } catch (e: Exception) {
                 val friendly = when {
                     e.message?.contains("Unable to resolve host", ignoreCase = true) == true ->
-                        "Cần kết nối mạng lần đầu để tải 3 bộ encoder nhân bản giọng từ HuggingFace."
+                        if (isTurbo) {
+                            "Cần kết nối mạng lần đầu để tải encoder nhân bản giọng Turbo (speaker_encoder & MOSS encoder) từ HuggingFace."
+                        } else {
+                            "Cần kết nối mạng lần đầu để tải 3 bộ encoder nhân bản giọng từ HuggingFace."
+                        }
                     e.message?.contains("timeout", ignoreCase = true) == true ->
                         "Quá thời gian tải bộ encoder nhân bản giọng. Vui lòng bấm Tạo lại."
                     else -> e.message ?: "Không thể tạo giọng từ tệp âm thanh này."
@@ -2039,12 +2139,52 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     fun saveClonedVieNeuVoice() {
         val state = _vieNeuCloneState.value
+        val isTurbo = _readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO
+        val app = getApplication<Application>()
+        if (isTurbo) {
+            val draft = VieNeuTurboVoiceRepository.getDraftVoice()
+            if (!state.draftReady || draft == null) {
+                _statusMessage.value = "Hãy bấm Tạo giọng trước khi lưu"
+                return
+            }
+            BookAudioPlaybackService.stopPreview(app)
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val savedMeta = VieNeuTurboVoiceRepository.saveCustomVoice(
+                        context = app,
+                        rawName = state.customVoiceName.ifBlank { draft.meta.name },
+                        speakerEmb = draft.speakerEmb,
+                        refCodes = draft.refCodes,
+                        refFrames = draft.refFrames,
+                        refSeconds = state.draftDurationSec.takeIf { it > 0f } ?: draft.meta.refSeconds,
+                        sourceFileName = state.importedFileName ?: "audio_sample",
+                        denoised = state.draftDenoised
+                    )
+                    val refreshedCatalog = VieNeuTurboVoiceRepository.loadVoiceCatalog(app)
+                    VieNeuTurboVoiceRepository.clearDraftVoice()
+                    _vieNeuVoices.value = refreshedCatalog
+                    withContext(Dispatchers.Main) {
+                        val updatedPrefs = _readerPrefs.value.copy(
+                            vieNeuTurboVoiceName = savedMeta.name
+                        )
+                        _readerPrefs.value = updatedPrefs
+                        libraryManager.saveReaderPreferences(updatedPrefs)
+                        BookAudioPlaybackService.syncSettings(app)
+                        _vieNeuCloneState.value = VieNeuCloneUiState()
+                        _statusMessage.value = "Đã lưu giọng Turbo 48 kHz \"${savedMeta.name}\""
+                    }
+                }.onFailure { err ->
+                    _statusMessage.value = "Lỗi lưu giọng đọc: ${err.message}"
+                }
+            }
+            return
+        }
+
         val draft = VieNeuVoiceRepository.getDraftVoice()
         if (!state.draftReady || draft == null) {
             _statusMessage.value = "Hãy bấm Tạo giọng trước khi lưu"
             return
         }
-        val app = getApplication<Application>()
         BookAudioPlaybackService.stopPreview(app)
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -2084,12 +2224,19 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     fun deleteCustomVieNeuVoice(voiceName: String) {
         val app = getApplication<Application>()
+        val isTurbo = _readerPrefs.value.ttsEngineType == TtsEngineType.VIENEU_TURBO
         BookAudioPlaybackService.stopPreview(app)
         viewModelScope.launch(Dispatchers.IO) {
-            val refreshed = VieNeuVoiceRepository.deleteCustomVoice(app, voiceName)
+            val refreshed = if (isTurbo) {
+                VieNeuTurboVoiceRepository.deleteCustomVoice(app, voiceName)
+            } else {
+                VieNeuVoiceRepository.deleteCustomVoice(app, voiceName)
+            }
             _vieNeuVoices.value = refreshed
             withContext(Dispatchers.Main) {
-                if (_readerPrefs.value.vieNeuVoiceName == voiceName) {
+                if (isTurbo && _readerPrefs.value.vieNeuTurboVoiceName == voiceName) {
+                    selectVieNeuVoice(VieNeuTurboVoiceRepository.DEFAULT_VOICE_NAME)
+                } else if (!isTurbo && _readerPrefs.value.vieNeuVoiceName == voiceName) {
                     selectVieNeuVoice(VieNeuVoiceRepository.DEFAULT_VOICE_NAME)
                 }
                 _statusMessage.value = "Đã xóa giọng tự tạo \"$voiceName\""
@@ -2214,14 +2361,33 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     fun selectTtsEngineType(engineType: TtsEngineType) {
         val app = getApplication<Application>()
+        val prevEngine = _readerPrefs.value.ttsEngineType
         BookAudioPlaybackService.stopPreview(app)
-        if (engineType == TtsEngineType.VIENEU_NANO) {
-            VieNeuNanoModelManager.refreshStatus(app)
+        if (prevEngine != engineType) {
+            voiceCloneJob?.cancel()
+            voiceCloneJob = null
+            VieNeuVoiceRepository.clearDraftVoice()
+            VieNeuTurboVoiceRepository.clearDraftVoice()
+            _vieNeuCloneState.value = VieNeuCloneUiState()
         }
         val updated = _readerPrefs.value.copy(ttsEngineType = engineType)
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
         BookAudioPlaybackService.syncSettings(app)
+
+        if (engineType.isVieNeu) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    if (engineType == TtsEngineType.VIENEU_TURBO) {
+                        VieNeuTurboModelManager.refreshStatus(app)
+                        _vieNeuVoices.value = VieNeuTurboVoiceRepository.loadVoiceCatalog(app)
+                    } else {
+                        VieNeuNanoModelManager.refreshStatus(app)
+                        _vieNeuVoices.value = VieNeuVoiceRepository.loadVoiceCatalog(app)
+                    }
+                }
+            }
+        }
     }
 
     fun setAutoPlayAmbientWithAudio(enabled: Boolean) {

@@ -14,6 +14,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.example.data.TtsEngineType
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
@@ -63,6 +64,9 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     private var engine: VieNeuNanoOnnxEngine? = null
 
     @Volatile
+    private var turboEngine: VieNeuTurboOnnxEngine? = null
+
+    @Volatile
     private var activeJob: Job? = null
 
     @Volatile
@@ -82,6 +86,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         synchronized(this) {
             runCatching { engine?.close() }
             engine = null
+            runCatching { turboEngine?.close() }
+            turboEngine = null
         }
     }
 
@@ -98,6 +104,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     fun playChapterQueue(
         items: List<ChapterParagraphItem>,
         bookId: String? = null,
+        engineType: TtsEngineType = TtsEngineType.VIENEU_NANO,
         steps: Int,
         cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
         clarityBoost: Boolean = true,
@@ -121,15 +128,17 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         }
 
         cancelFlag.set(false)
+        val isTurbo = engineType == TtsEngineType.VIENEU_TURBO
 
         activeJob = scope.launch {
             try {
                 onSynthesizingChanged(true)
-                val readyEngine = ensureEngineReady()
+                val readyNano = if (!isTurbo) ensureEngineReady() else null
+                val readyTurbo = if (isTurbo) ensureTurboEngineReady() else null
                 if (!isActive || cancelFlag.get()) return@launch
 
-                // Khóa tần số lấy mẫu gốc 24000 Hz và tạo sẵn bộ đệm khoảng lặng sạch (mảng số 0)
-                val sampleRate = NATIVE_SAMPLE_RATE
+                // Khóa tần số lấy mẫu gốc: 48000 Hz cho Turbo, 24000 Hz cho Nano
+                val sampleRate = if (isTurbo) TURBO_SAMPLE_RATE else NATIVE_SAMPLE_RATE
                 val clauseSilenceBuffer = ShortArray((sampleRate * VieNeuTextNormalizer.CLAUSE_PAUSE_MS) / 1000)
                 val sentenceSilenceBuffer = ShortArray((sampleRate * VieNeuTextNormalizer.SENTENCE_PAUSE_MS) / 1000)
                 val paragraphPause = max(
@@ -141,11 +150,9 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                 val channel = Channel<RenderedChapterChunk>(capacity = CHAPTER_PREFETCH_CAPACITY)
 
                 coroutineScope {
-                    // Producer chạy ngầm trên Dispatchers.IO:
-                    // Áp dụng "Sửa cách đọc" trên cửa sổ đệm nhỏ 1–2 câu trong RAM, giải phóng ngay sau khi đọc,
-                    // đồng thời giữ nguyên 100% văn bản gốc để đồng bộ highlight trên màn hình đọc.
                     val producer = launch(Dispatchers.IO) {
-                        val voiceCache = HashMap<String, VieNeuVoiceData>(4)
+                        val nanoVoiceCache = HashMap<String, VieNeuVoiceData>(4)
+                        val turboVoiceCache = HashMap<String, VieNeuTurboVoiceData>(4)
                         var pronunciationRevision = PronunciationDictionaryManager.currentRevision()
                         var pronunciationWindow = PronunciationDictionaryManager.createWindowForBook(appContext, bookId)
                         try {
@@ -154,19 +161,37 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                 if (item.sentences.isEmpty()) continue
                                 val safeStart = item.startSentenceIndex.coerceIn(0, item.sentences.lastIndex)
 
-                                val voiceData = voiceCache.getOrPut(item.voiceName) {
-                                    VieNeuVoiceRepository.loadVoiceData(appContext, item.voiceName)
-                                        ?: throw IllegalStateException(
-                                            "Không tìm thấy dữ liệu giọng \"${item.voiceName}\"."
-                                        )
+                                val nanoVoice = if (!isTurbo) {
+                                    nanoVoiceCache.getOrPut(item.voiceName) {
+                                        VieNeuVoiceRepository.loadVoiceData(appContext, item.voiceName)
+                                            ?: throw IllegalStateException(
+                                                "Không tìm thấy dữ liệu giọng \"${item.voiceName}\"."
+                                            )
+                                    }
+                                } else {
+                                    null
                                 }
-                                // Tham số chuẩn Flow Matching VieNeu-TTS v3 Nano: 16 bước Euler, cfg_scale = 3.0f, x0 ~ N(0, 1), sway âm nhẹ
-                                val effectiveSteps = (voiceData.meta.preferredSteps ?: steps)
-                                    .coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
-                                    .coerceIn(
-                                        VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
-                                        VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
-                                    )
+                                val turboVoice = if (isTurbo) {
+                                    turboVoiceCache.getOrPut(item.voiceName) {
+                                        VieNeuTurboVoiceRepository.loadVoiceData(appContext, item.voiceName)
+                                            ?: throw IllegalStateException(
+                                                "Không tìm thấy dữ liệu giọng Turbo \"${item.voiceName}\"."
+                                            )
+                                    }
+                                } else {
+                                    null
+                                }
+
+                                val effectiveSteps = if (nanoVoice != null) {
+                                    (nanoVoice.meta.preferredSteps ?: steps)
+                                        .coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
+                                        .coerceIn(
+                                            VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
+                                            VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
+                                        )
+                                } else {
+                                    steps
+                                }
                                 val effectiveSway = computeSmoothSway(effectiveSteps)
 
                                 for (sentIdx in safeStart until item.sentences.size) {
@@ -174,7 +199,6 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                     val rawSentence = item.sentences[sentIdx].trim()
                                     if (rawSentence.isEmpty()) continue
 
-                                    // Tự động cập nhật quy tắc "Sửa cách đọc" nếu người dùng vừa thêm/sửa/xóa khi đang nghe
                                     val latestRev = PronunciationDictionaryManager.currentRevision()
                                     if (latestRev != pronunciationRevision) {
                                         pronunciationWindow.clear()
@@ -182,7 +206,6 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                         pronunciationRevision = latestRev
                                     }
 
-                                    // Biến đổi chỉ trên cửa sổ đệm 1–2 câu trong RAM (không chạm vào chữ hiển thị gốc rawSentence)
                                     val spokenSentence = pronunciationWindow.consumeWithLookahead(
                                         paragraphIndex = item.paragraphIndex,
                                         sentences = item.sentences,
@@ -197,20 +220,31 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                     naturalUtterances.forEachIndexed { subIdx, subChunk ->
                                         if (!isActive || cancelFlag.get()) return@launch
                                         val seed = 42L + (item.paragraphIndex * 131L) + (sentIdx * 17L) + subIdx
-                                        val pcm = readyEngine.synthesizeTextChunkPcm16(
-                                            rawChunkText = subChunk.text,
-                                            voice = voiceData,
-                                            steps = effectiveSteps,
-                                            cfg = cfg,
-                                            sway = effectiveSway,
-                                            speed = item.speed,
-                                            seed = seed,
-                                            clarityBoost = false,
-                                            noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
-                                            noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
-                                            alreadyNormalized = true,
-                                            isCancelled = { !isActive || cancelFlag.get() }
-                                        )
+                                        val pcm = if (isTurbo) {
+                                            readyTurbo!!.synthesizeTextChunkPcm16(
+                                                rawChunkText = subChunk.text,
+                                                voice = turboVoice!!,
+                                                speed = item.speed,
+                                                seed = seed,
+                                                alreadyNormalized = true,
+                                                isCancelled = { !isActive || cancelFlag.get() }
+                                            )
+                                        } else {
+                                            readyNano!!.synthesizeTextChunkPcm16(
+                                                rawChunkText = subChunk.text,
+                                                voice = nanoVoice!!,
+                                                steps = effectiveSteps,
+                                                cfg = cfg,
+                                                sway = effectiveSway,
+                                                speed = item.speed,
+                                                seed = seed,
+                                                clarityBoost = false,
+                                                noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
+                                                noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
+                                                alreadyNormalized = true,
+                                                isCancelled = { !isActive || cancelFlag.get() }
+                                            )
+                                        }
                                         if (!isActive || cancelFlag.get()) return@launch
                                         if (pcm.isNotEmpty()) {
                                             val isLastSub = subIdx == naturalUtterances.lastIndex
@@ -240,8 +274,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                         channel.close()
                     }
 
-                    // Consumer: một AudioTrack 24 kHz Mono PCM16 duy nhất với buffer = minBuf * 4
-                    val track = createAudioTrack()
+                    val track = createAudioTrack(sampleRate)
                     activeTrack = track
                     var showingLoading = true
                     try {
@@ -327,6 +360,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         sentences: List<String>,
         sentenceIndexOffset: Int,
         voiceName: String,
+        engineType: TtsEngineType = TtsEngineType.VIENEU_NANO,
         steps: Int,
         cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
         clarityBoost: Boolean = true,
@@ -344,31 +378,47 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         }
 
         cancelFlag.set(false)
+        val isTurbo = engineType == TtsEngineType.VIENEU_TURBO
 
         activeJob = scope.launch {
             try {
                 onSynthesizingChanged(true)
-                val readyEngine = ensureEngineReady()
+                val readyNano = if (!isTurbo) ensureEngineReady() else null
+                val readyTurbo = if (isTurbo) ensureTurboEngineReady() else null
                 if (!isActive || cancelFlag.get()) return@launch
 
-                val voiceData = VieNeuVoiceRepository.loadVoiceData(appContext, voiceName)
-                    ?: throw IllegalStateException("Không tìm thấy dữ liệu giọng \"$voiceName\" trong voices_v3_nano.json.")
-
-                val effectiveSteps = if (voiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY) {
-                    steps.coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS).coerceIn(
-                        VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
-                        VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
-                    )
+                val nanoVoice = if (!isTurbo) {
+                    VieNeuVoiceRepository.loadVoiceData(appContext, voiceName)
+                        ?: throw IllegalStateException("Không tìm thấy dữ liệu giọng \"$voiceName\" trong voices_v3_nano.json.")
                 } else {
-                    (voiceData.meta.preferredSteps ?: steps)
-                        .coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
-                        .coerceIn(
+                    null
+                }
+                val turboVoice = if (isTurbo) {
+                    VieNeuTurboVoiceRepository.loadVoiceData(appContext, voiceName)
+                        ?: throw IllegalStateException("Không tìm thấy dữ liệu giọng \"$voiceName\" trong voices_v3_turbo.json.")
+                } else {
+                    null
+                }
+
+                val effectiveSteps = if (nanoVoice != null) {
+                    if (voiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY) {
+                        steps.coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS).coerceIn(
                             VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
                             VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
                         )
+                    } else {
+                        (nanoVoice.meta.preferredSteps ?: steps)
+                            .coerceAtLeast(VieNeuNanoOnnxEngine.DEFAULT_MOBILE_STEPS)
+                            .coerceIn(
+                                VieNeuNanoOnnxEngine.OPTIMAL_MIN_STEPS,
+                                VieNeuNanoOnnxEngine.OPTIMAL_MAX_STEPS
+                            )
+                    }
+                } else {
+                    steps
                 }
                 val sway = computeSmoothSway(effectiveSteps)
-                val sampleRate = NATIVE_SAMPLE_RATE
+                val sampleRate = if (isTurbo) TURBO_SAMPLE_RATE else NATIVE_SAMPLE_RATE
                 val clauseSilenceBuffer = ShortArray((sampleRate * VieNeuTextNormalizer.CLAUSE_PAUSE_MS) / 1000)
                 val sentenceSilenceBuffer = ShortArray((sampleRate * VieNeuTextNormalizer.SENTENCE_PAUSE_MS) / 1000)
 
@@ -387,20 +437,32 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
                                 naturalUtterances.forEachIndexed { subIdx, subChunk ->
                                     if (!isActive || cancelFlag.get()) return@launch
-                                    val pcm = readyEngine.synthesizeTextChunkPcm16(
-                                        rawChunkText = subChunk.text,
-                                        voice = voiceData,
-                                        steps = effectiveSteps,
-                                        cfg = cfg,
-                                        sway = sway,
-                                        speed = speed,
-                                        seed = 42L + (idx * 17L) + subIdx,
-                                        clarityBoost = false,
-                                        noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
-                                        noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
-                                        alreadyNormalized = true,
-                                        isCancelled = { !isActive || cancelFlag.get() }
-                                    )
+                                    val seed = 42L + (idx * 17L) + subIdx
+                                    val pcm = if (isTurbo) {
+                                        readyTurbo!!.synthesizeTextChunkPcm16(
+                                            rawChunkText = subChunk.text,
+                                            voice = turboVoice!!,
+                                            speed = speed,
+                                            seed = seed,
+                                            alreadyNormalized = true,
+                                            isCancelled = { !isActive || cancelFlag.get() }
+                                        )
+                                    } else {
+                                        readyNano!!.synthesizeTextChunkPcm16(
+                                            rawChunkText = subChunk.text,
+                                            voice = nanoVoice!!,
+                                            steps = effectiveSteps,
+                                            cfg = cfg,
+                                            sway = sway,
+                                            speed = speed,
+                                            seed = seed,
+                                            clarityBoost = false,
+                                            noiseScale = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE,
+                                            noiseScaleW = VieNeuNanoOnnxEngine.DEFAULT_NOISE_SCALE_W,
+                                            alreadyNormalized = true,
+                                            isCancelled = { !isActive || cancelFlag.get() }
+                                        )
+                                    }
                                     if (!isActive || cancelFlag.get()) return@launch
                                     if (pcm.isNotEmpty()) {
                                         channel.send(
@@ -422,7 +484,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                         channel.close()
                     }
 
-                    val track = createAudioTrack()
+                    val track = createAudioTrack(sampleRate)
                     activeTrack = track
                     var showingLoading = true
                     try {
@@ -496,6 +558,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
      */
     fun previewVoice(
         voiceName: String,
+        engineType: TtsEngineType = TtsEngineType.VIENEU_NANO,
         steps: Int,
         cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
         clarityBoost: Boolean = true,
@@ -504,20 +567,37 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         onCompleted: () -> Unit,
         onError: (String) -> Unit
     ) {
-        val sampleText = if (voiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY) {
-            val draftName = VieNeuVoiceRepository.getDraftVoice()?.meta?.name?.takeIf { it.isNotBlank() }
-            if (draftName != null) {
-                "Xin chào, đây là giọng đọc nhân bản $draftName. Giọng này được tạo từ tệp âm thanh bạn vừa tải lên."
-            } else {
-                "Xin chào, đây là giọng đọc sách vừa được nhân bản từ tệp âm thanh mẫu của bạn."
-            }
+        val isTurbo = engineType == TtsEngineType.VIENEU_TURBO
+        val effectiveVoiceName = if (isTurbo && voiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY) {
+            VieNeuTurboVoiceRepository.DRAFT_VOICE_KEY
         } else {
-            "Xin chào, tôi là $voiceName. Đây là giọng đọc sách trí tuệ nhân tạo VieNeu v3 Nano chạy hoàn toàn ngoại tuyến."
+            voiceName
+        }
+        val sampleText = when {
+            effectiveVoiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY -> {
+                val draftName = VieNeuVoiceRepository.getDraftVoice()?.meta?.name?.takeIf { it.isNotBlank() }
+                if (draftName != null) {
+                    "Xin chào, đây là giọng đọc nhân bản $draftName. Giọng này được tạo từ tệp âm thanh bạn vừa tải lên."
+                } else {
+                    "Xin chào, đây là giọng đọc sách vừa được nhân bản từ tệp âm thanh mẫu của bạn."
+                }
+            }
+            effectiveVoiceName == VieNeuTurboVoiceRepository.DRAFT_VOICE_KEY -> {
+                val draftName = VieNeuTurboVoiceRepository.getDraftVoice()?.meta?.name?.takeIf { it.isNotBlank() }
+                if (draftName != null) {
+                    "Xin chào, đây là giọng đọc nhân bản Turbo $draftName chất lượng cao 48 kHz."
+                } else {
+                    "Xin chào, đây là giọng đọc sách Turbo 48 kHz vừa được nhân bản từ tệp âm thanh mẫu của bạn."
+                }
+            }
+            isTurbo -> "Xin chào, tôi là $voiceName. Đây là giọng đọc sách trí tuệ nhân tạo VieNeu v3 Turbo 48 kHz chạy hoàn toàn ngoại tuyến."
+            else -> "Xin chào, tôi là $voiceName. Đây là giọng đọc sách trí tuệ nhân tạo VieNeu v3 Nano chạy hoàn toàn ngoại tuyến."
         }
         playSentences(
             sentences = listOf(sampleText),
             sentenceIndexOffset = 0,
-            voiceName = voiceName,
+            voiceName = effectiveVoiceName,
+            engineType = engineType,
             steps = steps,
             cfg = cfg,
             clarityBoost = clarityBoost,
@@ -536,6 +616,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     fun previewCustomText(
         text: String,
         voiceName: String,
+        engineType: TtsEngineType = TtsEngineType.VIENEU_NANO,
         steps: Int,
         cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
         clarityBoost: Boolean = true,
@@ -553,6 +634,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             sentences = listOf(clean),
             sentenceIndexOffset = 0,
             voiceName = voiceName,
+            engineType = engineType,
             steps = steps,
             cfg = cfg,
             clarityBoost = clarityBoost,
@@ -613,6 +695,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
     @Synchronized
     private fun ensureEngineReady(): VieNeuNanoOnnxEngine {
+        runCatching { turboEngine?.close() }
+        turboEngine = null
         val existing = engine
         if (existing != null && existing.isInitialized) return existing
         val instance = existing ?: VieNeuNanoOnnxEngine(appContext).also { engine = it }
@@ -623,13 +707,27 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         return instance
     }
 
+    @Synchronized
+    private fun ensureTurboEngineReady(): VieNeuTurboOnnxEngine {
+        runCatching { engine?.close() }
+        engine = null
+        val existing = turboEngine
+        if (existing != null && existing.isInitialized) return existing
+        val instance = existing ?: VieNeuTurboOnnxEngine(appContext).also { turboEngine = it }
+        val res = instance.ensureInitialized()
+        if (res.isFailure) {
+            throw res.exceptionOrNull() ?: IllegalStateException("Không thể khởi tạo mô hình VieNeu-TTS v3 Turbo.")
+        }
+        return instance
+    }
+
     /**
-     * Khóa cứng AudioTrack đúng tần số gốc 24000 Hz, MONO, PCM 16-bit,
+     * Khóa cứng AudioTrack đúng tần số gốc (48000 Hz cho Turbo, 24000 Hz cho Nano), MONO, PCM 16-bit,
      * với kích thước bộ đệm = AudioTrack.getMinBufferSize(...) * 4 để triệt tiêu rè/giật khi chuyển câu.
      */
-    private fun createAudioTrack(): AudioTrack {
+    private fun createAudioTrack(sampleRate: Int = NATIVE_SAMPLE_RATE): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
-            NATIVE_SAMPLE_RATE,
+            sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
@@ -644,7 +742,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(NATIVE_SAMPLE_RATE)
+                    .setSampleRate(sampleRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
@@ -687,6 +785,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
     companion object {
         private const val NATIVE_SAMPLE_RATE = VieNeuNanoOnnxEngine.DEFAULT_SAMPLE_RATE // 24000 Hz
+        private const val TURBO_SAMPLE_RATE = VieNeuTurboOnnxEngine.SAMPLE_RATE // 48000 Hz
         private const val AUDIO_TRACK_BUFFER_MULTIPLIER = 4
         private const val CHAPTER_PREFETCH_CAPACITY = 8
         private const val PREVIEW_PREFETCH_CAPACITY = 6

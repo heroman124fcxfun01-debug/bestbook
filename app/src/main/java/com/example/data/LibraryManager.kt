@@ -247,7 +247,7 @@ enum class HorizontalPageEffect(
 }
 
 /**
- * Bộ máy đọc sách nói: TTS Hệ thống hoặc VieNeu-TTS v3 Nano (ONNX AI Offline 24 kHz).
+ * Bộ máy đọc sách nói: TTS Hệ thống, VieNeu-TTS v3 Nano (24 kHz) hoặc VieNeu-TTS v3 Turbo (48 kHz).
  */
 enum class TtsEngineType(
     val storageKey: String,
@@ -255,7 +255,11 @@ enum class TtsEngineType(
     val subtitle: String
 ) {
     SYSTEM_TTS("system_tts", "TTS Hệ thống", "Giọng đọc Offline gốc trên thiết bị"),
-    VIENEU_NANO("vieneu_nano", "VieNeu v3 Nano", "Giọng AI tiếng Việt tự nhiên (ONNX 24 kHz)");
+    VIENEU_NANO("vieneu_nano", "VieNeu v3 Nano", "Giọng AI nhẹ (ONNX 24 kHz)"),
+    VIENEU_TURBO("vieneu_turbo", "VieNeu v3 Turbo", "Giọng AI cao cấp (ONNX 48 kHz)");
+
+    val isVieNeu: Boolean
+        get() = this == VIENEU_NANO || this == VIENEU_TURBO
 
     companion object {
         fun fromKey(key: String?): TtsEngineType {
@@ -326,14 +330,22 @@ data class ReaderPreferences(
     val customPitch: Float = LibraryManager.DEFAULT_ADVANCED_PITCH,
     val customSpeechRate: Float = LibraryManager.DEFAULT_ADVANCED_RATE,
     val sentencePauseMs: Int = LibraryManager.DEFAULT_SENTENCE_PAUSE_MS,
-    // VieNeu-TTS v3 Nano (ONNX CPU 24 kHz)
+    // VieNeu-TTS v3 Nano (ONNX CPU 24 kHz) & v3 Turbo (ONNX CPU 48 kHz)
     val vieNeuVoiceName: String = LibraryManager.DEFAULT_VIENEU_VOICE_NAME,
+    val vieNeuTurboVoiceName: String = LibraryManager.DEFAULT_VIENEU_TURBO_VOICE_NAME,
     val vieNeuSteps: Int = LibraryManager.DEFAULT_VIENEU_STEPS,
     val vieNeuCfg: Float = LibraryManager.DEFAULT_VIENEU_CFG,
     val vieNeuClarityBoost: Boolean = LibraryManager.DEFAULT_VIENEU_CLARITY_BOOST,
     // Dịch thuật ngoại tuyến bằng Google ML Kit (Tắt / Dịch song ngữ / Dịch đè)
     val translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF
 ) {
+    val activeVieNeuVoiceName: String
+        get() = if (ttsEngineType == TtsEngineType.VIENEU_TURBO) {
+            vieNeuTurboVoiceName
+        } else {
+            vieNeuVoiceName
+        }
+
     val isAnyAmbientActive: Boolean
         get() = ambientSound != AmbientSoundTrack.NONE || !selectedCustomAmbientId.isNullOrBlank()
     fun effectivePitchFor(profile: ReaderVoiceProfile): Float {
@@ -1857,6 +1869,8 @@ class LibraryManager(
                 .coerceIn(MIN_SENTENCE_PAUSE_MS, MAX_SENTENCE_PAUSE_MS),
             vieNeuVoiceName = p.getString(KEY_VIENEU_VOICE_NAME, DEFAULT_VIENEU_VOICE_NAME)
                 ?.takeIf { it.isNotBlank() } ?: DEFAULT_VIENEU_VOICE_NAME,
+            vieNeuTurboVoiceName = p.getString(KEY_VIENEU_TURBO_VOICE_NAME, DEFAULT_VIENEU_TURBO_VOICE_NAME)
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_VIENEU_TURBO_VOICE_NAME,
             vieNeuSteps = p.getInt(KEY_VIENEU_STEPS, DEFAULT_VIENEU_STEPS)
                 .coerceIn(MIN_VIENEU_STEPS, MAX_VIENEU_STEPS),
             vieNeuCfg = p.getFloat(KEY_VIENEU_CFG, DEFAULT_VIENEU_CFG)
@@ -1925,6 +1939,10 @@ class LibraryManager(
             ?.putString(
                 KEY_VIENEU_VOICE_NAME,
                 readerPrefs.vieNeuVoiceName.ifBlank { DEFAULT_VIENEU_VOICE_NAME }
+            )
+            ?.putString(
+                KEY_VIENEU_TURBO_VOICE_NAME,
+                readerPrefs.vieNeuTurboVoiceName.ifBlank { DEFAULT_VIENEU_TURBO_VOICE_NAME }
             )
             ?.putInt(
                 KEY_VIENEU_STEPS,
@@ -2324,6 +2342,7 @@ class LibraryManager(
         private const val KEY_CUSTOM_SPEECH_RATE = "reader_custom_speech_rate"
         private const val KEY_SENTENCE_PAUSE_MS = "reader_sentence_pause_ms"
         private const val KEY_VIENEU_VOICE_NAME = "reader_vieneu_voice_name"
+        private const val KEY_VIENEU_TURBO_VOICE_NAME = "reader_vieneu_turbo_voice_name"
         private const val KEY_VIENEU_STEPS = "reader_vieneu_steps"
         private const val KEY_VIENEU_CFG = "reader_vieneu_cfg"
         private const val KEY_VIENEU_CLARITY_BOOST = "reader_vieneu_clarity_boost"
@@ -2331,6 +2350,7 @@ class LibraryManager(
         private const val KEY_SAMPLE_BOOK_SEEDED_V1 = "library_sample_book_seeded_v1"
 
         const val DEFAULT_VIENEU_VOICE_NAME = "Minh Quân"
+        const val DEFAULT_VIENEU_TURBO_VOICE_NAME = "Hải Đăng"
         const val DEFAULT_VIENEU_STEPS = 12
         const val MIN_VIENEU_STEPS = 6
         const val MAX_VIENEU_STEPS = 16

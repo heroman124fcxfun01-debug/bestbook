@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuNanoModelManager
+import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
@@ -114,11 +115,25 @@ fun TtsEngineModeSelector(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             TtsEngineType.entries.forEach { engine ->
                 val selected = selectedEngine == engine
-                val isNano = engine == TtsEngineType.VIENEU_NANO
+                val icon = when (engine) {
+                    TtsEngineType.SYSTEM_TTS -> Icons.Rounded.RecordVoiceOver
+                    TtsEngineType.VIENEU_NANO -> Icons.Rounded.AutoAwesome
+                    TtsEngineType.VIENEU_TURBO -> Icons.Rounded.GraphicEq
+                }
+                val shortTitle = when (engine) {
+                    TtsEngineType.SYSTEM_TTS -> "Hệ thống"
+                    TtsEngineType.VIENEU_NANO -> "v3 Nano"
+                    TtsEngineType.VIENEU_TURBO -> "v3 Turbo"
+                }
+                val subLabel = when (engine) {
+                    TtsEngineType.SYSTEM_TTS -> "Có sẵn"
+                    TtsEngineType.VIENEU_NANO -> "AI 24 kHz"
+                    TtsEngineType.VIENEU_TURBO -> "AI 48 kHz"
+                }
                 NeoBrutalistPressBox(
                     onClick = { onSelectEngine(engine) },
                     isPill = false,
@@ -133,35 +148,33 @@ fun TtsEngineModeSelector(
                         .weight(1f)
                         .testTag("tts_engine_option_${engine.storageKey}")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(horizontal = 6.dp, vertical = 9.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(
-                            imageVector = if (isNano) Icons.Rounded.AutoAwesome else Icons.Rounded.RecordVoiceOver,
+                            imageVector = icon,
                             contentDescription = engine.label,
                             tint = if (selected) Color.White else IosBlue,
                             modifier = Modifier.size(16.dp)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = engine.label,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (selected) Color.White else primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isNano) "AI 24 kHz" else "Có sẵn",
-                                fontSize = 9.5.sp,
-                                color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
-                                maxLines = 1
-                            )
-                        }
+                        Text(
+                            text = shortTitle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (selected) Color.White else primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subLabel,
+                            fontSize = 9.sp,
+                            color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -219,7 +232,9 @@ fun VieNeuNanoSettingsSection(
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
     var showVoiceLibraryDialog by remember { mutableStateOf(false) }
-    val selectedVoiceMeta = voices.firstOrNull { it.name == readerPrefs.vieNeuVoiceName }
+    val isTurbo = readerPrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO
+    val activeVoiceName = readerPrefs.activeVieNeuVoiceName
+    val selectedVoiceMeta = voices.firstOrNull { it.name == activeVoiceName }
     val isPreviewingThis = activePreviewTag == previewTag
     val clonePreviewTag = "${previewTag}_clone_draft"
     val isPreviewingCloneDraft = activePreviewTag == clonePreviewTag
@@ -266,7 +281,7 @@ fun VieNeuNanoSettingsSection(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = if (isTurbo) Icons.Rounded.GraphicEq else Icons.Rounded.AutoAwesome,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(15.dp)
@@ -274,16 +289,21 @@ fun VieNeuNanoSettingsSection(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "VieNeu-TTS v3 Nano (AI Offline)",
+                    text = if (isTurbo) {
+                        "VieNeu-TTS v3 Turbo (AI 48 kHz)"
+                    } else {
+                        "VieNeu-TTS v3 Nano (AI Offline)"
+                    },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk
                 )
                 Text(
-                    text = if (showVoiceCloning) {
-                        "48M tham số • ONNX CPU 24 kHz • Hỗ trợ nhân bản giọng"
-                    } else {
-                        "Chọn giọng đọc, độ thanh thoát, tốc độ & ngắt nghỉ"
+                    text = when {
+                        isTurbo && showVoiceCloning -> "MOSS Codec 48 kHz • ONNX CPU • Nhân bản giọng 3–8 giây"
+                        isTurbo -> "Chọn giọng đọc 48 kHz, tốc độ & ngắt nghỉ"
+                        showVoiceCloning -> "48M tham số • ONNX CPU 24 kHz • Hỗ trợ nhân bản giọng"
+                        else -> "Chọn giọng đọc, độ thanh thoát, tốc độ & ngắt nghỉ"
                     },
                     fontSize = 10.sp,
                     color = secondaryInk
@@ -323,7 +343,11 @@ fun VieNeuNanoSettingsSection(
                                 )
                                 Column {
                                     Text(
-                                        text = "Sẵn sàng đọc Offline (ONNX + cấu hình chuẩn)",
+                                        text = if (isTurbo) {
+                                            "Sẵn sàng đọc Offline 48 kHz (Turbo ONNX + MOSS Codec)"
+                                        } else {
+                                            "Sẵn sàng đọc Offline (ONNX + cấu hình chuẩn)"
+                                        },
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = primaryInk
@@ -479,6 +503,8 @@ fun VieNeuNanoSettingsSection(
                         Text(
                             text = if (modelState.downloadedCount > 0) {
                                 "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp mô hình. Tải tiếp để đọc sách 100% ngoại tuyến."
+                            } else if (isTurbo) {
+                                "Cần tải 1 lần ${VieNeuTurboModelManager.CORE_ARTIFACTS.size} tệp trọng số ONNX (${VieNeuTurboModelManager.HF_TURBO_REPO_ID} & ${VieNeuTurboModelManager.HF_CODEC_REPO_ID}) để đọc sách chuẩn 48 kHz ngoại tuyến."
                             } else {
                                 "Cần tải 1 lần 4 tệp trọng số ONNX kèm config.json & constants.npz từ HuggingFace (${VieNeuNanoModelManager.HF_REPO_ID}) để đọc sách chuẩn nét không cần mạng."
                             },
@@ -515,10 +541,11 @@ fun VieNeuNanoSettingsSection(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (modelState.downloadedCount > 0) {
-                                        "Tải tiếp mô hình VieNeu v3 Nano"
-                                    } else {
-                                        "Tải mô hình VieNeu v3 Nano"
+                                    text = when {
+                                        isTurbo && modelState.downloadedCount > 0 -> "Tải tiếp mô hình VieNeu v3 Turbo"
+                                        isTurbo -> "Tải mô hình VieNeu v3 Turbo"
+                                        modelState.downloadedCount > 0 -> "Tải tiếp mô hình VieNeu v3 Nano"
+                                        else -> "Tải mô hình VieNeu v3 Nano"
                                     },
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -539,7 +566,7 @@ fun VieNeuNanoSettingsSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Thư viện giọng VieNeu",
+                    text = if (isTurbo) "Thư viện giọng VieNeu Turbo (48 kHz)" else "Thư viện giọng VieNeu",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk
@@ -585,7 +612,7 @@ fun VieNeuNanoSettingsSection(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
-                                    text = readerPrefs.vieNeuVoiceName,
+                                    text = activeVoiceName,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = primaryInk,
@@ -640,7 +667,7 @@ fun VieNeuNanoSettingsSection(
                     onClick = {
                         val effectiveSteps = selectedVoiceMeta?.preferredSteps ?: readerPrefs.vieNeuSteps
                         onPreviewVoice(
-                            readerPrefs.vieNeuVoiceName,
+                            activeVoiceName,
                             effectiveSteps,
                             effectiveSpeed
                         )
@@ -711,7 +738,11 @@ fun VieNeuNanoSettingsSection(
                         color = primaryInk
                     )
                     Text(
-                        text = "Import âm thanh mẫu (5–30s) để mở khóa chọn bước (8/12/16) & lọc ồn, sau đó bấm Tạo → Nghe thử → Lưu.",
+                        text = if (isTurbo) {
+                            "Import âm thanh mẫu (3–8s) để mở khóa lọc ồn AI + DSP, sau đó bấm Tạo → Nghe thử → Lưu."
+                        } else {
+                            "Import âm thanh mẫu (5–30s) để mở khóa chọn bước (8/12/16) & lọc ồn, sau đó bấm Tạo → Nghe thử → Lưu."
+                        },
                         fontSize = 10.sp,
                         lineHeight = 13.5.sp,
                         color = secondaryInk
@@ -813,115 +844,117 @@ fun VieNeuNanoSettingsSection(
                         .testTag("vieneu_clone_tuning_box"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    if (!isTurbo) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (tuningUnlocked) Icons.Rounded.GraphicEq else Icons.Rounded.Lock,
-                                contentDescription = null,
-                                tint = if (tuningUnlocked) IosBlue else secondaryInk,
-                                modifier = Modifier.size(14.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (tuningUnlocked) Icons.Rounded.GraphicEq else Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = if (tuningUnlocked) IosBlue else secondaryInk,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Chất lượng tạo giọng (Bước 8 / 12 / 16)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (tuningUnlocked) primaryInk else secondaryInk
+                                )
+                            }
                             Text(
-                                text = "Chất lượng tạo giọng (Bước 8 / 12 / 16)",
-                                fontSize = 11.sp,
+                                text = if (tuningUnlocked) "${cloneState.cloneSteps} bước" else "Chờ import",
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (tuningUnlocked) primaryInk else secondaryInk
+                                color = if (tuningUnlocked) IosBlue else secondaryInk
                             )
                         }
-                        Text(
-                            text = if (tuningUnlocked) "${cloneState.cloneSteps} bước" else "Chờ import",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (tuningUnlocked) IosBlue else secondaryInk
-                        )
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val stepOptions = listOf(
-                            Triple(8, "Nhanh", "1 đoạn · nhẹ"),
-                            Triple(12, "Mượt", "2 đoạn · cân bằng"),
-                            Triple(16, "Chi tiết", "3 đoạn · nét nhất")
-                        )
-                        stepOptions.forEach { (stepVal, title, sub) ->
-                            val selected = cloneState.cloneSteps == stepVal
-                            if (tuningUnlocked) {
-                                NeoBrutalistPressBox(
-                                    onClick = { onSelectCloneSteps(stepVal) },
-                                    isPill = false,
-                                    cornerRadius = 10.dp,
-                                    shadowOffset = 2.dp,
-                                    pressDepth = 1.dp,
-                                    borderWidth = 1.2.dp,
-                                    containerColor = if (selected) IosBlue else itemBg,
-                                    borderColor = borderCol,
-                                    shadowColor = shadowCol,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("vieneu_clone_steps_$stepVal")
-                                ) {
-                                    Column(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val stepOptions = listOf(
+                                Triple(8, "Nhanh", "1 đoạn · nhẹ"),
+                                Triple(12, "Mượt", "2 đoạn · cân bằng"),
+                                Triple(16, "Chi tiết", "3 đoạn · nét nhất")
+                            )
+                            stepOptions.forEach { (stepVal, title, sub) ->
+                                val selected = cloneState.cloneSteps == stepVal
+                                if (tuningUnlocked) {
+                                    NeoBrutalistPressBox(
+                                        onClick = { onSelectCloneSteps(stepVal) },
+                                        isPill = false,
+                                        cornerRadius = 10.dp,
+                                        shadowOffset = 2.dp,
+                                        pressDepth = 1.dp,
+                                        borderWidth = 1.2.dp,
+                                        containerColor = if (selected) IosBlue else itemBg,
+                                        borderColor = borderCol,
+                                        shadowColor = shadowCol,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 6.dp, horizontal = 3.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
+                                            .weight(1f)
+                                            .testTag("vieneu_clone_steps_$stepVal")
                                     ) {
-                                        Text(
-                                            text = "$stepVal bước",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (selected) Color.White else primaryInk
-                                        )
-                                        Text(
-                                            text = title,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (selected) Color.White.copy(alpha = 0.92f) else IosBlue,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = sub,
-                                            fontSize = 8.5.sp,
-                                            color = if (selected) Color.White.copy(alpha = 0.80f) else secondaryInk,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 6.dp, horizontal = 3.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = "$stepVal bước",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (selected) Color.White else primaryInk
+                                            )
+                                            Text(
+                                                text = title,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) Color.White.copy(alpha = 0.92f) else IosBlue,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = sub,
+                                                fontSize = 8.5.sp,
+                                                color = if (selected) Color.White.copy(alpha = 0.80f) else secondaryInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
-                                }
-                            } else {
-                                // Khóa tối khi chưa import hoặc sau khi Lưu xong
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(itemBg)
-                                        .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                        .padding(vertical = 6.dp, horizontal = 3.dp)
-                                        .testTag("vieneu_clone_steps_$stepVal"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = "$stepVal bước",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = secondaryInk
-                                        )
-                                        Text(
-                                            text = title,
-                                            fontSize = 9.sp,
-                                            color = secondaryInk,
-                                            maxLines = 1
-                                        )
+                                } else {
+                                    // Khóa tối khi chưa import hoặc sau khi Lưu xong
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(itemBg)
+                                            .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                            .padding(vertical = 6.dp, horizontal = 3.dp)
+                                            .testTag("vieneu_clone_steps_$stepVal"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = "$stepVal bước",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = secondaryInk
+                                            )
+                                            Text(
+                                                text = title,
+                                                fontSize = 9.sp,
+                                                color = secondaryInk,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -979,7 +1012,11 @@ fun VieNeuNanoSettingsSection(
                 // Cảnh báo nhẹ nếu người dùng đổi bước/lọc ồn sau khi đã Tạo xong
                 if (cloneState.needsRecreateForNewSettings && !cloneState.isCloning) {
                     Text(
-                        text = "Bạn vừa đổi thiết lập (${cloneState.cloneSteps} bước • ${if (cloneState.cloneDenoiseEnabled) "Lọc ồn" else "Âm gốc"}). Bấm Tạo lại để áp dụng hoàn toàn vào đặc trưng giọng!",
+                        text = if (isTurbo) {
+                            "Bạn vừa đổi thiết lập (${if (cloneState.cloneDenoiseEnabled) "Lọc ồn" else "Âm gốc"}). Bấm Tạo lại để áp dụng vào giọng Turbo 48 kHz!"
+                        } else {
+                            "Bạn vừa đổi thiết lập (${cloneState.cloneSteps} bước • ${if (cloneState.cloneDenoiseEnabled) "Lọc ồn" else "Âm gốc"}). Bấm Tạo lại để áp dụng hoàn toàn vào đặc trưng giọng!"
+                        },
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = IosOrange,
@@ -1121,83 +1158,85 @@ fun VieNeuNanoSettingsSection(
             }
         }
 
-        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
+        if (!isTurbo) {
+            HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
 
-        // 3. Độ thanh thoát giọng đọc (CFG)
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // 3. Độ thanh thoát giọng đọc (CFG — chỉ áp dụng cho Flow-Matching của v3 Nano)
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = null,
-                        tint = IosBlue,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = IosBlue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Độ thanh thoát (CFG)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryInk
+                        )
+                    }
                     Text(
-                        text = "Độ thanh thoát (CFG)",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk
+                        text = String.format(Locale.US, "%.1f", readerPrefs.vieNeuCfg),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = IosBlue
                     )
                 }
-                Text(
-                    text = String.format(Locale.US, "%.1f", readerPrefs.vieNeuCfg),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = IosBlue
-                )
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val cfgOptions = listOf(
-                    2.0f to "Mềm mại",
-                    2.5f to "Thanh thoát",
-                    3.0f to "Rõ nét"
-                )
-                cfgOptions.forEach { (cfgVal, label) ->
-                    val selected = abs(readerPrefs.vieNeuCfg - cfgVal) < 0.15f
-                    NeoBrutalistPressBox(
-                        onClick = { onSelectCfg(cfgVal) },
-                        isPill = false,
-                        cornerRadius = 10.dp,
-                        shadowOffset = 2.dp,
-                        pressDepth = 1.dp,
-                        borderWidth = 1.2.dp,
-                        containerColor = if (selected) IosBlue else itemBg,
-                        borderColor = borderCol,
-                        shadowColor = shadowCol,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("vieneu_cfg_${(cfgVal * 10).roundToInt()}")
-                    ) {
-                        Column(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val cfgOptions = listOf(
+                        2.0f to "Mềm mại",
+                        2.5f to "Thanh thoát",
+                        3.0f to "Rõ nét"
+                    )
+                    cfgOptions.forEach { (cfgVal, label) ->
+                        val selected = abs(readerPrefs.vieNeuCfg - cfgVal) < 0.15f
+                        NeoBrutalistPressBox(
+                            onClick = { onSelectCfg(cfgVal) },
+                            isPill = false,
+                            cornerRadius = 10.dp,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.dp,
+                            borderWidth = 1.2.dp,
+                            containerColor = if (selected) IosBlue else itemBg,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .weight(1f)
+                                .testTag("vieneu_cfg_${(cfgVal * 10).roundToInt()}")
                         ) {
-                            Text(
-                                text = String.format(Locale.US, "%.1f", cfgVal),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (selected) Color.White else primaryInk
-                            )
-                            Text(
-                                text = label,
-                                fontSize = 9.sp,
-                                color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
-                                maxLines = 1
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%.1f", cfgVal),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (selected) Color.White else primaryInk
+                                )
+                                Text(
+                                    text = label,
+                                    fontSize = 9.sp,
+                                    color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -1271,7 +1310,7 @@ fun VieNeuNanoSettingsSection(
     if (showVoiceLibraryDialog) {
         VieNeuVoiceLibraryDialog(
             voices = voices,
-            selectedVoiceName = readerPrefs.vieNeuVoiceName,
+            selectedVoiceName = activeVoiceName,
             onSelectVoice = { voiceName ->
                 onSelectVoice(voiceName)
                 showVoiceLibraryDialog = false

@@ -786,4 +786,284 @@ class VieNeuNanoUnitTest {
         assertTrue("Expected choppy syllable-by-syllable pauses to trigger guard, got: $choppyReport", choppyReport.hasAnomaly)
         assertTrue("Expected choppyGapCount >= 2, got ${choppyReport.choppyGapCount}", choppyReport.choppyGapCount >= 2)
     }
+
+    @Test
+    fun testTurboNpyParserAndHeadsNpzLoaderSupportFloat32AndFloat16() {
+        fun buildNpyFloat32(values: FloatArray, shape: String): ByteArray {
+            val headerDict = "{'descr': '<f4', 'fortran_order': False, 'shape': $shape, }"
+            val preamble = 10
+            val padLen = (16 - ((preamble + headerDict.length + 1) % 16)) % 16
+            val fullHeader = headerDict + " ".repeat(padLen) + "\n"
+            val headerBytes = fullHeader.toByteArray(Charsets.US_ASCII)
+            val bb = java.nio.ByteBuffer.allocate(preamble + headerBytes.size + values.size * 4)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            bb.put(0x93.toByte())
+            bb.put("NUMPY".toByteArray(Charsets.US_ASCII))
+            bb.put(1.toByte())
+            bb.put(0.toByte())
+            bb.putShort(headerBytes.size.toShort())
+            bb.put(headerBytes)
+            for (v in values) bb.putFloat(v)
+            return bb.array()
+        }
+
+        fun buildNpyFloat16(halfBits: ShortArray, shape: String): ByteArray {
+            val headerDict = "{'descr': '<f2', 'fortran_order': False, 'shape': $shape, }"
+            val preamble = 10
+            val padLen = (16 - ((preamble + headerDict.length + 1) % 16)) % 16
+            val fullHeader = headerDict + " ".repeat(padLen) + "\n"
+            val headerBytes = fullHeader.toByteArray(Charsets.US_ASCII)
+            val bb = java.nio.ByteBuffer.allocate(preamble + headerBytes.size + halfBits.size * 2)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            bb.put(0x93.toByte())
+            bb.put("NUMPY".toByteArray(Charsets.US_ASCII))
+            bb.put(1.toByte())
+            bb.put(0.toByte())
+            bb.putShort(headerBytes.size.toShort())
+            bb.put(headerBytes)
+            for (h in halfBits) bb.putShort(h)
+            return bb.array()
+        }
+
+        // IEEE-754 float16: 0x3C00 = 1.0, 0xC000 = -2.0, 0x3800 = 0.5, 0x0000 = 0.0
+        val f16Bytes = buildNpyFloat16(shortArrayOf(0x3C00, 0xC000.toShort(), 0x3800, 0x0000), "(2, 2)")
+        val parsedF16 = com.example.audio.vieneu.VieNeuTurboOnnxEngine.parseNpyArray(f16Bytes)
+        assertTrue("Expected float16 NPY to parse cleanly", parsedF16 != null)
+        assertEquals(listOf(2, 2), parsedF16!!.shape.toList())
+        assertEquals(1.0f, parsedF16.data[0], 1e-4f)
+        assertEquals(-2.0f, parsedF16.data[1], 1e-4f)
+        assertEquals(0.5f, parsedF16.data[2], 1e-4f)
+        assertEquals(0.0f, parsedF16.data[3], 1e-4f)
+
+        // Synthetic vieneu_v3_heads.npz (tiny dimensions H=4, Vt=8, nVq=2, Va=6, spkDim=3)
+        val cfg = com.example.audio.vieneu.VieNeuTurboOnnxEngine.Config(
+            nVq = 2,
+            hiddenSize = 4,
+            numHiddenLayers = 1,
+            localNumHiddenLayers = 1,
+            localNumAttentionHeads = 2,
+            audioPadTokenId = 5,
+            textPromptStartTokenId = 3,
+            textPromptEndTokenId = 4,
+            speechGenerationStartTokenId = 5,
+            speechGenerationEndTokenId = 6,
+            audioRefSlotTokenId = 7,
+            textVocabSize = 8,
+            defaultStyleTokenId = 2,
+            useSpeakerEmbedding = true,
+            speakerEmbeddingDim = 3,
+            sampleRate = 48_000
+        )
+        val tempNpz = File.createTempFile("vieneu_turbo_heads_", ".npz")
+        try {
+            java.util.zip.ZipOutputStream(tempNpz.outputStream()).use { zos ->
+                fun putEntry(name: String, data: ByteArray) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(data)
+                    zos.closeEntry()
+                }
+                putEntry("text_emb.npy", buildNpyFloat32(FloatArray(8 * 4) { it * 0.1f }, "(8, 4)"))
+                putEntry("audio_emb.npy", buildNpyFloat32(FloatArray(2 * 6 * 4) { it * 0.05f }, "(2, 6, 4)"))
+                // xvec_w [4, 3], xvec_b [4], xvec_ln_w [4], xvec_ln_b [4], xvec_ln_eps [1]
+                putEntry("xvec_w.npy", buildNpyFloat32(floatArrayOf(1f, 0f, 0f, 0f, 2f, 0f, 0f, 0f, 3f, 1f, 1f, 1f), "(4, 3)"))
+                putEntry("xvec_b.npy", buildNpyFloat32(floatArrayOf(0f, 0f, 0f, 0f), "(4,)"))
+                putEntry("xvec_ln_w.npy", buildNpyFloat32(floatArrayOf(1f, 1f, 1f, 1f), "(4,)"))
+                putEntry("xvec_ln_b.npy", buildNpyFloat32(floatArrayOf(0f, 0f, 0f, 0f), "(4,)"))
+                putEntry("xvec_ln_eps.npy", buildNpyFloat32(floatArrayOf(1e-5f), "(1,)"))
+            }
+
+            val heads = com.example.audio.vieneu.VieNeuTurboOnnxEngine.loadHeadsFromNpz(tempNpz, cfg)
+            assertTrue("Expected vieneu_v3_heads.npz to load cleanly", heads != null)
+            assertEquals(8, heads!!.textVocab)
+            assertEquals(2, heads.audioEmb.size)
+            assertEquals(6, heads.audioVocab)
+            assertEquals(3, heads.speakerDim)
+
+            // Verify computeSpeakerAnchor matches linear + LayerNorm: spk = [1, 1, 1] -> raw = [1, 2, 3, 3]
+            val anchor = com.example.audio.vieneu.VieNeuTurboOnnxEngine.computeSpeakerAnchor(
+                speakerEmb = floatArrayOf(1f, 1f, 1f),
+                cfg = cfg,
+                w = heads
+            )
+            assertTrue("Expected non-null speaker anchor", anchor != null)
+            assertEquals(4, anchor!!.size)
+            // LayerNorm output with unit gamma and zero beta must have mean ~0 and unit variance
+            val mean = anchor.average()
+            assertTrue("Anchor mean should be ~0, got $mean", abs(mean) < 1e-4)
+            assertTrue("Anchor[2] should equal Anchor[3] since raw=[1,2,3,3]", abs(anchor[2] - anchor[3]) < 1e-5f)
+            assertTrue("Anchor must be monotonically ordered: ${anchor.toList()}", anchor[0] < anchor[1] && anchor[1] < anchor[2])
+        } finally {
+            tempNpz.delete()
+        }
+    }
+
+    @Test
+    fun testTurboSamplingRepetitionHistoryFrameCapBabbleAndWsola() {
+        // 1. RepetitionHistory sliding window eviction
+        val hist = com.example.audio.vieneu.VieNeuTurboOnnxEngine.RepetitionHistory(nChannels = 2, window = 3)
+        hist.add(0, 10)
+        hist.add(0, 20)
+        hist.add(0, 10)
+        assertEquals(setOf(10, 20), hist.seenKeys(0))
+        hist.add(0, 30) // evicts oldest 10, one 10 still remains
+        assertEquals(setOf(10, 20, 30), hist.seenKeys(0))
+        hist.add(0, 40) // evicts 20
+        assertEquals(setOf(10, 30, 40), hist.seenKeys(0))
+
+        // 2. sampleLogits greedy + repetition penalty shifts argmax
+        val logits1 = floatArrayOf(1.0f, 2.2f, 2.0f, 0.5f)
+        val greedy = com.example.audio.vieneu.VieNeuTurboOnnxEngine.sampleLogits(
+            logits = logits1.copyOf(),
+            vocabSize = 4,
+            temperature = 0f,
+            topK = 4,
+            topP = 1f,
+            repPen = 1.0f,
+            prev = null,
+            rng = java.util.Random(7L)
+        )
+        assertEquals(1, greedy)
+        val penalized = com.example.audio.vieneu.VieNeuTurboOnnxEngine.sampleLogits(
+            logits = logits1.copyOf(),
+            vocabSize = 4,
+            temperature = 0f,
+            topK = 4,
+            topP = 1f,
+            repPen = 1.5f,
+            prev = setOf(1),
+            rng = java.util.Random(7L)
+        )
+        assertEquals("Penalizing token 1 (2.2/1.5=1.46) should let token 2 (2.0) win", 2, penalized)
+
+        // 3. stripEncoderPadFrame strips trailing pad row (code0 == 455)
+        val nVq = 16
+        val codesWithPad = IntArray(3 * nVq) { idx -> idx % 100 }
+        codesWithPad[2 * nVq] = com.example.audio.vieneu.VieNeuTurboVoiceRepository.ENCODER_PAD_CODE
+        val (stripped, keptFrames) = com.example.audio.vieneu.VieNeuTurboVoiceRepository.stripEncoderPadFrame(codesWithPad, 3, nVq)
+        assertEquals(2, keptFrames)
+        assertEquals(2 * nVq, stripped.size)
+
+        // 4. padToCodecFrame aligns to 3840 samples at 48 kHz
+        val padded48k = com.example.audio.vieneu.VieNeuTurboOnnxEngine.padToCodecFrame(FloatArray(4000), 48_000)
+        assertEquals(7680, padded48k.size)
+
+        // 5. syllableCount, maxExpectedFrames & babbleSuspect match core_utils.py
+        val oneWordIpa = VieNeuPhonemizer.phonemize("chào")
+        assertEquals(1, com.example.audio.vieneu.VieNeuTurboOnnxEngine.syllableCount(oneWordIpa))
+        val cap1 = com.example.audio.vieneu.VieNeuTurboOnnxEngine.maxExpectedFrames(oneWordIpa)
+        assertEquals(13, cap1)
+
+        val sr = 48_000
+        val twoBurstWav = FloatArray(sr)
+        for (i in (sr * 0.05).toInt() until (sr * 0.25).toInt()) {
+            twoBurstWav[i] = (0.4 * sin(2.0 * PI * 300.0 * i / sr)).toFloat()
+        }
+        for (i in (sr * 0.50).toInt() until (sr * 0.75).toInt()) {
+            twoBurstWav[i] = (0.4 * sin(2.0 * PI * 300.0 * i / sr)).toFloat()
+        }
+        val babbleRes = com.example.audio.vieneu.VieNeuTurboOnnxEngine.babbleSuspect(
+            wav = twoBurstWav,
+            sr = sr,
+            phonemes = oneWordIpa,
+            capFrames = cap1,
+            nFrames = 10
+        )
+        assertTrue("2 bursts for 1-syllable word should flag babbleSuspect", babbleRes.suspect)
+        assertEquals(2, babbleRes.bursts)
+
+        // 6. WSOLA time-scale at 48 kHz (1.25x faster -> ~0.8x length, 0.80x slower -> ~1.25x length)
+        val tone48k = FloatArray(sr) { i -> (0.5 * sin(2.0 * PI * 260.0 * i / sr)).toFloat() }
+        val faster = com.example.audio.vieneu.VieNeuTurboOnnxEngine.timeScaleWsola(tone48k, speed = 1.25f, sr = sr)
+        val slower = com.example.audio.vieneu.VieNeuTurboOnnxEngine.timeScaleWsola(tone48k, speed = 0.80f, sr = sr)
+        assertTrue("1.25x WSOLA should shorten 1.0s audio to ~0.72..0.88s, got ${faster.size.toFloat() / sr}s", faster.size in (sr * 0.72f).toInt()..(sr * 0.88f).toInt())
+        assertTrue("0.80x WSOLA should lengthen 1.0s audio to ~1.12..1.35s, got ${slower.size.toFloat() / sr}s", slower.size in (sr * 1.12f).toInt()..(sr * 1.35f).toInt())
+
+        // 7. 48 kHz PCM16 post-processing removes DC, limits peak <= 0.95, and fades edges to 0
+        val pcm48 = com.example.audio.vieneu.VieNeuTurboOnnxEngine.postProcessTurboWavToPcm16(
+            wav = FloatArray(sr / 2) { i -> (0.18 + 1.3 * sin(2.0 * PI * 440.0 * i / sr)).toFloat() },
+            sr = sr
+        )
+        assertEquals(0, pcm48.first().toInt())
+        assertEquals(0, pcm48.last().toInt())
+        val maxAbs48 = pcm48.maxOf { abs(it.toInt()) }
+        assertTrue("Peak must be capped <= 0.95 (~31130), got $maxAbs48", maxAbs48 <= 31160)
+
+        // 8. Verify Turbo artifact manifest completeness (9 core + 3 lazy clone)
+        assertEquals(9, com.example.audio.vieneu.VieNeuTurboModelManager.CORE_ARTIFACTS.size)
+        assertEquals(3, com.example.audio.vieneu.VieNeuTurboModelManager.CLONE_ARTIFACTS.size)
+    }
+
+    @Test
+    fun testBundledTurboConfigTokenizerAndVoicesAssets() {
+        fun locateAsset(relPath: String): File = listOf(
+            File("src/main/assets/$relPath"),
+            File("app/src/main/assets/$relPath")
+        ).firstOrNull { it.exists() } ?: error("Could not locate assets/$relPath")
+
+        // 1. Verify official onnx_update/config.json fields
+        val cfgText = locateAsset("vieneu_turbo/config.json").readText(Charsets.UTF_8)
+        assertTrue(cfgText.contains("\"use_speaker_embedding\": true"))
+        assertTrue(cfgText.contains("\"n_vq\": 16"))
+        assertTrue(cfgText.contains("\"hidden_size\": 768"))
+        assertTrue(cfgText.contains("\"num_hidden_layers\": 12"))
+        assertTrue(cfgText.contains("\"local_num_hidden_layers\": 1"))
+        assertTrue(cfgText.contains("\"default_style_token_id\": 16"))
+        assertTrue(cfgText.contains("\"text_vocab_size\": 419"))
+        assertTrue(cfgText.contains("\"audio_sample_rate\": 48000"))
+
+        // 2. Verify bundled voices_v3_turbo.json contains default Hải Đăng, alias array, and 25 presets
+        val voicesText = locateAsset("vieneu_turbo/voices_v3_turbo.json").readText(Charsets.UTF_8)
+        assertTrue(voicesText.contains("\"default_voice\": \"Hải Đăng\""))
+        assertTrue(voicesText.contains("\"aliases\": [\"Minh Quân Pro\", \"Minh Quân\"]"))
+        val spkEmbMatches = Regex("\"speaker_emb\"\\s*:\\s*\\[").findAll(voicesText).count()
+        assertEquals("Expected 25 curated Turbo voices with speaker_emb", 25, spkEmbMatches)
+
+        // 3. Parse bundled tokenizer.json and run real 4-stage Byte-Level BPE tokenizer
+        val tokText = locateAsset("vieneu_turbo/tokenizer.json").readText(Charsets.UTF_8)
+        val vocabStart = tokText.indexOf("\"vocab\"")
+        val vocabOpen = tokText.indexOf('{', vocabStart)
+        val mergesStart = tokText.indexOf("\"merges\"", vocabOpen)
+        val vocabBlock = tokText.substring(vocabOpen + 1, mergesStart)
+        val vocabMap = LinkedHashMap<String, Int>()
+        val entryRegex = Regex("\"((?:\\\\.|[^\"])*)\"\\s*:\\s*(\\d+)")
+        for (m in entryRegex.findAll(vocabBlock)) {
+            vocabMap[unescapeJsonString(m.groupValues[1])] = m.groupValues[2].toInt()
+        }
+        assertEquals("Turbo BPE vocab must have 419 entries", 419, vocabMap.size)
+        val unkId = vocabMap["<|unk|>"] ?: 43
+        assertEquals(43, unkId)
+
+        val mergesBlock = tokText.substring(mergesStart)
+        val mergeRanks = LinkedHashMap<Pair<String, String>, Int>()
+        val mergePairRegex = Regex("\\[\\s*\"((?:\\\\.|[^\"])*)\"\\s*,\\s*\"((?:\\\\.|[^\"])*)\"\\s*\\]")
+        var rank = 0
+        for (m in mergePairRegex.findAll(mergesBlock)) {
+            val left = unescapeJsonString(m.groupValues[1])
+            val right = unescapeJsonString(m.groupValues[2])
+            mergeRanks[left to right] = rank++
+        }
+        assertTrue("Expected non-empty BPE merges table, got ${mergeRanks.size}", mergeRanks.size > 100)
+
+        val addedTokens = (0..7).map { i -> "<|emotion_$i|>" to (8 + i) }
+        val tokenizer = com.example.audio.vieneu.VieNeuTurboTokenizer.fromTables(
+            vocab = vocabMap,
+            mergeRanks = mergeRanks,
+            addedTokens = addedTokens,
+            unkTokenId = unkId
+        )
+
+        // Emotion special token encodes directly to exact ID 9
+        val emoIds = tokenizer.encode("<|emotion_1|>")
+        assertEquals(listOf(9), emoIds.toList())
+
+        // Real Vietnamese IPA (including dental coda `t̪` and fronted-adjunct pause) encodes with zero UNK
+        val ipa = VieNeuPhonemizer.phonemize(
+            normalizedText = "Xin chào, ngoài đồi gió đang trở lạnh và hắt ra sân.",
+            emotionTags = emptyMap()
+        )
+        val ids = tokenizer.encode(ipa)
+        assertTrue("Expected BPE encoded sequence length > 10, got ${ids.size}", ids.size > 10)
+        assertTrue("All encoded BPE IDs must fall in 0..418", ids.all { it in 0 until 419 })
+        assertTrue("Expected zero UNK ($unkId) tokens in IPA '$ipa', ids=${ids.toList()}", ids.none { it == unkId })
+    }
 }

@@ -190,7 +190,7 @@ fun StudioScreen(
                     modifier = Modifier.testTag("studio_header_title")
                 )
                 Text(
-                    text = "Cài đặt giọng đọc AI VieNeu v3 Nano, TTS Hệ thống & âm thanh nền",
+                    text = "Cài đặt giọng đọc AI VieNeu v3 Nano/Turbo, TTS Hệ thống & âm thanh nền",
                     fontSize = 11.5.sp,
                     lineHeight = 15.sp,
                     color = secondaryInk,
@@ -200,14 +200,14 @@ fun StudioScreen(
             }
 
             // =================================================================
-            // 0. CHỌN BỘ MÁY ĐỌC SÁCH (TTS HỆ THỐNG / VIENEU V3 NANO AI)
+            // 0. CHỌN BỘ MÁY ĐỌC SÁCH (TTS HỆ THỐNG / VIENEU V3 NANO / TURBO)
             // =================================================================
             TtsEngineModeSelector(
                 selectedEngine = readerPrefs.ttsEngineType,
                 onSelectEngine = onSelectTtsEngine
             )
 
-            if (readerPrefs.ttsEngineType == TtsEngineType.VIENEU_NANO) {
+            if (readerPrefs.ttsEngineType.isVieNeu) {
                 VieNeuNanoSettingsSection(
                     readerPrefs = readerPrefs,
                     modelState = vieNeuModelState,
@@ -241,9 +241,14 @@ fun StudioScreen(
                         )
                     },
                     onPreviewCloneDraft = { steps, speed ->
+                        val draftVoiceKey = if (readerPrefs.ttsEngineType == TtsEngineType.VIENEU_TURBO) {
+                            com.example.audio.vieneu.VieNeuTurboVoiceRepository.DRAFT_VOICE_KEY
+                        } else {
+                            VieNeuVoiceRepository.DRAFT_VOICE_KEY
+                        }
                         BookAudioPlaybackService.previewVieNeuVoice(
                             context = context,
-                            voiceName = VieNeuVoiceRepository.DRAFT_VOICE_KEY,
+                            voiceName = draftVoiceKey,
                             steps = steps,
                             speed = speed,
                             previewTag = "studio_vieneu_preview_clone_draft"

@@ -1475,7 +1475,7 @@ fun BookReaderScreen(
                 voiceLabel = when {
                     audioPlaybackState.isSynthesizingAi && isPlayingAudio -> "Đang tạo…"
                     !activeSpeakerName.isNullOrBlank() -> activeSpeakerName
-                    readerPrefs.ttsEngineType == TtsEngineType.VIENEU_NANO -> readerPrefs.vieNeuVoiceName
+                    readerPrefs.ttsEngineType.isVieNeu -> readerPrefs.activeVieNeuVoiceName
                     else -> readerPrefs.voiceProfile.shortLabel
                 },
                 sleepTimerActive = audioPlaybackState.hasActiveSleepTimer,
@@ -3038,11 +3038,11 @@ private fun ReaderPillVoicePickerSheetContent(
     onSelectNarratorVoice: (ReaderVoiceProfile) -> Unit,
     onClose: () -> Unit
 ) {
-    val isNano = readerPrefs.ttsEngineType == TtsEngineType.VIENEU_NANO
-    if (isNano) {
+    val isVieNeu = readerPrefs.ttsEngineType.isVieNeu
+    if (isVieNeu) {
         VieNeuVoiceLibraryContent(
             voices = vieNeuVoices,
-            selectedVoiceName = readerPrefs.vieNeuVoiceName,
+            selectedVoiceName = readerPrefs.activeVieNeuVoiceName,
             onSelectVoice = onSelectVieNeuVoice,
             onClose = onClose,
             isDarkOverride = isDarkReaderPaper,

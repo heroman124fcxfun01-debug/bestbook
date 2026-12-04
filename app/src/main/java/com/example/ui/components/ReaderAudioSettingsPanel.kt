@@ -259,7 +259,7 @@ fun ReaderAudioSettingsSheetContent(
                 onSelectEngine = onSelectTtsEngine
             )
 
-            if (readerPrefs.ttsEngineType == TtsEngineType.VIENEU_NANO) {
+            if (readerPrefs.ttsEngineType.isVieNeu) {
                 VieNeuNanoSettingsSection(
                     readerPrefs = readerPrefs,
                     modelState = vieNeuModelState,

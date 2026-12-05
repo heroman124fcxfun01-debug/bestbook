@@ -74,11 +74,15 @@ class BackupRestoreManager(
 
     suspend fun exportBackupToUri(
         destUri: Uri,
+        includeStudioData: Boolean = false,
         onProgress: (progress: Float, label: String) -> Unit = { _, _ -> }
     ): BackupExportSummary = withContext(Dispatchers.IO) {
         val tempZip = File(appContext.cacheDir, "bookflux_export_${System.currentTimeMillis()}.zip")
         try {
-            val summary = buildBackupZipFile(tempZip) { p, label ->
+            val summary = buildBackupZipFile(
+                outputZip = tempZip,
+                includeStudioData = includeStudioData
+            ) { p, label ->
                 onProgress((p * 0.85f).coerceIn(0f, 0.85f), label)
             }
             if (!summary.success) return@withContext summary
@@ -108,6 +112,7 @@ class BackupRestoreManager(
     suspend fun exportBackupToCloud(
         provider: CloudSyncProvider,
         providerDisplayName: String,
+        includeStudioData: Boolean = false,
         onProgress: (progress: Float, label: String) -> Unit = { _, _ -> }
     ): BackupExportSummary = withContext(Dispatchers.IO) {
         if (!provider.isConnected()) {
@@ -119,7 +124,10 @@ class BackupRestoreManager(
         val remoteName = buildDefaultBackupFileName()
         val tempZip = File(appContext.cacheDir, "bookflux_cloud_export_${System.currentTimeMillis()}.zip")
         try {
-            val summary = buildBackupZipFile(tempZip) { p, label ->
+            val summary = buildBackupZipFile(
+                outputZip = tempZip,
+                includeStudioData = includeStudioData
+            ) { p, label ->
                 onProgress((p * 0.72f).coerceIn(0f, 0.72f), label)
             }
             if (!summary.success) return@withContext summary
@@ -133,11 +141,12 @@ class BackupRestoreManager(
                 )
             }
             onProgress(1f, "Đã đẩy bản sao lưu lên $providerDisplayName")
+            val studioSuffix = if (includeStudioData) " (kèm trọn gói dữ liệu Studio)" else " (chỉ cài đặt & tiến độ)"
             summary.copy(
                 fileName = remoteName,
                 archiveSizeBytes = tempZip.length(),
                 uploadedToCloudProvider = providerDisplayName,
-                message = "Đã sao lưu & đẩy $remoteName (${formatSizeMb(tempZip.length())}) lên $providerDisplayName: " +
+                message = "Đã sao lưu & đẩy $remoteName (${formatSizeMb(tempZip.length())})$studioSuffix lên $providerDisplayName: " +
                     "${summary.bookCount} sách, ${summary.customVoiceCount} giọng cá nhân, ${summary.dictionaryRuleCount} mục từ điển."
             )
         } catch (t: Throwable) {
@@ -185,22 +194,49 @@ class BackupRestoreManager(
     }
 
     // -------------------------------------------------------------------------
-    // Core Export Pipeline (ZIP Builder with Strict Exclusion of Heavy Models/Cache)
+    // Core Export Pipeline (Full Settings + Optional Studio Models & Custom Voices)
     // -------------------------------------------------------------------------
 
     private suspend fun buildBackupZipFile(
         outputZip: File,
+        includeStudioData: Boolean = false,
         onProgress: (progress: Float, label: String) -> Unit
     ): BackupExportSummary {
-        onProgress(0.05f, "Đang quét thư viện sách, giọng đọc & từ điển...")
+        onProgress(
+            0.05f,
+            if (includeStudioData) {
+                "Đang quét sách, cài đặt & trọn bộ dữ liệu Studio..."
+            } else {
+                "Đang quét cài đặt, thư viện sách & từ điển..."
+            }
+        )
         val filesRoot = appContext.filesDir
-        val filesToPack = collectUserFilesToBackup(filesRoot)
+        val filesToPack = collectUserFilesToBackup(filesRoot, includeStudioData = includeStudioData)
 
         val libraryManager = LibraryManager(appContext)
+        // Bảo đảm 100% thông số đọc & nghe hiện tại (font, cỡ chữ, độ đậm 3 mức, giấy/ảnh nền, lề, giãn dòng/đoạn, giọng, tốc độ, EQ...)
+        // đều được ghi đầy đủ vào SharedPreferences trước khi đóng gói .zip
+        runCatching {
+            val snapshotPrefs = libraryManager.getReaderPreferences()
+            libraryManager.saveReaderPreferences(snapshotPrefs)
+        }
+
         val (books, _) = runCatching { libraryManager.loadLibraryIndex() }.getOrDefault(emptyList<com.example.data.LibraryBook>() to emptyList())
-        val customVoiceCount = runCatching {
-            VieNeuTurboVoiceRepository.loadVoiceCatalog(appContext).count { it.isCustom }
-        }.getOrDefault(0)
+        val customVoiceCount = if (includeStudioData) {
+            runCatching {
+                VieNeuTurboVoiceRepository.loadVoiceCatalog(appContext).count { it.isCustom }
+            }.getOrDefault(0)
+        } else {
+            0
+        }
+        val packedStudioModelFiles = if (includeStudioData) {
+            filesToPack.count { (rel, _) ->
+                val seg0 = rel.substringBefore('/').lowercase(Locale.ROOT)
+                seg0 in STUDIO_VIENEU_MODEL_DIRS
+            }
+        } else {
+            0
+        }
         val replaceRuleCount = runCatching { CustomReplaceManager(appContext).getRules().size }.getOrDefault(0)
         val errorRuleCount = runCatching { ErrorMemoryManager(appContext).getRuleCount() }.getOrDefault(0)
         val pronunciationRuleCount = runCatching { PronunciationDictionaryManager.getTotalRuleCount(appContext) }.getOrDefault(0)
@@ -210,9 +246,9 @@ class BackupRestoreManager(
         var completedSteps = 0
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outputZip))).use { zos ->
-            zos.setLevel(Deflater.DEFAULT_COMPRESSION)
+            zos.setLevel(if (includeStudioData) Deflater.BEST_SPEED else Deflater.DEFAULT_COMPRESSION)
 
-            // 1. Đóng gói các tệp người dùng trong filesDir (đã loại trừ .onnx gốc và cache)
+            // 1. Đóng gói các tệp trong filesDir (tùy chọn kèm toàn bộ dữ liệu Studio)
             for ((relPath, file) in filesToPack) {
                 completedSteps++
                 val pct = completedSteps.toFloat() / totalSteps.toFloat()
@@ -225,8 +261,8 @@ class BackupRestoreManager(
                 zos.closeEntry()
             }
 
-            // 2. Đóng gói toàn bộ SharedPreferences cá nhân (font, lề trên/dưới/trái-phải, khoảng cách đoạn, giấy, EQ, giọng, từ điển...)
-            onProgress(0.86f, "Đang đóng gói cài đặt & từ điển CleanBook...")
+            // 2. Đóng gói 100% SharedPreferences cá nhân (font, cỡ chữ, độ đậm, giấy/ảnh nền, lề trên/dưới/trái-phải, khoảng cách đoạn, giọng, tốc độ, EQ, từ điển...)
+            onProgress(0.86f, "Đang đóng gói cài đặt đọc/nghe & từ điển...")
             val activeReaderPrefs = runCatching { libraryManager.getReaderPreferences() }.getOrNull()
             for (prefName in USER_PREFS_NAMES) {
                 val prefs = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
@@ -270,13 +306,22 @@ class BackupRestoreManager(
                 put("formatVersion", BACKUP_FORMAT_VERSION)
                 put("appName", "BookFlux")
                 put("createdAtMillis", System.currentTimeMillis())
+                put("includesStudioData", includeStudioData)
+                put("studioModelFileCount", packedStudioModelFiles)
                 put("bookCount", books.size)
                 put("customVoiceCount", customVoiceCount)
                 put("customReplaceRuleCount", replaceRuleCount)
                 put("errorMemoryRuleCount", errorRuleCount)
                 put("pronunciationRuleCount", pronunciationRuleCount)
                 put("includedFileCount", filesToPack.size)
-                put("excluded", "VieNeu-TTS base .onnx weights & temporary caches")
+                put(
+                    "excluded",
+                    if (includeStudioData) {
+                        "Temporary caches & incomplete downloads only"
+                    } else {
+                        "Studio VieNeu-TTS models, custom voices & temporary caches"
+                    }
+                )
             }
             zos.putNextEntry(ZipEntry(ZIP_MANIFEST_ENTRY))
             zos.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
@@ -285,6 +330,11 @@ class BackupRestoreManager(
 
         val defaultName = buildDefaultBackupFileName()
         val sizeText = formatSizeMb(outputZip.length())
+        val message = if (includeStudioData) {
+            "Xuất trọn gói $defaultName ($sizeText): ${books.size} sách, cài đặt đọc/nghe, $packedStudioModelFiles tệp model Studio, $customVoiceCount giọng tự tạo & $totalDictRules mục từ điển."
+        } else {
+            "Xuất gọn $defaultName ($sizeText): ${books.size} sách, toàn bộ cài đặt đọc/nghe, tiến độ & $totalDictRules mục từ điển (không kèm dữ liệu Studio)."
+        }
         return BackupExportSummary(
             success = true,
             fileName = defaultName,
@@ -292,11 +342,14 @@ class BackupRestoreManager(
             bookCount = books.size,
             customVoiceCount = customVoiceCount,
             dictionaryRuleCount = totalDictRules,
-            message = "Xuất $defaultName thành công ($sizeText): ${books.size} sách, $customVoiceCount giọng cá nhân, $totalDictRules mục từ điển (CleanBook & Sửa cách đọc)."
+            message = message
         )
     }
 
-    private fun collectUserFilesToBackup(filesRoot: File): List<Pair<String, File>> {
+    private fun collectUserFilesToBackup(
+        filesRoot: File,
+        includeStudioData: Boolean = false
+    ): List<Pair<String, File>> {
         if (!filesRoot.exists() || !filesRoot.isDirectory) return emptyList()
         val collected = mutableListOf<Pair<String, File>>()
         val rootPath = filesRoot.canonicalPath
@@ -307,10 +360,10 @@ class BackupRestoreManager(
                 val canonical = runCatching { child.canonicalPath }.getOrNull() ?: continue
                 if (!canonical.startsWith(rootPath + File.separator)) continue
                 val rel = canonical.substring(rootPath.length + 1).replace('\\', '/')
-                if (shouldExcludeRelativePath(rel, child.isDirectory)) continue
+                if (shouldExcludeRelativePath(rel, child.isDirectory, includeStudioData = includeStudioData)) continue
                 if (child.isDirectory) {
                     walkDir(child)
-                } else if (child.isFile && shouldIncludeUserFile(rel)) {
+                } else if (child.isFile && shouldIncludeUserFile(rel, includeStudioData = includeStudioData)) {
                     collected.add(rel to child)
                 }
             }
@@ -321,7 +374,7 @@ class BackupRestoreManager(
     }
 
     // -------------------------------------------------------------------------
-    // Core Restore Pipeline (Safe Staged Extraction + Keystore Re-Encryption + Auto VieNeu Check)
+    // Core Restore Pipeline (Safe Staged Extraction + Keystore Re-Encryption + Studio Model Restore)
     // -------------------------------------------------------------------------
 
     private suspend fun restoreFromBackupZipFile(
@@ -361,13 +414,14 @@ class BackupRestoreManager(
                 )
             }
 
-            // Bước 2: Giải nén an toàn vào thư mục tạm (chặn tuyệt đối Zip-Slip & file .onnx)
+            // Bước 2: Giải nén an toàn vào thư mục tạm (chặn Zip-Slip; hỗ trợ giải nén trọn bộ dữ liệu Studio nếu có trong .zip)
             val stageFilesDir = File(stageDir, "files").apply { mkdirs() }
             val stageFilesCanonical = stageFilesDir.canonicalPath
             val restoredPrefsJson = LinkedHashMap<String, String>()
             var restoredRoomJson: String? = null
             var restoredSyncConfigJson: String? = null
             var extractedFileCount = 0
+            var extractedStudioModelFiles = 0
             var processedEntries = 0
 
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
@@ -382,7 +436,7 @@ class BackupRestoreManager(
                         when {
                             rawName.startsWith(ZIP_FILES_PREFIX) -> {
                                 val relPath = rawName.removePrefix(ZIP_FILES_PREFIX)
-                                if (isSafeRelativePath(relPath) && !shouldExcludeRelativePath(relPath, false)) {
+                                if (isSafeRelativePath(relPath) && !shouldExcludeRelativePath(relPath, false, includeStudioData = true)) {
                                     val destFile = File(stageFilesDir, relPath)
                                     val destCanonical = destFile.canonicalPath
                                     if (destCanonical.startsWith(stageFilesCanonical + File.separator)) {
@@ -391,6 +445,10 @@ class BackupRestoreManager(
                                             copyStreamBuffered(zis, fos)
                                         }
                                         extractedFileCount++
+                                        val firstSeg = relPath.substringBefore('/').lowercase(Locale.ROOT)
+                                        if (firstSeg in STUDIO_VIENEU_MODEL_DIRS) {
+                                            extractedStudioModelFiles++
+                                        }
                                     }
                                 }
                             }
@@ -415,16 +473,19 @@ class BackupRestoreManager(
                 }
             }
 
-            // Bước 3: Ghi đè đúng cấu trúc thư mục dữ liệu ứng dụng (tuyệt đối giữ nguyên vieneu_nano_models)
-            onProgress(0.70f, "Đang khôi phục thư viện sách, giọng đọc & từ điển...")
+            // Bước 3: Ghi đè đúng cấu trúc thư mục dữ liệu ứng dụng (nếu .zip có dữ liệu Studio sẽ khôi phục sạch, nếu không vẫn giữ nguyên model hiện có trên máy)
+            onProgress(0.70f, "Đang khôi phục thư viện sách, giọng đọc & dữ liệu Studio...")
             val appFilesDir = appContext.filesDir
             applyStagedUserDirectories(stageFilesDir, appFilesDir)
 
-            // Bước 4: Khôi phục SharedPreferences trực tiếp vào bộ nhớ & ổ đĩa (có hiệu lực ngay lập tức)
-            onProgress(0.80f, "Đang áp dụng cài đặt cá nhân & từ điển làm sạch...")
+            // Bước 4: Khôi phục 100% SharedPreferences đọc/nghe trực tiếp vào bộ nhớ & ổ đĩa (có hiệu lực ngay lập tức)
+            onProgress(0.80f, "Đang áp dụng cài đặt đọc/nghe & từ điển...")
             for ((prefName, jsonText) in restoredPrefsJson) {
                 restorePrefsFromJson(appContext, prefName, jsonText)
             }
+            // Chuẩn hóa đường dẫn ảnh nền đọc sách khi khôi phục sang thiết bị khác
+            normalizeRestoredCustomReaderBgPath(appContext)
+            runCatching { com.example.ui.components.ReaderPaperTextureCache.clearCustomBackgroundCache() }
 
             // Bước 5: Khôi phục tiến độ đọc vào Room DB
             if (!restoredRoomJson.isNullOrBlank()) {
@@ -444,7 +505,7 @@ class BackupRestoreManager(
             }
 
             // Bước 7: Xóa cache giọng đọc cũ & tải lại từ điển "Sửa cách đọc", đồng bộ dịch vụ âm thanh
-            onProgress(0.95f, "Đang cập nhật danh sách sách, giọng đọc & từ điển...")
+            onProgress(0.95f, "Đang cập nhật danh sách sách, cài đặt & giọng đọc...")
             VieNeuTurboVoiceRepository.clearCache()
             val restoredPronunciationRules = runCatching {
                 PronunciationDictionaryManager.reloadFromDisk(appContext).size
@@ -463,7 +524,7 @@ class BackupRestoreManager(
 
             runCatching { BookAudioPlaybackService.syncSettings(appContext) }
 
-            // Bước 8: Kiểm tra thư mục model gốc VieNeu-TTS v3 Turbo — nếu chưa có trên máy, tự động kích hoạt tải lại
+            // Bước 8: Kiểm tra thư mục model gốc VieNeu-TTS — nếu bản sao lưu đã chứa model Studio, sẵn sàng dùng ngay không cần tải lại
             val baseModelsReady = VieNeuTurboModelManager.areAllModelsReady(appContext)
             var autoTriggeredDownload = false
             if (!baseModelsReady) {
@@ -475,9 +536,11 @@ class BackupRestoreManager(
 
             onProgress(1f, "Khôi phục dữ liệu hoàn tất")
             val summaryMsg = buildString {
-                append("Khôi phục thành công: $restoredBooks sách, $restoredCustomVoices giọng cá nhân, $restoredDictRules mục từ điển (CleanBook & Sửa cách đọc).")
-                if (autoTriggeredDownload) {
-                    append("\nPhát hiện chưa có mô hình gốc VieNeu-TTS trên máy — đang tự động tải lại (giữ nguyên toàn bộ giọng đã khôi phục).")
+                append("Khôi phục thành công: $restoredBooks sách, toàn bộ cài đặt đọc/nghe, $restoredCustomVoices giọng tự tạo & $restoredDictRules mục từ điển.")
+                if (extractedStudioModelFiles > 0 && baseModelsReady) {
+                    append("\nĐã khôi phục trọn bộ mô hình & dữ liệu Studio — sẵn sàng đọc ngay không cần tải lại.")
+                } else if (autoTriggeredDownload) {
+                    append("\nPhát hiện chưa có mô hình gốc VieNeu-TTS trên máy — đang tự động tải lại.")
                 }
             }
             return BackupRestoreSummary(
@@ -504,11 +567,10 @@ class BackupRestoreManager(
         val stagedChildren = stageFilesDir.listFiles() ?: return
         for (child in stagedChildren) {
             val name = child.name
-            if (name.lowercase(Locale.ROOT) in EXCLUDED_VIENEU_MODELS_DIRS) continue
             val dest = File(targetFilesDir, name)
             if (child.isDirectory) {
-                // Ghi đè sạch các thư mục dữ liệu người dùng (book_library, vieneu_nano_custom_voices, wde_epubs, history_diffs)
-                if (name in MANAGED_REPLACE_DIRS && dest.exists()) {
+                // Chỉ ghi đè sạch các thư mục thực sự có mặt trong bản sao lưu .zip
+                if (name.lowercase(Locale.ROOT) in MANAGED_REPLACE_DIRS && dest.exists()) {
                     dest.deleteRecursively()
                 }
                 copyDirectoryRecursive(child, dest)
@@ -516,6 +578,19 @@ class BackupRestoreManager(
                 dest.parentFile?.mkdirs()
                 child.copyTo(dest, overwrite = true)
             }
+        }
+    }
+
+    private fun normalizeRestoredCustomReaderBgPath(context: Context) {
+        val prefs = context.getSharedPreferences(READER_PREFS_NAME, Context.MODE_PRIVATE)
+        val savedPath = prefs.getString(KEY_CUSTOM_PAPER_BG_PATH, null)?.trim().orEmpty()
+        if (savedPath.isEmpty()) return
+        if (File(savedPath).isFile) return
+        val fileName = File(savedPath).name
+        if (fileName.isBlank()) return
+        val remapped = File(File(context.filesDir, "book_library"), fileName)
+        if (remapped.isFile) {
+            prefs.edit().putString(KEY_CUSTOM_PAPER_BG_PATH, remapped.absolutePath).commit()
         }
     }
 
@@ -553,29 +628,38 @@ class BackupRestoreManager(
     }
 
     companion object {
-        private const val BACKUP_FORMAT_VERSION = 1
+        private const val BACKUP_FORMAT_VERSION = 2
         private const val ZIP_MANIFEST_ENTRY = "manifest.json"
         private const val ZIP_FILES_PREFIX = "files/"
         private const val ZIP_PREFS_PREFIX = "prefs/"
         private const val ZIP_ROOM_PROGRESS_ENTRY = "database/reading_progress_room.json"
         private const val ZIP_SYNC_CONFIG_ENTRY = "sync/sync_account_config.json"
+        private const val KEY_CUSTOM_PAPER_BG_PATH = "reader_custom_paper_bg_path"
 
-        private val EXCLUDED_VIENEU_MODELS_DIRS = setOf(
+        private val STUDIO_VIENEU_MODEL_DIRS = setOf(
             "vieneu_turbo_models",
             "vieneu_nano_models"
         )
 
+        private val STUDIO_CUSTOM_VOICE_DIRS = setOf(
+            "vieneu_turbo_custom_voices",
+            "vieneu_nano_custom_voices"
+        )
+
+        private val STUDIO_ALL_DIRS = STUDIO_VIENEU_MODEL_DIRS + STUDIO_CUSTOM_VOICE_DIRS
+
         private val MANAGED_REPLACE_DIRS = setOf(
             "book_library",
+            "vieneu_turbo_models",
+            "vieneu_nano_models",
             "vieneu_turbo_custom_voices",
             "vieneu_nano_custom_voices",
             "wde_epubs",
             "history_diffs"
         )
 
-        private val INCLUDED_ROOT_DIRS = setOf(
+        private val BASE_INCLUDED_ROOT_DIRS = setOf(
             "book_library",
-            "vieneu_turbo_custom_voices",
             "wde_epubs",
             "history_diffs"
         )
@@ -606,18 +690,27 @@ class BackupRestoreManager(
         }
 
         /**
-         * Quy tắc lọc loại trừ nghiêm ngặt:
-         * - Loại trừ hoàn toàn thư mục `vieneu_nano_models/` và mọi file `.onnx` / `.part` / `.tmp`.
-         * - Loại trừ bộ nhớ đệm dịch (`translations/`), cache tạm và file crash log.
+         * Quy tắc lọc đường dẫn sao lưu / giải nén:
+         * - Khi [includeStudioData] = false ("Chỉ xuất cài đặt & tiến độ"): loại trừ toàn bộ thư mục
+         *   model VieNeu-TTS (`vieneu_turbo_models/`, `vieneu_nano_models/`), giọng tự tạo
+         *   (`vieneu_turbo_custom_voices/`, `vieneu_nano_custom_voices/`) và tệp trọng số `.onnx`/`.data`/`.npz`.
+         * - Khi [includeStudioData] = true ("Xuất trọn gói cả dữ liệu Studio" hoặc giải nén khôi phục):
+         *   cho phép nén/giải nén đầy đủ mô hình VieNeu-TTS và toàn bộ giọng đọc tự tạo + file âm thanh mẫu.
+         * - Luôn loại trừ cache tạm, bản dịch đệm (`translations/`), file tải dở (`.part`/`.tmp`) và crash log.
          */
-        internal fun shouldExcludeRelativePath(relativePath: String, isDirectory: Boolean): Boolean {
+        internal fun shouldExcludeRelativePath(
+            relativePath: String,
+            isDirectory: Boolean,
+            includeStudioData: Boolean = false
+        ): Boolean {
             val normalized = relativePath.replace('\\', '/').trimStart('/')
             if (normalized.isEmpty()) return true
             val lower = normalized.lowercase(Locale.ROOT)
             val segments = lower.split('/')
 
-            // Loại trừ thư mục model gốc VieNeu-TTS (nặng vài trăm MB)
-            if (segments.any { it in EXCLUDED_VIENEU_MODELS_DIRS }) return true
+            if (!includeStudioData && segments.any { it in STUDIO_ALL_DIRS }) {
+                return true
+            }
 
             // Loại trừ các thư mục đệm tạm thời (cache, bản dịch đệm)
             if (segments.any {
@@ -632,9 +725,8 @@ class BackupRestoreManager(
             }
 
             if (!isDirectory) {
-                // Loại trừ mọi tệp trọng số ONNX và tệp tải dở / file tạm / crash log
-                if (lower.endsWith(".onnx") ||
-                    lower.endsWith(".onnx.part") ||
+                // Luôn loại trừ tệp tải dở / file tạm / crash log
+                if (lower.endsWith(".onnx.part") ||
                     lower.endsWith(".part") ||
                     lower.endsWith(".tmp") ||
                     lower.endsWith(".lock") ||
@@ -645,18 +737,30 @@ class BackupRestoreManager(
                 ) {
                     return true
                 }
+                if (!includeStudioData && (
+                        lower.endsWith(".onnx") ||
+                            lower.endsWith(".data") ||
+                            lower.endsWith(".npz")
+                        )
+                ) {
+                    return true
+                }
             }
             return false
         }
 
-        internal fun shouldIncludeUserFile(relativePath: String): Boolean {
+        internal fun shouldIncludeUserFile(
+            relativePath: String,
+            includeStudioData: Boolean = false
+        ): Boolean {
             val normalized = relativePath.replace('\\', '/').trimStart('/')
             if (normalized.isEmpty()) return false
-            val firstSegment = normalized.substringBefore('/')
-            if (firstSegment in INCLUDED_ROOT_DIRS) return true
+            val firstSegment = normalized.substringBefore('/').lowercase(Locale.ROOT)
+            if (firstSegment in BASE_INCLUDED_ROOT_DIRS) return true
+            if (includeStudioData && firstSegment in STUDIO_ALL_DIRS) return true
             if (normalized in INCLUDED_ROOT_FILES) return true
             val ext = normalized.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            return ext in USER_AUDIO_EXTENSIONS
+            return includeStudioData && ext in USER_AUDIO_EXTENSIONS
         }
 
         internal fun isSafeRelativePath(relativePath: String): Boolean {

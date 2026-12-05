@@ -421,12 +421,18 @@ class SyncManager(
 
     suspend fun exportBackupToUri(
         destUri: android.net.Uri,
+        includeStudioData: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): BackupExportSummary {
-        return backupRestoreManager.exportBackupToUri(destUri, onProgress)
+        return backupRestoreManager.exportBackupToUri(
+            destUri = destUri,
+            includeStudioData = includeStudioData,
+            onProgress = onProgress
+        )
     }
 
     suspend fun exportBackupToActiveCloud(
+        includeStudioData: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): BackupExportSummary {
         val provider = getActiveProvider()
@@ -437,6 +443,7 @@ class SyncManager(
         return backupRestoreManager.exportBackupToCloud(
             provider = provider,
             providerDisplayName = getActiveProviderType().displayName,
+            includeStudioData = includeStudioData,
             onProgress = onProgress
         )
     }

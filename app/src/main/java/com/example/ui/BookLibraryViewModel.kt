@@ -341,14 +341,17 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 val (loadedBooks, loadedCollections) = libraryManager.loadLibraryIndex()
                 val loadedFonts = libraryManager.loadCustomImportedFonts()
                 val loadedCustomAmbient = libraryManager.loadCustomAmbientTracks()
+                val reloadedReaderPrefs = libraryManager.getReaderPreferences()
                 val sizesMap = loadedBooks.associate { book ->
                     book.id to libraryManager.getBookStorageSizeBytes(book)
                 }
+                com.example.ui.components.ReaderPaperTextureCache.clearCustomBackgroundCache()
                 _books.value = loadedBooks
                 _bookSizesBytes.value = sizesMap
                 _collections.value = loadedCollections
                 _customFonts.value = loadedFonts
                 _customAmbientTracks.value = loadedCustomAmbient
+                _readerPrefs.value = reloadedReaderPrefs
             } catch (t: Throwable) {
                 android.util.Log.e("BookLibraryViewModel", "refreshLibrary failed safely", t)
             }
@@ -2173,6 +2176,42 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 libraryManager.saveReaderPreferences(updated)
             }
         }
+    }
+
+    fun importCustomReaderBackground(uri: Uri) {
+        viewModelScope.launch {
+            val result = libraryManager.importCustomReaderBackgroundFromUri(getApplication(), uri)
+            result.onSuccess { savedPath ->
+                val updated = _readerPrefs.value.copy(
+                    paperTheme = ReaderPaperTheme.CUSTOM_IMAGE,
+                    customPaperBgPath = savedPath
+                )
+                _readerPrefs.value = updated
+                libraryManager.saveReaderPreferences(updated)
+                _statusMessage.value = "Đã áp dụng ảnh nền đọc sách riêng"
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Không thể nhập ảnh nền đọc sách."
+            }
+        }
+    }
+
+    fun clearCustomReaderBackground() {
+        val current = _readerPrefs.value
+        val oldPath = current.customPaperBgPath
+        viewModelScope.launch(Dispatchers.IO) {
+            libraryManager.deleteCustomReaderBackgroundFile(oldPath)
+        }
+        val nextTheme = if (current.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE) {
+            ReaderPaperTheme.CLASSIC_SAMPLE
+        } else {
+            current.paperTheme
+        }
+        val updated = current.copy(
+            paperTheme = nextTheme,
+            customPaperBgPath = null
+        )
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
     }
 
     fun selectHorizontalPageEffect(effect: HorizontalPageEffect) {

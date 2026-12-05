@@ -478,23 +478,6 @@ fun LibraryInfoStatsDialog(
                 }
             }
 
-            Ios3DSurfacePillButton(
-                text = "Cài đặt chung trình đọc & nghe",
-                height = 42.dp,
-                onClick = {
-                    onDismiss()
-                    onOpenReaderSettings()
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = null,
-                        tint = accentBlue,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            )
-
             IosPrimaryButton(
                 text = "Đóng",
                 height = 42.dp,

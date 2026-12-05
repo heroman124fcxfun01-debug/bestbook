@@ -50,7 +50,9 @@ data class LibraryBook(
     val lastChapterIndex: Int = 0,
     val lastParagraphIndex: Int = 0,
     val readingMode: String = LibraryManager.READING_MODE_TEXT,
-    val genre: String = ""
+    val genre: String = "",
+    val isWebScraped: Boolean = false,
+    val lastWebScrapedAtMillis: Long = 0L
 ) {
     val isComic: Boolean
         get() = readingMode == LibraryManager.READING_MODE_COMIC_IMAGE ||
@@ -118,6 +120,7 @@ data class BookIllustrationItem(
 )
 
 enum class ReaderPaperTheme(val storageKey: String, val label: String) {
+    CLASSIC_SAMPLE("classic_sample", "Giấy cổ điển (Mẫu chuẩn)"),
     BOOK_BROWN("book_brown", "Giấy cổ điển"),
     WARM_CREAM("warm_cream", "Giấy vàng ấm"),
     PURE_WHITE("pure_white", "Giấy ngà sáng"),
@@ -127,12 +130,13 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     YELLOWED_BOOK_PAPER("yellowed_book_paper", "Sách ngả vàng"),
     AGED_BOOK_PAPER("aged_book_paper", "Sách tuổi"),
     MULBERRY_BOOK_PAPER("mulberry_book_paper", "Sách dâu tằm"),
-    ANTIQUE_PARCHMENT("antique_parchment", "Giấy sách cổ");
+    ANTIQUE_PARCHMENT("antique_parchment", "Giấy sách cổ"),
+    CUSTOM_IMAGE("custom_image", "Ảnh nền riêng");
 
     companion object {
         fun fromKey(key: String?): ReaderPaperTheme {
             if (key == "open_book") return OLD_BOOK_PAPER
-            return entries.firstOrNull { it.storageKey == key } ?: BOOK_BROWN
+            return entries.firstOrNull { it.storageKey == key } ?: CLASSIC_SAMPLE
         }
     }
 }
@@ -143,14 +147,15 @@ enum class ReaderFontWeight(
     val numericWeight: Int
 ) {
     LIGHT("light", "Mảnh", 300),
-    REGULAR("regular", "Thường", 400),
-    MEDIUM("medium", "Vừa", 500),
-    SEMI_BOLD("semibold", "Hơi đậm", 600),
-    BOLD("bold", "Đậm", 700);
+    REGULAR("regular", "Đậm vừa", 400),
+    SEMI_BOLD("semibold", "Đậm", 600);
 
     companion object {
-        fun fromKey(key: String?): ReaderFontWeight {
-            return entries.firstOrNull { it.storageKey == key } ?: REGULAR
+        fun fromKey(key: String?): ReaderFontWeight = when (key) {
+            "light" -> LIGHT
+            "regular", "medium" -> REGULAR
+            "semibold", "bold" -> SEMI_BOLD
+            else -> REGULAR
         }
     }
 }
@@ -332,10 +337,11 @@ data class CustomAmbientTrack(
 )
 
 data class ReaderPreferences(
-    val fontSizeSp: Float = 17f,
-    val fontId: String = "literata",
+    val fontSizeSp: Float = 18f,
+    val fontId: String = LibraryManager.DEFAULT_FONT_ID,
     val fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR,
-    val paperTheme: ReaderPaperTheme = ReaderPaperTheme.BOOK_BROWN,
+    val paperTheme: ReaderPaperTheme = ReaderPaperTheme.CLASSIC_SAMPLE,
+    val customPaperBgPath: String? = null,
     val scrollDirection: ReaderScrollDirection = ReaderScrollDirection.VERTICAL,
     val horizontalPageEffect: HorizontalPageEffect = HorizontalPageEffect.PAGE_CURL,
     val pageTurnSpeed: Float = LibraryManager.DEFAULT_PAGE_TURN_SPEED,
@@ -462,7 +468,9 @@ class LibraryManager(
                         lastChapterIndex = obj.optInt("lastChapterIndex", 0).coerceAtLeast(0),
                         lastParagraphIndex = obj.optInt("lastParagraphIndex", 0).coerceAtLeast(0),
                         readingMode = obj.optString("readingMode").ifBlank { defaultMode },
-                        genre = obj.optString("genre", "").trim()
+                        genre = obj.optString("genre", "").trim(),
+                        isWebScraped = obj.optBoolean("isWebScraped", false),
+                        lastWebScrapedAtMillis = obj.optLong("lastWebScrapedAtMillis", 0L)
                     )
                 )
             }
@@ -519,6 +527,8 @@ class LibraryManager(
                     put("lastParagraphIndex", book.lastParagraphIndex)
                     put("readingMode", book.readingMode)
                     put("genre", book.genre)
+                    put("isWebScraped", book.isWebScraped)
+                    put("lastWebScrapedAtMillis", book.lastWebScrapedAtMillis)
                 }
             )
         }
@@ -1412,6 +1422,153 @@ class LibraryManager(
     }
 
     /**
+     * Đánh dấu một cuốn sách trong Thư viện (PHẦN 1) là sách quét từ web (WDE) kèm mốc thời gian mới nhất
+     * để hiển thị ưu tiên trong danh sách "Quét tiếp" gần đây.
+     */
+    @Synchronized
+    fun markBookAsWebScraped(
+        bookId: String,
+        timestampMillis: Long = System.currentTimeMillis()
+    ): LibraryBook? {
+        val (books, collections) = loadLibraryIndex()
+        var targetUpdated: LibraryBook? = null
+        val updatedBooks = books.map { book ->
+            if (book.id == bookId) {
+                book.copy(
+                    isWebScraped = true,
+                    lastWebScrapedAtMillis = timestampMillis
+                ).also { targetUpdated = it }
+            } else {
+                book
+            }
+        }
+        if (targetUpdated != null) {
+            saveLibraryIndex(updatedBooks, collections)
+        }
+        return targetUpdated
+    }
+
+    /**
+     * PHẦN 1 + PHẦN 4: Nối thêm các chương vừa quét từ web vào cuối một cuốn sách EPUB đã có sẵn:
+     * 1. Giải nén & nối trực tiếp các chương mới vào tệp `source.epub` (giữ nguyên toàn bộ chương cũ, ảnh bìa & tài nguyên,
+     *    cập nhật `content.opf`, `toc.ncx`, `nav.xhtml` qua `WdeEpubBuilder.appendChaptersToEpub`).
+     * 2. Ghi thêm các tệp chương mới (`chapters/chap_XXXX.json`) và cập nhật `toc.json` cho trình đọc nội bộ.
+     * 3. Cập nhật `chapterCount` và `lastWebScrapedAtMillis` trong `library_index.json` đồng thời
+     *    GIỮ NGUYÊN TUYỆT ĐỐI vị trí đang đọc (`lastChapterIndex`, `lastParagraphIndex`), dấu trang, ghi chú và ảnh bìa.
+     */
+    @Synchronized
+    fun appendScrapedChaptersToExistingBook(
+        bookId: String,
+        newChapters: List<com.example.wde.WdeScrapedChapter>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<LibraryBook> = runCatching {
+        require(newChapters.isNotEmpty()) { "Không có chương mới nào để gộp." }
+        val (books, collections) = loadLibraryIndex()
+        val existing = books.firstOrNull { it.id == bookId }
+            ?: throw IllegalStateException("Không tìm thấy sách trong Thư viện để gộp chương.")
+        if (existing.isComic || existing.isNativePdf) {
+            throw IllegalStateException("Chỉ hỗ trợ nối chương cho sách chữ / EPUB.")
+        }
+
+        val bookDir = File(booksRootDir, bookId).apply { mkdirs() }
+        val chaptersDir = File(bookDir, CHAPTERS_SUBDIR).apply { mkdirs() }
+        val existingToc = loadBookToc(bookId).toMutableList()
+        val existingFileNames = existingToc.map { it.fileName }.toMutableSet()
+
+        // 1. Đảm bảo có tệp `source.epub` gốc, sau đó giải nén & nối chương chuẩn EPUB (PHẦN 4)
+        val sourceEpub = File(bookDir, SOURCE_EPUB_FILE_NAME)
+        if (!sourceEpub.isFile || sourceEpub.length() <= 0L) {
+            val existingAsScraped = existingToc.map { meta ->
+                val content = loadChapterContent(bookId, meta)
+                com.example.wde.WdeScrapedChapter(
+                    index = meta.index,
+                    sourceUrl = "",
+                    title = content.title,
+                    paragraphs = content.paragraphs.filterNot { ReaderMediaToken.isImageParagraph(it) }
+                        .ifEmpty { listOf("(Chương trống.)") }
+                )
+            }
+            if (existingAsScraped.isNotEmpty()) {
+                val coverBytes = existing.coverPath?.let { path ->
+                    runCatching { File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+                }
+                com.example.wde.WdeEpubBuilder.buildEpub(
+                    outputFile = sourceEpub,
+                    bookTitle = existing.title,
+                    author = existing.author,
+                    chapters = existingAsScraped,
+                    genre = existing.genre,
+                    coverImageBytes = coverBytes
+                )
+            }
+        }
+
+        if (sourceEpub.isFile && sourceEpub.length() > 0L) {
+            com.example.wde.WdeEpubBuilder.appendChaptersToEpub(
+                epubFile = sourceEpub,
+                newChapters = newChapters
+            )
+        } else {
+            val coverBytes = existing.coverPath?.let { path ->
+                runCatching { File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+            }
+            com.example.wde.WdeEpubBuilder.buildEpub(
+                outputFile = sourceEpub,
+                bookTitle = existing.title,
+                author = existing.author,
+                chapters = newChapters,
+                genre = existing.genre,
+                coverImageBytes = coverBytes
+            )
+        }
+
+        // 2. Ghi thêm các tệp JSON chương mới vào cuối mục lục nội bộ (không đụng chương cũ!)
+        val startCount = existingToc.size
+        newChapters.forEachIndexed { offset, chap ->
+            val newIndex = startCount + offset
+            var fileNum = newIndex + 1
+            var chapFileName = "chap_%04d.json".format(fileNum)
+            while (chapFileName in existingFileNames || File(chaptersDir, chapFileName).exists()) {
+                fileNum++
+                chapFileName = "chap_%04d.json".format(fileNum)
+            }
+            existingFileNames.add(chapFileName)
+
+            val safeTitle = chap.title.trim().ifBlank { "Chương ${newIndex + 1}" }
+            val safeParagraphs = chap.paragraphs.filter { it.isNotBlank() }
+                .ifEmpty { listOf("(Chương trống.)") }
+
+            writeChapterJson(
+                file = File(chaptersDir, chapFileName),
+                title = safeTitle,
+                paragraphs = safeParagraphs
+            )
+            existingToc.add(
+                LibraryChapterMeta(
+                    index = newIndex,
+                    title = safeTitle,
+                    fileName = chapFileName
+                )
+            )
+        }
+        writeTocJson(File(bookDir, TOC_FILE_NAME), existingToc)
+
+        // Xóa cache MD5 cũ để đồng bộ đám mây tính lại hash mới khi cần
+        runCatching { File(bookDir, BOOK_MD5_FILE_NAME).delete() }
+
+        // 3. Cập nhật chỉ mục Thư viện (giữ nguyên 100% vị trí đang đọc, bookmark, ghi chú, ảnh bìa)
+        val updatedBook = existing.copy(
+            sourceType = "EPUB",
+            chapterCount = existingToc.size,
+            isWebScraped = true,
+            lastWebScrapedAtMillis = nowMillis
+        )
+        val updatedBooks = books.map { if (it.id == bookId) updatedBook else it }
+        saveLibraryIndex(updatedBooks, collections)
+        updatedBook
+    }
+
+    /**
      * Ghi đè nội dung đã làm sạch của 1 chương tại chỗ (`chap_XXXX.json`) — giữ nguyên vị trí đọc & bookmark.
      */
     fun overwriteChapterParagraphs(
@@ -2074,10 +2231,12 @@ class LibraryManager(
             }
         }
         return ReaderPreferences(
-            fontSizeSp = p.getFloat(KEY_FONT_SIZE, 17f).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
+            fontSizeSp = p.getFloat(KEY_FONT_SIZE, 18f).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
             fontId = p.getString(KEY_FONT_ID, DEFAULT_FONT_ID)?.takeIf { it.isNotBlank() } ?: DEFAULT_FONT_ID,
             fontWeight = ReaderFontWeight.fromKey(p.getString(KEY_FONT_WEIGHT, null)),
             paperTheme = ReaderPaperTheme.fromKey(p.getString(KEY_PAPER_THEME, null)),
+            customPaperBgPath = p.getString(KEY_CUSTOM_PAPER_BG_PATH, null)
+                ?.takeIf { it.isNotBlank() && File(it).exists() },
             scrollDirection = ReaderScrollDirection.fromKey(p.getString(KEY_SCROLL_DIRECTION, null)),
             horizontalPageEffect = HorizontalPageEffect.fromKey(p.getString(KEY_HORIZONTAL_PAGE_EFFECT, null)),
             pageTurnSpeed = p.getFloat(KEY_PAGE_TURN_SPEED, DEFAULT_PAGE_TURN_SPEED)
@@ -2135,6 +2294,7 @@ class LibraryManager(
             ?.putString(KEY_FONT_ID, readerPrefs.fontId.ifBlank { DEFAULT_FONT_ID })
             ?.putString(KEY_FONT_WEIGHT, readerPrefs.fontWeight.storageKey)
             ?.putString(KEY_PAPER_THEME, readerPrefs.paperTheme.storageKey)
+            ?.putString(KEY_CUSTOM_PAPER_BG_PATH, readerPrefs.customPaperBgPath ?: "")
             ?.putString(KEY_SCROLL_DIRECTION, readerPrefs.scrollDirection.storageKey)
             ?.putString(KEY_HORIZONTAL_PAGE_EFFECT, readerPrefs.horizontalPageEffect.storageKey)
             ?.putFloat(
@@ -2213,6 +2373,76 @@ class LibraryManager(
             ?.putBoolean(KEY_VIENEU_CLARITY_BOOST, readerPrefs.vieNeuClarityBoost)
             ?.putString(KEY_TRANSLATION_MODE, readerPrefs.translationMode.storageKey)
             ?.apply()
+    }
+
+    /**
+     * Imports a user-selected background image from the Android Photo Picker, scales it down
+     * safely to at most 1600px on the longest edge to protect RAM, and saves it inside app storage.
+     */
+    suspend fun importCustomReaderBackgroundFromUri(context: Context, uri: Uri): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                } ?: error("Không thể đọc ảnh nền từ bộ sưu tập.")
+
+                val srcW = boundsOpts.outWidth
+                val srcH = boundsOpts.outHeight
+                if (srcW <= 0 || srcH <= 0) {
+                    error("Tệp đã chọn không phải hình ảnh hợp lệ.")
+                }
+
+                val maxDim = 1600
+                var sampleSize = 1
+                while ((srcW / sampleSize) > maxDim * 2 || (srcH / sampleSize) > maxDim * 2) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                } ?: error("Không thể giải mã ảnh nền.")
+
+                val longest = maxOf(decoded.width, decoded.height)
+                val finalBitmap = if (longest > maxDim) {
+                    val scale = maxDim.toFloat() / longest.toFloat()
+                    val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+
+                libraryRootDir.mkdirs()
+                // Clean up older custom reader backgrounds so storage never bloats
+                libraryRootDir.listFiles()?.forEach { existing ->
+                    if (existing.isFile && existing.name.startsWith("custom_reader_bg_")) {
+                        runCatching { existing.delete() }
+                    }
+                }
+
+                val outFile = File(libraryRootDir, "custom_reader_bg_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                }
+                finalBitmap.recycle()
+                outFile.absolutePath
+            }
+        }
+
+    fun deleteCustomReaderBackgroundFile(path: String?) {
+        if (path.isNullOrBlank()) return
+        runCatching {
+            val file = File(path)
+            if (file.exists() && file.parentFile?.canonicalPath == libraryRootDir.canonicalPath) {
+                file.delete()
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2580,6 +2810,7 @@ class LibraryManager(
         private const val KEY_FONT_ID = "reader_font_id"
         private const val KEY_FONT_WEIGHT = "reader_font_weight"
         private const val KEY_PAPER_THEME = "reader_paper_theme"
+        private const val KEY_CUSTOM_PAPER_BG_PATH = "reader_custom_paper_bg_path"
         private const val KEY_SCROLL_DIRECTION = "reader_scroll_direction"
         private const val KEY_HORIZONTAL_PAGE_EFFECT = "reader_horizontal_page_effect"
         private const val KEY_PAGE_TURN_SPEED = "reader_page_turn_speed"
@@ -2623,7 +2854,7 @@ class LibraryManager(
         const val MAX_VIENEU_CFG = 3.5f
         const val DEFAULT_VIENEU_CLARITY_BOOST = true
 
-        const val DEFAULT_FONT_ID = "literata"
+        const val DEFAULT_FONT_ID = "crimson_pro"
 
         const val MIN_FONT_SIZE_SP = 13f
         const val MAX_FONT_SIZE_SP = 48f

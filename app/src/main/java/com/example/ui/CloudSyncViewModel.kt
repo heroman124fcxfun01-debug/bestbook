@@ -374,19 +374,26 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun defaultBackupFileName(): String = syncManager.buildDefaultBackupFileName()
 
-    fun exportBackupToUri(destUri: Uri) {
+    fun exportBackupToUri(destUri: Uri, includeStudioData: Boolean = false) {
         if (_uiState.value.isBackupRestoreBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBackupRestoreBusy = true,
                     backupRestoreProgress = 0.02f,
-                    backupRestoreStatusLabel = "Đang chuẩn bị đóng gói bản sao lưu (.zip)...",
+                    backupRestoreStatusLabel = if (includeStudioData) {
+                        "Đang đóng gói trọn bộ dữ liệu & Studio (.zip)..."
+                    } else {
+                        "Đang đóng gói cài đặt & tiến độ (.zip)..."
+                    },
                     backupRestoreResultMessage = null,
                     backupRestoreResultIsError = false
                 )
             }
-            val summary = syncManager.exportBackupToUri(destUri) { progress, label ->
+            val summary = syncManager.exportBackupToUri(
+                destUri = destUri,
+                includeStudioData = includeStudioData
+            ) { progress, label ->
                 _uiState.update {
                     it.copy(
                         backupRestoreProgress = progress.coerceIn(0f, 1f),
@@ -406,19 +413,25 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun exportBackupToActiveCloud() {
+    fun exportBackupToActiveCloud(includeStudioData: Boolean = false) {
         if (_uiState.value.isBackupRestoreBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBackupRestoreBusy = true,
                     backupRestoreProgress = 0.02f,
-                    backupRestoreStatusLabel = "Đang nén bản sao lưu để đẩy lên ${it.activeProvider.displayName}...",
+                    backupRestoreStatusLabel = if (includeStudioData) {
+                        "Đang nén trọn gói kèm Studio để đẩy lên ${it.activeProvider.displayName}..."
+                    } else {
+                        "Đang nén cài đặt & tiến độ để đẩy lên ${it.activeProvider.displayName}..."
+                    },
                     backupRestoreResultMessage = null,
                     backupRestoreResultIsError = false
                 )
             }
-            val summary = syncManager.exportBackupToActiveCloud { progress, label ->
+            val summary = syncManager.exportBackupToActiveCloud(
+                includeStudioData = includeStudioData
+            ) { progress, label ->
                 _uiState.update {
                     it.copy(
                         backupRestoreProgress = progress.coerceIn(0f, 1f),

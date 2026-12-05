@@ -3,6 +3,7 @@ package com.example.ui.theme
 import android.graphics.Typeface
 import android.os.Build
 import androidx.annotation.FontRes
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -41,11 +42,114 @@ data class ReaderFontOption(
  */
 object ReaderFontRegistry {
 
-    const val DEFAULT_FONT_ID = "literata"
+    const val DEFAULT_FONT_ID = "crimson_pro"
 
     private val customFontCache = ConcurrentHashMap<String, FontFamily>()
     private val customTypefaceCache = ConcurrentHashMap<String, Typeface>()
     private val customVariableFlagCache = ConcurrentHashMap<String, Boolean>()
+
+    @OptIn(ExperimentalTextApi::class)
+    private fun buildVariableSerifFontFamily(
+        @FontRes regularRes: Int,
+        @FontRes italicRes: Int,
+        lightWeight: Int,
+        normalWeight: Int,
+        semiBoldWeight: Int,
+        boldWeight: Int
+    ): FontFamily = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        FontFamily(
+            Font(
+                resId = regularRes,
+                weight = FontWeight.Light,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(lightWeight))
+            ),
+            Font(
+                resId = regularRes,
+                weight = FontWeight.Normal,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(normalWeight))
+            ),
+            Font(
+                resId = regularRes,
+                weight = FontWeight.Medium,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight((normalWeight + semiBoldWeight) / 2))
+            ),
+            Font(
+                resId = regularRes,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(semiBoldWeight))
+            ),
+            Font(
+                resId = regularRes,
+                weight = FontWeight.Bold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(boldWeight))
+            ),
+            Font(
+                resId = regularRes,
+                weight = FontWeight.ExtraBold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(boldWeight))
+            ),
+            Font(
+                resId = italicRes,
+                weight = FontWeight.Light,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(lightWeight))
+            ),
+            Font(
+                resId = italicRes,
+                weight = FontWeight.Normal,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(normalWeight))
+            ),
+            Font(
+                resId = italicRes,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(semiBoldWeight))
+            ),
+            Font(
+                resId = italicRes,
+                weight = FontWeight.Bold,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(boldWeight))
+            )
+        )
+    } else {
+        FontFamily(
+            Font(regularRes, FontWeight.Light, FontStyle.Normal),
+            Font(regularRes, FontWeight.Normal, FontStyle.Normal),
+            Font(regularRes, FontWeight.SemiBold, FontStyle.Normal),
+            Font(regularRes, FontWeight.Bold, FontStyle.Normal),
+            Font(italicRes, FontWeight.Normal, FontStyle.Italic)
+        )
+    }
+
+    private val crimsonProFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.crimson_pro,
+            italicRes = R.font.crimson_pro_italic,
+            lightWeight = 290,
+            normalWeight = 370,
+            semiBoldWeight = 580,
+            boldWeight = 680
+        )
+    }
+
+    private val ebGaramondFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.eb_garamond,
+            italicRes = R.font.eb_garamond_italic,
+            lightWeight = 400,
+            normalWeight = 445,
+            semiBoldWeight = 600,
+            boldWeight = 700
+        )
+    }
 
     private fun buildMultiWeightFontFamily(
         @FontRes lightRes: Int,
@@ -136,9 +240,19 @@ object ReaderFontRegistry {
 
     val builtInFonts: List<ReaderFontOption> = listOf(
         ReaderFontOption(
+            id = "crimson_pro",
+            displayName = "Crimson Pro",
+            subtitle = "Mặc định • Chuẩn máy đọc sách thanh thoát, 100% tiếng Việt"
+        ),
+        ReaderFontOption(
+            id = "eb_garamond",
+            displayName = "EB Garamond",
+            subtitle = "Sách in cổ điển nét mảnh tinh xảo, 100% tiếng Việt"
+        ),
+        ReaderFontOption(
             id = "literata",
             displayName = "Literata",
-            subtitle = "Mặc định • Sách in 100% tiếng Việt, 5 độ đậm"
+            subtitle = "Sách in hiện đại 100% tiếng Việt, sắc nét"
         ),
         ReaderFontOption(
             id = "noto_serif",
@@ -198,9 +312,7 @@ object ReaderFontRegistry {
     fun toComposeFontWeight(weight: ReaderFontWeight): FontWeight = when (weight) {
         ReaderFontWeight.LIGHT -> FontWeight.Light
         ReaderFontWeight.REGULAR -> FontWeight.Normal
-        ReaderFontWeight.MEDIUM -> FontWeight.Medium
         ReaderFontWeight.SEMI_BOLD -> FontWeight.SemiBold
-        ReaderFontWeight.BOLD -> FontWeight.Bold
     }
 
     /**
@@ -219,6 +331,8 @@ object ReaderFontRegistry {
 
     fun resolveFontFamily(fontId: String, customFonts: List<CustomImportedFont>): FontFamily {
         return when (fontId) {
+            "crimson_pro" -> crimsonProFamily
+            "eb_garamond" -> ebGaramondFamily
             "literata" -> literataFamily
             "noto_serif" -> notoSerifFamily
             "merriweather" -> merriweatherFamily
@@ -228,9 +342,9 @@ object ReaderFontRegistry {
             else -> {
                 val custom = customFonts.firstOrNull { it.id == fontId }
                 if (custom != null) {
-                    loadCustomFontFamily(custom.filePath) ?: literataFamily
+                    loadCustomFontFamily(custom.filePath) ?: crimsonProFamily
                 } else {
-                    literataFamily
+                    crimsonProFamily
                 }
             }
         }
@@ -246,14 +360,14 @@ object ReaderFontRegistry {
 
     /**
      * Tự động kích hoạt chế độ giả lập đậm (`isFakeBoldText = true`) khi font ngoài chỉ có 1 độ đậm duy nhất
-     * và người dùng chọn mức `Hơi đậm (600)` hoặc `Đậm (700)`.
+     * và người dùng chọn mức `Đậm (600)`.
      */
     fun needsFakeBoldEmulation(
         fontId: String,
         fontWeight: ReaderFontWeight,
         customFonts: List<CustomImportedFont>
     ): Boolean {
-        if (fontWeight != ReaderFontWeight.SEMI_BOLD && fontWeight != ReaderFontWeight.BOLD) {
+        if (fontWeight != ReaderFontWeight.SEMI_BOLD) {
             return false
         }
         return isSingleWeightCustomFont(fontId, customFonts)

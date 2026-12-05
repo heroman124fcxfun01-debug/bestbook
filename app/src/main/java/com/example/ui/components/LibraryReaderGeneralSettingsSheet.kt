@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,24 +30,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FontDownload
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.WaterDrop
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,8 +50,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -67,43 +61,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.audio.AmbientSoundTrack
-import com.example.data.CustomAmbientTrack
+import com.example.R
 import com.example.data.CustomImportedFont
 import com.example.data.HorizontalPageEffect
 import com.example.data.LibraryManager
+import com.example.data.ReaderFontWeight
+import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
 import com.example.data.ReaderScrollDirection
-import com.example.data.ReaderVoiceProfile
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosDarkBlue
 import com.example.ui.theme.IosRed
 import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.ReaderBrownPaper
+import com.example.ui.theme.ReaderCreamPaper
+import com.example.ui.theme.ReaderDarkInk
+import com.example.ui.theme.ReaderDarkPaper
 import com.example.ui.theme.ReaderFontRegistry
+import com.example.ui.theme.ReaderWhitePaper
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class GeneralSettingsPillTab {
-    READING_MODE,
-    AUDIO_LISTENING
-}
+// ==================== PHẦN 2: CÀI ĐẶT ĐỌC SÁCH CHUNG (ĐỒNG BỘ 1-1 VỚI MENU + TRÌNH ĐỌC) ====================
 
 /**
- * Cài đặt chung cho trình đọc sách mở từ icon bánh răng bên cạnh dấu `+` trong Thư viện sách.
- * Gồm 2 viên thuốc cạnh nhau:
- * - Viên thuốc 1 (`Chế độ đọc`): Cửa sổ cuộn chọn Font mặc định + Import font bên cạnh,
- *   lướt dọc/ngang, 3 chế độ lướt ngang (Lật sách / Chạm lướt mờ / Không hiệu ứng), cỡ chữ, lề trang & giãn dòng mặc định.
- * - Viên thuốc 2 (`Âm thanh nghe`): Giọng dẫn truyện hệ thống mặc định (xổ xuống),
- *   âm thanh nền mặc định, công tắc tự bật âm thanh nền khi phát đọc.
+ * Hộp thoại **Cài đặt đọc sách** mở từ nút mắt xích trên màn hình Thư viện (`PHẦN 1`).
+ * Chứa trọn bộ 1-1 các tùy chọn hiển thị đọc sách giống hệt menu `+` trong màn hình đọc sách (`PHẦN 2`),
+ * lược bỏ hoàn toàn các mục âm thanh/giọng đọc (đã quy hoạch riêng tại tab Studio).
+ * Mọi thay đổi được lưu chung và áp dụng đồng bộ cho tất cả sách trong Thư viện.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,23 +106,27 @@ fun LibraryReaderGeneralSettingsSheet(
     readerPrefs: ReaderPreferences,
     customFonts: List<CustomImportedFont>,
     onSelectFont: (String) -> Unit,
+    onSelectFontWeight: (ReaderFontWeight) -> Unit,
     onImportFontClick: () -> Unit,
     onDeleteCustomFont: (String) -> Unit,
+    onSetFontSize: (Float) -> Unit,
+    onAdjustFontSize: (Float) -> Unit,
+    onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
+    onImportCustomPaperBgClick: () -> Unit,
+    onClearCustomPaperBg: () -> Unit,
+    onAdjustPageMargin: (Float) -> Unit,
+    onSetTopMargin: (Float) -> Unit,
+    onAdjustTopMargin: (Float) -> Unit,
+    onSetBottomMargin: (Float) -> Unit,
+    onAdjustBottomMargin: (Float) -> Unit,
+    onAdjustLineHeight: (Float) -> Unit,
+    onSetParagraphSpacing: (Float) -> Unit,
+    onAdjustParagraphSpacing: (Float) -> Unit,
+    onAdjustLetterSpacing: (Float) -> Unit,
     onSelectScrollDirection: (ReaderScrollDirection) -> Unit,
     onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit,
     onSetPageTurnSpeed: (Float) -> Unit = {},
     onResetPageTurnSpeed: () -> Unit = {},
-    onSetFontSize: (Float) -> Unit,
-    onAdjustFontSize: (Float) -> Unit,
-    onAdjustPageMargin: (Float) -> Unit,
-    onAdjustLineHeight: (Float) -> Unit,
-    onSelectNarratorVoice: (ReaderVoiceProfile) -> Unit,
-    customAmbientTracks: List<CustomAmbientTrack> = emptyList(),
-    onImportCustomAmbientClick: () -> Unit = {},
-    onSelectCustomAmbient: (String) -> Unit = {},
-    onDeleteCustomAmbient: (String) -> Unit = {},
-    onSelectAmbientSound: (AmbientSoundTrack) -> Unit,
-    onToggleAutoPlayAmbient: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -135,12 +134,16 @@ fun LibraryReaderGeneralSettingsSheet(
     val cardBg = neoPaperSurfaceColor()
     val itemBg = neoSecondaryPaperColor()
     val borderCol = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
     val accentBlue = if (isDark) IosDarkBlue else IosBlue
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var activeTab by remember { mutableStateOf(GeneralSettingsPillTab.READING_MODE) }
+    val allFonts = remember(customFonts) { ReaderFontRegistry.allFontOptions(customFonts) }
+    val currentPreviewFamily = remember(readerPrefs.fontId, customFonts) {
+        ReaderFontRegistry.resolveFontFamily(readerPrefs.fontId, customFonts)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -168,7 +171,7 @@ fun LibraryReaderGeneralSettingsSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -181,11 +184,11 @@ fun LibraryReaderGeneralSettingsSheet(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .background(accentBlue.copy(alpha = 0.14f))
-                                .border(1.2.dp, borderCol, CircleShape),
+                                .border(1.3.dp, borderCol, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Settings,
+                                imageVector = Icons.Rounded.AutoStories,
                                 contentDescription = null,
                                 tint = accentBlue,
                                 modifier = Modifier.size(16.dp)
@@ -193,13 +196,13 @@ fun LibraryReaderGeneralSettingsSheet(
                         }
                         Column {
                             Text(
-                                text = "Cài đặt chung đọc sách",
-                                fontSize = 15.sp,
+                                text = "Cài đặt đọc sách",
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = primaryInk
                             )
                             Text(
-                                text = "Áp dụng mặc định cho toàn bộ Thư viện sách",
+                                text = "Lưu cấu hình chung & áp dụng đồng bộ cho tất cả sách",
                                 fontSize = 10.sp,
                                 color = secondaryInk
                             )
@@ -213,44 +216,11 @@ fun LibraryReaderGeneralSettingsSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Đóng cài đặt chung",
+                            contentDescription = "Đóng Cài đặt đọc sách",
                             tint = primaryInk,
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                }
-
-                // 2 VIÊN THUỐC CẠNH NHAU: [ Chế độ đọc ]   [ Âm thanh nghe ]
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    GeneralSettingsTabPill(
-                        label = "Chế độ đọc",
-                        icon = Icons.Rounded.AutoStories,
-                        selected = activeTab == GeneralSettingsPillTab.READING_MODE,
-                        accentBlue = accentBlue,
-                        unselectedBg = cardBg,
-                        unselectedInk = primaryInk,
-                        borderCol = borderCol,
-                        testTag = "general_settings_tab_reading",
-                        modifier = Modifier.weight(1f),
-                        onClick = { activeTab = GeneralSettingsPillTab.READING_MODE }
-                    )
-                    GeneralSettingsTabPill(
-                        label = "Âm thanh nghe",
-                        icon = Icons.Rounded.Headphones,
-                        selected = activeTab == GeneralSettingsPillTab.AUDIO_LISTENING,
-                        accentBlue = accentBlue,
-                        unselectedBg = cardBg,
-                        unselectedInk = primaryInk,
-                        borderCol = borderCol,
-                        testTag = "general_settings_tab_audio",
-                        modifier = Modifier.weight(1f),
-                        onClick = { activeTab = GeneralSettingsPillTab.AUDIO_LISTENING }
-                    )
                 }
 
                 HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
@@ -258,51 +228,991 @@ fun LibraryReaderGeneralSettingsSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 490.dp)
+                        .heightIn(max = 530.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (activeTab == GeneralSettingsPillTab.READING_MODE) {
-                        ReadingModeDefaultsTab(
-                            readerPrefs = readerPrefs,
-                            customFonts = customFonts,
-                            cardBg = cardBg,
+                    // =========================================================================
+                    // 1. FONT CHỮ & ĐỘ ĐẬM CHỮ (3 MỨC: MẢNH / ĐẬM VỪA / ĐẬM)
+                    // =========================================================================
+                    NeoSettingsBlockCard(cardBg = cardBg, borderCol = borderCol) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FontDownload,
+                                    contentDescription = null,
+                                    tint = accentBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Font chữ đọc sách",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = primaryInk
+                                    )
+                                    Text(
+                                        text = "Cuộn chọn font có sẵn hoặc nhập tệp .ttf / .otf",
+                                        fontSize = 10.sp,
+                                        color = secondaryInk
+                                    )
+                                }
+                            }
+
+                            NeoBrutalistPressBox(
+                                onClick = onImportFontClick,
+                                cornerRadius = 50.dp,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.5.dp,
+                                borderWidth = 1.3.dp,
+                                containerColor = accentBlue,
+                                borderColor = borderCol,
+                                shadowColor = hardShadow,
+                                modifier = Modifier
+                                    .height(31.dp)
+                                    .testTag("general_import_font_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FileUpload,
+                                        contentDescription = "Import font",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Import font",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        var pendingDeleteFontId by remember { mutableStateOf<String?>(null) }
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(166.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(itemBg)
+                                .border(1.1.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                .testTag("general_font_scroll_window")
+                        ) {
+                            itemsIndexed(allFonts, key = { _, opt -> opt.id }) { idx, opt ->
+                                val selected = readerPrefs.fontId == opt.id
+                                val isConfirmingDelete = pendingDeleteFontId == opt.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (selected) accentBlue.copy(alpha = 0.14f) else Color.Transparent)
+                                        .clickable {
+                                            pendingDeleteFontId = null
+                                            onSelectFont(opt.id)
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 8.dp)
+                                        .testTag("general_font_option_${opt.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    val optFamily = remember(opt.id, customFonts) {
+                                        ReaderFontRegistry.resolveFontFamily(opt.id, customFonts)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = opt.displayName,
+                                            fontSize = 13.5.sp,
+                                            fontFamily = optFamily,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) accentBlue else primaryInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (opt.isCustom) "Font đã nhập • Tiếng Việt" else opt.subtitle,
+                                            fontSize = 9.5.sp,
+                                            color = secondaryInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (opt.isCustom) {
+                                            Surface(
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = if (isConfirmingDelete) IosRed else cardBg,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (isConfirmingDelete) borderCol else borderCol.copy(alpha = 0.55f)
+                                                ),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .clickable {
+                                                        if (isConfirmingDelete) {
+                                                            pendingDeleteFontId = null
+                                                            onDeleteCustomFont(opt.id)
+                                                        } else {
+                                                            pendingDeleteFontId = opt.id
+                                                        }
+                                                    }
+                                                    .testTag("general_delete_custom_font_${opt.id}")
+                                            ) {
+                                                if (isConfirmingDelete) {
+                                                    Text(
+                                                        text = "Xóa?",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "Xóa font đã nhập",
+                                                        tint = IosRed,
+                                                        modifier = Modifier
+                                                            .padding(4.dp)
+                                                            .size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Font đang chọn",
+                                                tint = accentBlue,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (idx < allFonts.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        thickness = 0.6.dp,
+                                        color = borderCol.copy(alpha = 0.14f)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.14f))
+
+                        // Độ đậm chữ 3 mức: Mảnh / Đậm vừa / Đậm
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Độ đậm chữ",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryInk
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ReaderFontWeight.entries.forEach { weightOpt ->
+                                    val selected = readerPrefs.fontWeight == weightOpt
+                                    val previewWeight = ReaderFontRegistry.toComposeFontWeight(weightOpt)
+                                    NeoBrutalistPressBox(
+                                        onClick = { onSelectFontWeight(weightOpt) },
+                                        cornerRadius = 9.dp,
+                                        shadowOffset = 2.dp,
+                                        pressDepth = 1.5.dp,
+                                        borderWidth = if (selected) 1.8.dp else 1.3.dp,
+                                        containerColor = if (selected) accentBlue else itemBg,
+                                        borderColor = borderCol,
+                                        shadowColor = hardShadow,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(35.dp)
+                                            .testTag("general_font_weight_${weightOpt.storageKey}")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = weightOpt.label,
+                                                fontSize = 11.5.sp,
+                                                fontFamily = currentPreviewFamily,
+                                                fontWeight = previewWeight,
+                                                color = if (selected) Color.White else primaryInk,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // =========================================================================
+                    // 2. CỠ CHỮ
+                    // =========================================================================
+                    NeoSettingsBlockCard(cardBg = cardBg, borderCol = borderCol) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TextFields,
+                                    contentDescription = null,
+                                    tint = accentBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Cỡ chữ",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryInk
+                                )
+                            }
+                            Text(
+                                text = "${readerPrefs.fontSizeSp.roundToInt()} sp",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = accentBlue
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GeneralStepperButton(
+                                label = "−",
+                                enabled = readerPrefs.fontSizeSp > LibraryManager.MIN_FONT_SIZE_SP,
+                                itemBg = itemBg,
+                                borderCol = borderCol,
+                                ink = primaryInk,
+                                testTag = "general_font_size_decrease",
+                                onClick = { onAdjustFontSize(-1f) }
+                            )
+                            Slider(
+                                value = readerPrefs.fontSizeSp.coerceIn(
+                                    LibraryManager.MIN_FONT_SIZE_SP,
+                                    LibraryManager.MAX_FONT_SIZE_SP
+                                ),
+                                onValueChange = { onSetFontSize(it.roundToInt().toFloat()) },
+                                valueRange = LibraryManager.MIN_FONT_SIZE_SP..LibraryManager.MAX_FONT_SIZE_SP,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("general_font_size_slider"),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = accentBlue,
+                                    activeTrackColor = accentBlue,
+                                    inactiveTrackColor = borderCol.copy(alpha = 0.2f)
+                                )
+                            )
+                            GeneralStepperButton(
+                                label = "+",
+                                enabled = readerPrefs.fontSizeSp < LibraryManager.MAX_FONT_SIZE_SP,
+                                itemBg = itemBg,
+                                borderCol = borderCol,
+                                ink = primaryInk,
+                                testTag = "general_font_size_increase",
+                                onClick = { onAdjustFontSize(1f) }
+                            )
+                        }
+                    }
+
+                    // =========================================================================
+                    // 3. MÀU NỀN ĐỌC SÁCH (GIẤY CỔ ĐIỂN MẪU CHUẨN, IMPORT ẢNH NỀN & CÁC MÀU GIẤY)
+                    // =========================================================================
+                    NeoSettingsBlockCard(cardBg = cardBg, borderCol = borderCol) {
+                        val deepBlackInk = Color(0xFF0D0D0D)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = null,
+                                    tint = accentBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Màu nền đọc & Màu chữ",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryInk
+                                )
+                            }
+                            Text(
+                                text = if (readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT) "Chữ sáng dịu" else "Mực đen sắc nét",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = secondaryInk
+                            )
+                        }
+
+                        // Nền giấy cổ điển (Mẫu chuẩn sách in — #EAE0CC + vân sợi giấy nhẹ)
+                        val isClassicSampleSelected = readerPrefs.paperTheme == ReaderPaperTheme.CLASSIC_SAMPLE
+                        NeoBrutalistPressBox(
+                            onClick = { onSelectPaperTheme(ReaderPaperTheme.CLASSIC_SAMPLE) },
+                            cornerRadius = 11.dp,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = if (isClassicSampleSelected) 2.dp else 1.3.dp,
+                            containerColor = Color(0xFFEAE0CC),
+                            borderColor = if (isClassicSampleSelected) accentBlue else borderCol,
+                            shadowColor = hardShadow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .testTag("general_paper_theme_classic_sample")
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.img_paper_mulberry_book),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    alpha = 0.34f,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Giấy cổ điển (Mẫu chuẩn)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = deepBlackInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isClassicSampleSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Đang chọn Giấy cổ điển mẫu chuẩn",
+                                            tint = accentBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Nút Import ảnh nền riêng (Android Photo Picker — không xin quyền bộ nhớ)
+                        val hasCustomBg = !readerPrefs.customPaperBgPath.isNullOrBlank()
+                        val isCustomBgSelected = readerPrefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && hasCustomBg
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            NeoBrutalistPressBox(
+                                onClick = onImportCustomPaperBgClick,
+                                cornerRadius = 10.dp,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.5.dp,
+                                borderWidth = if (isCustomBgSelected) 1.8.dp else 1.3.dp,
+                                containerColor = if (isCustomBgSelected) accentBlue else itemBg,
+                                borderColor = borderCol,
+                                shadowColor = hardShadow,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .testTag("general_import_custom_bg_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PhotoLibrary,
+                                        contentDescription = "Import ảnh nền",
+                                        tint = if (isCustomBgSelected) Color.White else accentBlue,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (hasCustomBg) "Đổi ảnh nền riêng" else "Import ảnh nền",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isCustomBgSelected) Color.White else primaryInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (hasCustomBg) {
+                                if (!isCustomBgSelected) {
+                                    NeoBrutalistPressBox(
+                                        onClick = { onSelectPaperTheme(ReaderPaperTheme.CUSTOM_IMAGE) },
+                                        cornerRadius = 10.dp,
+                                        shadowOffset = 2.dp,
+                                        pressDepth = 1.5.dp,
+                                        borderWidth = 1.3.dp,
+                                        containerColor = itemBg,
+                                        borderColor = borderCol,
+                                        shadowColor = hardShadow,
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .testTag("general_paper_theme_custom_image")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "Dùng",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = accentBlue
+                                            )
+                                        }
+                                    }
+                                }
+                                NeoBrutalistPressBox(
+                                    onClick = onClearCustomPaperBg,
+                                    cornerRadius = 10.dp,
+                                    shadowOffset = 2.dp,
+                                    pressDepth = 1.5.dp,
+                                    borderWidth = 1.3.dp,
+                                    containerColor = itemBg,
+                                    borderColor = borderCol,
+                                    shadowColor = hardShadow,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("general_clear_custom_bg_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Xóa ảnh nền riêng",
+                                            tint = secondaryInk,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Hàng 1 màu giấy cơ bản
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GeneralPaperSwatchCard(
+                                color = ReaderBrownPaper,
+                                label = "Cổ điển",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.BOOK_BROWN,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_brown",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.BOOK_BROWN) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GeneralPaperSwatchCard(
+                                color = ReaderCreamPaper,
+                                label = "Vàng ấm",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.WARM_CREAM,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_cream",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.WARM_CREAM) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GeneralPaperSwatchCard(
+                                color = ReaderWhitePaper,
+                                label = "Ngà sáng",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.PURE_WHITE,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_white",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.PURE_WHITE) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GeneralPaperSwatchCard(
+                                color = ReaderDarkPaper,
+                                label = "Tối",
+                                labelInk = ReaderDarkInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_dark",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.DARK_NIGHT) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        // Hàng 2 tông màu giấy trơn
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GeneralPaperSwatchCard(
+                                color = Color(0xFFE2D3B8),
+                                label = "Giấy cũ",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.OLD_BOOK_PAPER,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_old_book",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.OLD_BOOK_PAPER) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GeneralPaperSwatchCard(
+                                color = Color(0xFFECE3CE),
+                                label = "Ngả vàng",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.YELLOWED_BOOK_PAPER,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_yellowed_book",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.YELLOWED_BOOK_PAPER) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GeneralPaperSwatchCard(
+                                color = Color(0xFFD9BE8C),
+                                label = "Sách tuổi",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.AGED_BOOK_PAPER,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_aged_book",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.AGED_BOOK_PAPER) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        // Hàng 3 tông màu giấy trơn
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GeneralPaperSwatchCard(
+                                color = Color(0xFFF2EBDC),
+                                label = "Dâu tằm",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.MULBERRY_BOOK_PAPER,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_mulberry_book",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GeneralPaperSwatchCard(
+                                color = Color(0xFFDFD2B8),
+                                label = "Kem cổ",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_vintage_floral",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GeneralPaperSwatchCard(
+                                color = Color(0xFFDDC397),
+                                label = "Sách cổ",
+                                labelInk = deepBlackInk,
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_antique_parchment",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // =========================================================================
+                    // 4. LỀ TRANG & GIÃN DÒNG / ĐOẠN / CHỮ (ĐỒNG BỘ 1-1 VỚI MENU +)
+                    // =========================================================================
+                    NeoSettingsBlockCard(cardBg = cardBg, borderCol = borderCol) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = accentBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Lề trang & Khoảng cách",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk
+                            )
+                        }
+
+                        // Lề trái / phải
+                        GeneralStepperRow(
+                            label = "Lề trái / phải",
+                            valueText = "${readerPrefs.pageMarginDp.roundToInt()} dp",
+                            canDecrease = readerPrefs.pageMarginDp > LibraryManager.MIN_PAGE_MARGIN_DP,
+                            canIncrease = readerPrefs.pageMarginDp < LibraryManager.MAX_PAGE_MARGIN_DP,
                             itemBg = itemBg,
                             borderCol = borderCol,
-                            primaryInk = primaryInk,
-                            secondaryInk = secondaryInk,
+                            ink = primaryInk,
                             accentBlue = accentBlue,
-                            onSelectFont = onSelectFont,
-                            onImportFontClick = onImportFontClick,
-                            onDeleteCustomFont = onDeleteCustomFont,
-                            onSelectScrollDirection = onSelectScrollDirection,
-                            onSelectHorizontalPageEffect = onSelectHorizontalPageEffect,
-                            onSetPageTurnSpeed = onSetPageTurnSpeed,
-                            onResetPageTurnSpeed = onResetPageTurnSpeed,
-                            onSetFontSize = onSetFontSize,
-                            onAdjustFontSize = onAdjustFontSize,
-                            onAdjustPageMargin = onAdjustPageMargin,
-                            onAdjustLineHeight = onAdjustLineHeight
+                            decreaseTag = "general_margin_decrease",
+                            increaseTag = "general_margin_increase",
+                            onDecrease = { onAdjustPageMargin(-4f) },
+                            onIncrease = { onAdjustPageMargin(4f) }
                         )
-                    } else {
-                        AudioListeningDefaultsTab(
-                            readerPrefs = readerPrefs,
-                            cardBg = cardBg,
+
+                        // Lề trên (8..64dp, bước 4dp)
+                        GeneralSliderStepperControl(
+                            label = "Lề trên",
+                            value = readerPrefs.topMarginDp,
+                            minValue = LibraryManager.MIN_TOP_MARGIN_DP,
+                            maxValue = LibraryManager.MAX_TOP_MARGIN_DP,
+                            step = LibraryManager.STEP_TOP_MARGIN_DP,
+                            valueText = "${readerPrefs.topMarginDp.roundToInt()} dp",
                             itemBg = itemBg,
                             borderCol = borderCol,
-                            primaryInk = primaryInk,
-                            secondaryInk = secondaryInk,
+                            ink = primaryInk,
                             accentBlue = accentBlue,
-                            onSelectNarratorVoice = onSelectNarratorVoice,
-                            customAmbientTracks = customAmbientTracks,
-                            onImportCustomAmbientClick = onImportCustomAmbientClick,
-                            onSelectCustomAmbient = onSelectCustomAmbient,
-                            onDeleteCustomAmbient = onDeleteCustomAmbient,
-                            onSelectAmbientSound = onSelectAmbientSound,
-                            onToggleAutoPlayAmbient = onToggleAutoPlayAmbient
+                            sliderTag = "general_top_margin_slider",
+                            decreaseTag = "general_top_margin_decrease",
+                            increaseTag = "general_top_margin_increase",
+                            onValueChange = onSetTopMargin,
+                            onDecrease = { onAdjustTopMargin(-LibraryManager.STEP_TOP_MARGIN_DP) },
+                            onIncrease = { onAdjustTopMargin(LibraryManager.STEP_TOP_MARGIN_DP) }
+                        )
+
+                        // Lề dưới (12..72dp, bước 4dp)
+                        GeneralSliderStepperControl(
+                            label = "Lề dưới",
+                            value = readerPrefs.bottomMarginDp,
+                            minValue = LibraryManager.MIN_BOTTOM_MARGIN_DP,
+                            maxValue = LibraryManager.MAX_BOTTOM_MARGIN_DP,
+                            step = LibraryManager.STEP_BOTTOM_MARGIN_DP,
+                            valueText = "${readerPrefs.bottomMarginDp.roundToInt()} dp",
+                            itemBg = itemBg,
+                            borderCol = borderCol,
+                            ink = primaryInk,
+                            accentBlue = accentBlue,
+                            sliderTag = "general_bottom_margin_slider",
+                            decreaseTag = "general_bottom_margin_decrease",
+                            increaseTag = "general_bottom_margin_increase",
+                            onValueChange = onSetBottomMargin,
+                            onDecrease = { onAdjustBottomMargin(-LibraryManager.STEP_BOTTOM_MARGIN_DP) },
+                            onIncrease = { onAdjustBottomMargin(LibraryManager.STEP_BOTTOM_MARGIN_DP) }
+                        )
+
+                        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.14f))
+
+                        // Giãn dòng
+                        GeneralStepperRow(
+                            label = "Giãn dòng",
+                            valueText = String.format(Locale.US, "%.1fx", readerPrefs.lineHeightMultiplier),
+                            canDecrease = readerPrefs.lineHeightMultiplier > LibraryManager.MIN_LINE_HEIGHT_MULT + 0.01f,
+                            canIncrease = readerPrefs.lineHeightMultiplier < LibraryManager.MAX_LINE_HEIGHT_MULT - 0.01f,
+                            itemBg = itemBg,
+                            borderCol = borderCol,
+                            ink = primaryInk,
+                            accentBlue = accentBlue,
+                            decreaseTag = "general_line_height_decrease",
+                            increaseTag = "general_line_height_increase",
+                            onDecrease = { onAdjustLineHeight(-0.1f) },
+                            onIncrease = { onAdjustLineHeight(0.1f) }
+                        )
+
+                        // Khoảng cách đoạn (0..32dp, bước 2dp)
+                        GeneralSliderStepperControl(
+                            label = "Khoảng cách đoạn",
+                            value = readerPrefs.paragraphSpacingDp,
+                            minValue = LibraryManager.MIN_PARAGRAPH_SPACING_DP,
+                            maxValue = LibraryManager.MAX_PARAGRAPH_SPACING_DP,
+                            step = LibraryManager.STEP_PARAGRAPH_SPACING_DP,
+                            valueText = "${readerPrefs.paragraphSpacingDp.roundToInt()} dp",
+                            itemBg = itemBg,
+                            borderCol = borderCol,
+                            ink = primaryInk,
+                            accentBlue = accentBlue,
+                            sliderTag = "general_paragraph_spacing_slider",
+                            decreaseTag = "general_paragraph_spacing_decrease",
+                            increaseTag = "general_paragraph_spacing_increase",
+                            onValueChange = onSetParagraphSpacing,
+                            onDecrease = { onAdjustParagraphSpacing(-LibraryManager.STEP_PARAGRAPH_SPACING_DP) },
+                            onIncrease = { onAdjustParagraphSpacing(LibraryManager.STEP_PARAGRAPH_SPACING_DP) }
+                        )
+
+                        // Giãn chữ
+                        GeneralStepperRow(
+                            label = "Giãn chữ",
+                            valueText = String.format(Locale.US, "%.2f", readerPrefs.letterSpacingSp),
+                            canDecrease = readerPrefs.letterSpacingSp > LibraryManager.MIN_LETTER_SPACING_SP + 0.01f,
+                            canIncrease = readerPrefs.letterSpacingSp < LibraryManager.MAX_LETTER_SPACING_SP - 0.01f,
+                            itemBg = itemBg,
+                            borderCol = borderCol,
+                            ink = primaryInk,
+                            accentBlue = accentBlue,
+                            decreaseTag = "general_letter_spacing_decrease",
+                            increaseTag = "general_letter_spacing_increase",
+                            onDecrease = { onAdjustLetterSpacing(-0.05f) },
+                            onIncrease = { onAdjustLetterSpacing(0.05f) }
                         )
                     }
+
+                    // =========================================================================
+                    // 5. CÁCH LƯỚT TRANG & HIỆU ỨNG LẬT TRANG
+                    // =========================================================================
+                    NeoSettingsBlockCard(cardBg = cardBg, borderCol = borderCol) {
+                        Text(
+                            text = "Cách lướt trang",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val isVertical = readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL
+                            NeoBrutalistPressBox(
+                                onClick = { onSelectScrollDirection(ReaderScrollDirection.VERTICAL) },
+                                cornerRadius = 10.dp,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.5.dp,
+                                borderWidth = if (isVertical) 1.8.dp else 1.3.dp,
+                                containerColor = if (isVertical) accentBlue else itemBg,
+                                borderColor = borderCol,
+                                shadowColor = hardShadow,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .testTag("general_scroll_vertical")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapVert,
+                                        contentDescription = null,
+                                        tint = if (isVertical) Color.White else primaryInk,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Cuộn dọc",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isVertical) Color.White else primaryInk
+                                    )
+                                }
+                            }
+
+                            val isHorizontal = readerPrefs.scrollDirection == ReaderScrollDirection.HORIZONTAL
+                            NeoBrutalistPressBox(
+                                onClick = { onSelectScrollDirection(ReaderScrollDirection.HORIZONTAL) },
+                                cornerRadius = 10.dp,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.5.dp,
+                                borderWidth = if (isHorizontal) 1.8.dp else 1.3.dp,
+                                containerColor = if (isHorizontal) accentBlue else itemBg,
+                                borderColor = borderCol,
+                                shadowColor = hardShadow,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .testTag("general_scroll_horizontal")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapHoriz,
+                                        contentDescription = null,
+                                        tint = if (isHorizontal) Color.White else primaryInk,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Chạm lật trang",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isHorizontal) Color.White else primaryInk
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = readerPrefs.scrollDirection == ReaderScrollDirection.HORIZONTAL,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Hiệu ứng lật trang (6 kiểu)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = secondaryInk
+                                )
+                                HorizontalPageEffect.entries.chunked(2).forEach { rowEffects ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        rowEffects.forEach { effect ->
+                                            val selected = readerPrefs.horizontalPageEffect == effect
+                                            NeoBrutalistPressBox(
+                                                onClick = { onSelectHorizontalPageEffect(effect) },
+                                                cornerRadius = 9.dp,
+                                                shadowOffset = 2.dp,
+                                                pressDepth = 1.5.dp,
+                                                borderWidth = if (selected) 1.8.dp else 1.2.dp,
+                                                containerColor = if (selected) accentBlue else itemBg,
+                                                borderColor = borderCol,
+                                                shadowColor = hardShadow,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(34.dp)
+                                                    .testTag("general_page_effect_${effect.storageKey}")
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .padding(horizontal = 6.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = effect.label,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (selected) Color.White else primaryInk,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Tốc độ lật trang + Đặt lại
+                                if (readerPrefs.horizontalPageEffect != HorizontalPageEffect.NONE) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Tốc độ lật trang",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = primaryInk
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = String.format(Locale.US, "%.1fx", readerPrefs.pageTurnSpeed),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = accentBlue
+                                            )
+                                            Text(
+                                                text = "Đặt lại",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = secondaryInk,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable(onClick = onResetPageTurnSpeed)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    .testTag("general_reset_page_speed_button")
+                                            )
+                                        }
+                                    }
+                                    Slider(
+                                        value = readerPrefs.pageTurnSpeed.coerceIn(
+                                            LibraryManager.MIN_PAGE_TURN_SPEED,
+                                            LibraryManager.MAX_PAGE_TURN_SPEED
+                                        ),
+                                        onValueChange = { raw ->
+                                            val snapped = (raw * 10f).roundToInt() / 10f
+                                            onSetPageTurnSpeed(snapped)
+                                        },
+                                        valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("general_page_turn_speed_slider"),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = accentBlue,
+                                            activeTrackColor = accentBlue,
+                                            inactiveTrackColor = borderCol.copy(alpha = 0.2f)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
             }
         }
@@ -310,970 +1220,246 @@ fun LibraryReaderGeneralSettingsSheet(
 }
 
 @Composable
-private fun GeneralSettingsTabPill(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    accentBlue: Color,
-    unselectedBg: Color,
-    unselectedInk: Color,
+private fun NeoSettingsBlockCard(
+    cardBg: Color,
     borderCol: Color,
-    testTag: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun GeneralPaperSwatchCard(
+    color: Color,
+    label: String,
+    labelInk: Color,
+    selected: Boolean,
+    borderCol: Color,
+    accentBlue: Color,
+    hardShadow: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     NeoBrutalistPressBox(
         onClick = onClick,
-        isPill = true,
-        shadowOffset = 3.dp,
-        pressDepth = 2.dp,
-        borderWidth = 1.5.dp,
-        containerColor = if (selected) accentBlue else unselectedBg,
-        borderColor = borderCol,
-        shadowColor = neoHardShadowColor(),
+        cornerRadius = 10.dp,
+        shadowOffset = 2.dp,
+        pressDepth = 1.5.dp,
+        borderWidth = if (selected) 2.dp else 1.2.dp,
+        containerColor = color,
+        borderColor = if (selected) accentBlue else borderCol,
+        shadowColor = hardShadow,
         modifier = modifier
-            .height(41.dp)
-            .testTag(testTag)
+            .height(36.dp)
+            .testTag(tag)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) Color.White else unselectedInk,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (selected) Color.White else unselectedInk,
+                fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                color = labelInk,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
-// =============================================================================
-// PHẦN 1: CÀI ĐẶT CHẾ ĐỘ ĐỌC MẶC ĐỊNH
-// =============================================================================
-
 @Composable
-private fun ReadingModeDefaultsTab(
-    readerPrefs: ReaderPreferences,
-    customFonts: List<CustomImportedFont>,
-    cardBg: Color,
-    itemBg: Color,
-    borderCol: Color,
-    primaryInk: Color,
-    secondaryInk: Color,
-    accentBlue: Color,
-    onSelectFont: (String) -> Unit,
-    onImportFontClick: () -> Unit,
-    onDeleteCustomFont: (String) -> Unit,
-    onSelectScrollDirection: (ReaderScrollDirection) -> Unit,
-    onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit,
-    onSetPageTurnSpeed: (Float) -> Unit,
-    onResetPageTurnSpeed: () -> Unit,
-    onSetFontSize: (Float) -> Unit,
-    onAdjustFontSize: (Float) -> Unit,
-    onAdjustPageMargin: (Float) -> Unit,
-    onAdjustLineHeight: (Float) -> Unit
-) {
-    val allFonts = remember(customFonts) { ReaderFontRegistry.allFontOptions(customFonts) }
-
-    // 1. Cửa sổ cuộn chọn Font mặc định + Nút Import font bên cạnh
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(end = 3.dp, bottom = 3.dp)
-            .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(cardBg)
-            .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FontDownload,
-                    contentDescription = null,
-                    tint = accentBlue,
-                    modifier = Modifier.size(16.dp)
-                )
-                Column {
-                    Text(
-                        text = "Font chữ mặc định",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk
-                    )
-                    Text(
-                        text = "Lăn xuống để chọn hoặc nhập font .ttf/.otf",
-                        fontSize = 10.sp,
-                        color = secondaryInk
-                    )
-                }
-            }
-
-            // Nút Import Font ngay bên cạnh
-            NeoBrutalistPressBox(
-                onClick = onImportFontClick,
-                isPill = true,
-                shadowOffset = 3.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = accentBlue,
-                borderColor = borderCol,
-                shadowColor = neoHardShadowColor(),
-                modifier = Modifier.testTag("general_settings_import_font_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FileUpload,
-                        contentDescription = "Nhập font chữ",
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "Import font",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
-        }
-
-        // Cửa sổ danh sách font dạng lăn xuống (scrollable box)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(164.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(itemBg)
-                .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
-                .testTag("general_settings_font_scroll_window")
-        ) {
-            LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                itemsIndexed(allFonts, key = { _, f -> f.id }) { idx, fontOpt ->
-                    val isSelected = readerPrefs.fontId == fontOpt.id
-                    val previewFamily = remember(fontOpt.id, customFonts) {
-                        ReaderFontRegistry.resolveFontFamily(fontOpt.id, customFonts)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(if (isSelected) accentBlue.copy(alpha = 0.08f) else Color.Transparent)
-                            .clickable { onSelectFont(fontOpt.id) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                            .testTag("general_font_option_${fontOpt.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = fontOpt.displayName,
-                                fontSize = 13.sp,
-                                fontFamily = previewFamily,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) accentBlue else primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${fontOpt.subtitle} • Tiếng Việt mẫu",
-                                fontSize = 10.sp,
-                                fontFamily = previewFamily,
-                                color = secondaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (fontOpt.isCustom) {
-                                TwoTapDeleteIconButton(
-                                    onConfirmedDelete = { onDeleteCustomFont(fontOpt.id) },
-                                    contentDescription = "Xóa font đã nhập",
-                                    key = fontOpt.id,
-                                    iconSize = 15.dp,
-                                    modifier = Modifier.testTag("delete_custom_font_${fontOpt.id}")
-                                )
-                            }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Font mặc định",
-                                    tint = accentBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (idx < allFonts.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = borderCol,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Cách lướt mặc định (Dọc / Ngang) + 3 chế độ hiệu ứng khi Lật ngang
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(end = 3.dp, bottom = 3.dp)
-            .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(cardBg)
-            .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        Text(
-            text = "Cách lướt trang mặc định",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = primaryInk
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ReaderScrollDirection.entries.forEach { dir ->
-                val selected = readerPrefs.scrollDirection == dir
-                NeoBrutalistPressBox(
-                    onClick = { onSelectScrollDirection(dir) },
-                    isPill = true,
-                    shadowOffset = 3.dp,
-                    pressDepth = 2.dp,
-                    borderWidth = 1.5.dp,
-                    containerColor = if (selected) accentBlue else itemBg,
-                    borderColor = borderCol,
-                    shadowColor = neoHardShadowColor(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(37.dp)
-                        .testTag("general_scroll_dir_${dir.storageKey}")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = if (dir == ReaderScrollDirection.VERTICAL) {
-                                Icons.Rounded.SwapVert
-                            } else {
-                                Icons.Rounded.SwapHoriz
-                            },
-                            contentDescription = null,
-                            tint = if (selected) Color.White else primaryInk,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = dir.label,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selected) Color.White else primaryInk
-                        )
-                    }
-                }
-            }
-        }
-
-        // 6 hiệu ứng lật trang + Thanh trượt Tốc độ kèm nút Đặt lại
-        AnimatedVisibility(
-            visible = readerPrefs.scrollDirection == ReaderScrollDirection.HORIZONTAL,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Hiệu ứng lật trang (chạm trái/phải 30%)",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = secondaryInk
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(itemBg)
-                        .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
-                ) {
-                    HorizontalPageEffect.entries.forEachIndexed { idx, effect ->
-                        val selected = readerPrefs.horizontalPageEffect == effect
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectHorizontalPageEffect(effect) }
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                                .testTag("horizontal_effect_${effect.storageKey}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = effect.label,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) accentBlue else primaryInk
-                                )
-                                Text(
-                                    text = effect.subtitle,
-                                    fontSize = 10.sp,
-                                    color = secondaryInk
-                                )
-                            }
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Đang chọn",
-                                    tint = accentBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        if (idx < HorizontalPageEffect.entries.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = borderCol,
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Tốc độ lật trang + nút Đặt lại
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(itemBg)
-                        .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Tốc độ: ${String.format(java.util.Locale.US, "%.1fx", readerPrefs.pageTurnSpeed)}",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryInk
-                        )
-                        NeoBrutalistPressBox(
-                            onClick = onResetPageTurnSpeed,
-                            isPill = true,
-                            shadowOffset = 1.5.dp,
-                            pressDepth = 1.dp,
-                            borderWidth = 1.2.dp,
-                            containerColor = cardBg,
-                            borderColor = borderCol,
-                            shadowColor = neoHardShadowColor(),
-                            modifier = Modifier.testTag("settings_reset_page_speed_button")
-                        ) {
-                            Text(
-                                text = "Đặt lại",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = accentBlue,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    Slider(
-                        value = readerPrefs.pageTurnSpeed,
-                        onValueChange = onSetPageTurnSpeed,
-                        valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
-                        colors = SliderDefaults.colors(
-                            thumbColor = accentBlue,
-                            activeTrackColor = accentBlue,
-                            inactiveTrackColor = cardBg
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(26.dp)
-                            .testTag("settings_page_speed_slider")
-                    )
-                }
-            }
-        }
-    }
-
-    // 3. Cỡ chữ mặc định, Lề trang mặc định & Giãn dòng mặc định
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(end = 3.dp, bottom = 3.dp)
-            .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(cardBg)
-            .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.TextFields,
-                contentDescription = null,
-                tint = accentBlue,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = "Cỡ chữ, lề trang & giãn dòng mặc định",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = primaryInk
-            )
-        }
-
-        // Cỡ chữ mặc định (13..48sp)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(itemBg)
-                .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Cỡ chữ mặc định", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = primaryInk)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CompactCircleStepBtn(
-                        label = "−",
-                        bg = cardBg,
-                        ink = primaryInk,
-                        onClick = { onAdjustFontSize(-1f) }
-                    )
-                    Text(
-                        text = "${readerPrefs.fontSizeSp.roundToInt()} sp",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentBlue
-                    )
-                    CompactCircleStepBtn(
-                        label = "+",
-                        bg = cardBg,
-                        ink = primaryInk,
-                        onClick = { onAdjustFontSize(1f) }
-                    )
-                }
-            }
-            Slider(
-                value = readerPrefs.fontSizeSp,
-                onValueChange = onSetFontSize,
-                valueRange = LibraryManager.MIN_FONT_SIZE_SP..LibraryManager.MAX_FONT_SIZE_SP,
-                colors = SliderDefaults.colors(
-                    thumbColor = accentBlue,
-                    activeTrackColor = accentBlue,
-                    inactiveTrackColor = borderCol
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(26.dp)
-                    .testTag("general_default_font_size_slider")
-            )
-
-            HorizontalDivider(thickness = 0.5.dp, color = borderCol)
-
-            // Lề trang mặc định
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Lề trang mặc định", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = primaryInk)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CompactCircleStepBtn(
-                        label = "−",
-                        bg = cardBg,
-                        ink = primaryInk,
-                        onClick = { onAdjustPageMargin(-4f) }
-                    )
-                    Text(
-                        text = "${readerPrefs.pageMarginDp.roundToInt()} dp",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentBlue
-                    )
-                    CompactCircleStepBtn(
-                        label = "+",
-                        bg = cardBg,
-                        ink = primaryInk,
-                        onClick = { onAdjustPageMargin(4f) }
-                    )
-                }
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = borderCol)
-
-            // Giãn dòng mặc định
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Giãn dòng mặc định", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = primaryInk)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CompactCircleStepBtn(
-                        label = "−",
-                        bg = cardBg,
-                        ink = primaryInk,
-                        onClick = { onAdjustLineHeight(-0.1f) }
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.1fx", readerPrefs.lineHeightMultiplier),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentBlue
-                    )
-                    CompactCircleStepBtn(
-                        label = "+",
-                        bg = cardBg,
-                        ink = primaryInk,
-                        onClick = { onAdjustLineHeight(0.1f) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-// =============================================================================
-// PHẦN 2: CÀI ĐẶT ÂM THANH NGHE MẶC ĐỊNH
-// =============================================================================
-
-@Composable
-private fun AudioListeningDefaultsTab(
-    readerPrefs: ReaderPreferences,
-    cardBg: Color,
-    itemBg: Color,
-    borderCol: Color,
-    primaryInk: Color,
-    secondaryInk: Color,
-    accentBlue: Color,
-    onSelectNarratorVoice: (ReaderVoiceProfile) -> Unit,
-    customAmbientTracks: List<CustomAmbientTrack>,
-    onImportCustomAmbientClick: () -> Unit,
-    onSelectCustomAmbient: (String) -> Unit,
-    onDeleteCustomAmbient: (String) -> Unit,
-    onSelectAmbientSound: (AmbientSoundTrack) -> Unit,
-    onToggleAutoPlayAmbient: (Boolean) -> Unit
-) {
-    var narratorExpanded by remember { mutableStateOf(false) }
-
-    // 1. Giọng người dẫn truyện mặc định (TTS Hệ thống ngoại tuyến)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(end = 3.dp, bottom = 3.dp)
-            .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(cardBg)
-            .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "Giọng dẫn truyện mặc định (TTS Hệ thống)",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = primaryInk
-        )
-
-        Box(modifier = Modifier.fillMaxWidth()) {
-            NeoBrutalistPressBox(
-                onClick = { narratorExpanded = true },
-                isPill = false,
-                cornerRadius = 12.dp,
-                shadowOffset = 3.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = itemBg,
-                borderColor = borderCol,
-                shadowColor = neoHardShadowColor(),
-                contentAlignment = Alignment.CenterStart,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("general_default_narrator_dropdown")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = readerPrefs.voiceProfile.displayName,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Chọn giọng dẫn truyện mặc định",
-                        tint = accentBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Neo3DDropdownMenu(
-                expanded = narratorExpanded,
-                onDismissRequest = { narratorExpanded = false },
-                containerColor = cardBg
-            ) {
-                ReaderVoiceProfile.entries.forEach { profile ->
-                    val selected = readerPrefs.voiceProfile == profile
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = profile.displayName,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (selected) accentBlue else primaryInk
-                                )
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = accentBlue,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        },
-                        onClick = {
-                            onSelectNarratorVoice(profile)
-                            narratorExpanded = false
-                        }
-                    )
-                }
-            }
-        }
-    }
-
-    // 3. Âm thanh nền mặc định + Công tắc tự bật/tắt âm thanh nền khi phát đọc
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(end = 3.dp, bottom = 3.dp)
-            .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(cardBg)
-            .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Bật âm thanh nền khi phát đọc",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk
-                )
-                Text(
-                    text = if (readerPrefs.autoPlayAmbientWithAudio) {
-                        "Tự động mở nhạc nền mặc định khi nghe sách"
-                    } else {
-                        "Tắt mặc định — Chỉ đọc giọng nói"
-                    },
-                    fontSize = 10.sp,
-                    color = secondaryInk
-                )
-            }
-            Switch(
-                checked = readerPrefs.autoPlayAmbientWithAudio,
-                onCheckedChange = onToggleAutoPlayAmbient,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = accentBlue,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color(0xFFD1D1D6),
-                    uncheckedBorderColor = Color.Transparent
-                ),
-                modifier = Modifier
-                    .scale(0.75f)
-                    .height(26.dp)
-                    .testTag("general_auto_play_ambient_switch")
-            )
-        }
-
-        HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "Âm thanh nền mặc định",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = secondaryInk
-            )
-            NeoBrutalistPressBox(
-                onClick = onImportCustomAmbientClick,
-                isPill = true,
-                shadowOffset = 2.dp,
-                pressDepth = 1.5.dp,
-                borderWidth = 1.2.dp,
-                containerColor = itemBg,
-                borderColor = borderCol,
-                shadowColor = neoHardShadowColor(),
-                modifier = Modifier
-                    .height(28.dp)
-                    .testTag("general_import_ambient_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FileUpload,
-                        contentDescription = null,
-                        tint = accentBlue,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "+ Import nhạc nền",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(itemBg)
-                .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
-        ) {
-            AmbientSoundTrack.entries.forEachIndexed { idx, track ->
-                val selected = readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
-                    readerPrefs.ambientSound == track
-                val trackIcon = when (track) {
-                    AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
-                    AmbientSoundTrack.SOFT_RAIN -> Icons.Rounded.WaterDrop
-                    AmbientSoundTrack.MELODIC_PAD -> Icons.Rounded.MusicNote
-                    AmbientSoundTrack.NIGHT_STREAM -> Icons.Rounded.GraphicEq
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectAmbientSound(track) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("general_ambient_${track.storageKey}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = trackIcon,
-                            contentDescription = null,
-                            tint = if (selected) accentBlue else secondaryInk,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Column {
-                            Text(
-                                text = track.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) accentBlue else primaryInk
-                            )
-                            Text(
-                                text = track.subtitle,
-                                fontSize = 10.sp,
-                                color = secondaryInk
-                            )
-                        }
-                    }
-                    if (selected) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "Đang chọn",
-                            tint = accentBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                if (idx < AmbientSoundTrack.entries.lastIndex || customAmbientTracks.isNotEmpty()) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = borderCol,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                }
-            }
-
-            customAmbientTracks.forEachIndexed { idx, customTrack ->
-                val selected = readerPrefs.selectedCustomAmbientId == customTrack.id
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectCustomAmbient(customTrack.id) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("general_custom_ambient_${customTrack.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AudioFile,
-                            contentDescription = null,
-                            tint = if (selected) accentBlue else secondaryInk,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = customTrack.displayName,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) accentBlue else primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Nhạc nền đã import",
-                                fontSize = 10.sp,
-                                color = secondaryInk
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Đang chọn",
-                                tint = accentBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        TwoTapDeleteIconButton(
-                            onConfirmedDelete = { onDeleteCustomAmbient(customTrack.id) },
-                            contentDescription = "Xóa nhạc nền ${customTrack.displayName}",
-                            key = customTrack.id,
-                            iconSize = 15.dp,
-                            modifier = Modifier.testTag("general_custom_ambient_delete_${customTrack.id}")
-                        )
-                    }
-                }
-                if (idx < customAmbientTracks.lastIndex) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = borderCol,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactCircleStepBtn(
+private fun GeneralStepperButton(
     label: String,
-    bg: Color,
+    enabled: Boolean,
+    itemBg: Color,
+    borderCol: Color,
     ink: Color,
+    testTag: String,
     onClick: () -> Unit
 ) {
     NeoBrutalistPressBox(
         onClick = onClick,
-        isCircle = true,
+        enabled = enabled,
+        cornerRadius = 9.dp,
         shadowOffset = 2.dp,
         pressDepth = 1.5.dp,
-        borderWidth = 1.5.dp,
-        containerColor = bg,
-        borderColor = neoInkBorderColor(),
+        borderWidth = 1.3.dp,
+        containerColor = itemBg,
+        borderColor = borderCol.copy(alpha = if (enabled) 1f else 0.45f),
         shadowColor = neoHardShadowColor(),
-        modifier = Modifier.size(30.dp)
+        modifier = Modifier
+            .size(32.dp)
+            .testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (enabled) ink else ink.copy(alpha = 0.38f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeneralStepperRow(
+    label: String,
+    valueText: String,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
+    itemBg: Color,
+    borderCol: Color,
+    ink: Color,
+    accentBlue: Color,
+    decreaseTag: String,
+    increaseTag: String,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = label,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.ExtraBold,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
             color = ink
         )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            GeneralStepperButton(
+                label = "−",
+                enabled = canDecrease,
+                itemBg = itemBg,
+                borderCol = borderCol,
+                ink = ink,
+                testTag = decreaseTag,
+                onClick = onDecrease
+            )
+            Text(
+                text = valueText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accentBlue
+            )
+            GeneralStepperButton(
+                label = "+",
+                enabled = canIncrease,
+                itemBg = itemBg,
+                borderCol = borderCol,
+                ink = ink,
+                testTag = increaseTag,
+                onClick = onIncrease
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeneralSliderStepperControl(
+    label: String,
+    value: Float,
+    minValue: Float,
+    maxValue: Float,
+    step: Float,
+    valueText: String,
+    itemBg: Color,
+    borderCol: Color,
+    ink: Color,
+    accentBlue: Color,
+    sliderTag: String,
+    decreaseTag: String,
+    increaseTag: String,
+    onValueChange: (Float) -> Unit,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = ink
+            )
+            Text(
+                text = valueText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accentBlue
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            GeneralStepperButton(
+                label = "−",
+                enabled = value > minValue + 0.01f,
+                itemBg = itemBg,
+                borderCol = borderCol,
+                ink = ink,
+                testTag = decreaseTag,
+                onClick = onDecrease
+            )
+            Slider(
+                value = value.coerceIn(minValue, maxValue),
+                onValueChange = { raw ->
+                    val snapped = ((raw / step).roundToInt() * step).coerceIn(minValue, maxValue)
+                    onValueChange(snapped)
+                },
+                valueRange = minValue..maxValue,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(sliderTag),
+                colors = SliderDefaults.colors(
+                    thumbColor = accentBlue,
+                    activeTrackColor = accentBlue,
+                    inactiveTrackColor = borderCol.copy(alpha = 0.2f)
+                )
+            )
+            GeneralStepperButton(
+                label = "+",
+                enabled = value < maxValue - 0.01f,
+                itemBg = itemBg,
+                borderCol = borderCol,
+                ink = ink,
+                testTag = increaseTag,
+                onClick = onIncrease
+            )
+        }
     }
 }

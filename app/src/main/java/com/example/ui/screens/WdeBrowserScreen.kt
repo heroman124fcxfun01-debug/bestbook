@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -116,6 +117,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.CustomImportedFont
+import com.example.data.LibraryBook
 import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
 import com.example.ui.components.Neo3DDropdownMenu
@@ -157,6 +159,7 @@ import kotlin.math.roundToInt
 @Composable
 fun WdeBrowserScreen(
     wdeState: WdeSessionState,
+    libraryBooks: List<LibraryBook> = emptyList(),
     readerPrefs: ReaderPreferences,
     customFonts: List<CustomImportedFont>,
     onSelectFont: (String) -> Unit,
@@ -178,10 +181,29 @@ fun WdeBrowserScreen(
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
     var urlDraft by remember { mutableStateOf(wdeState.currentUrl) }
-    var showBackgroundAskDialog by remember { mutableStateOf(false) }
+    var showScanConfigDialog by remember { mutableStateOf(false) }
+    var showContinueScanDialog by remember { mutableStateOf(false) }
     var showWebReaderPopover by remember { mutableStateOf(false) }
     var showCollectRangeDialog by remember { mutableStateOf(false) }
     var pendingBookTitle by remember { mutableStateOf("") }
+
+    // Recent web-scraped EPUB books from Library (PHẦN 1) for "Quét tiếp"
+    val recentRecordMap = remember(wdeState.recentBooks) {
+        wdeState.recentBooks.associate { it.bookId to it.createdAtMillis }
+    }
+    val recentWebBooks = remember(libraryBooks, recentRecordMap) {
+        libraryBooks
+            .filter { !it.isComic && !it.isNativePdf && (it.isWebScraped || it.id in recentRecordMap) }
+            .sortedByDescending {
+                maxOf(it.lastWebScrapedAtMillis, recentRecordMap[it.id] ?: 0L, it.addedAtMillis)
+            }
+    }
+    val otherEpubBooks = remember(libraryBooks, recentWebBooks) {
+        val recentIds = recentWebBooks.mapTo(HashSet()) { it.id }
+        libraryBooks
+            .filter { !it.isComic && !it.isNativePdf && it.id !in recentIds }
+            .sortedByDescending { it.addedAtMillis }
+    }
 
     // Manual Next-Page Point Picker state (Red marker + 2-step OK confirmation)
     var isPickingNextPoint by remember { mutableStateOf(false) }
@@ -234,6 +256,8 @@ fun WdeBrowserScreen(
     BackHandler {
         when {
             wdeState.phase == WdeScrapePhase.READY_TO_SAVE -> WdeScraperEngine.dismissReadyToSaveDialog()
+            showContinueScanDialog -> showContinueScanDialog = false
+            showScanConfigDialog -> showScanConfigDialog = false
             showCollectRangeDialog -> showCollectRangeDialog = false
             showAutoBgAfterPickDialog -> showAutoBgAfterPickDialog = false
             showConfirmPickedPointDialog -> {
@@ -245,7 +269,6 @@ fun WdeBrowserScreen(
                 pickedRedMarkerOffset = null
             }
             showWebReaderPopover -> showWebReaderPopover = false
-            showBackgroundAskDialog -> showBackgroundAskDialog = false
             !WdeScraperEngine.goBack(context) -> onCloseBrowser()
         }
     }
@@ -270,15 +293,15 @@ fun WdeBrowserScreen(
             .testTag("wde_browser_screen")
     ) {
         // =====================================================================
-        // 1. TOP BROWSER BAR (Back | URL Pill | Reload | Đọc sách | Quét/Dừng | Close)
+        // 1. TOP BROWSER BAR (Row 1: Back | URL Pill | Reload | Đọc | Close)
         // =====================================================================
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(paperBg)
-                .padding(horizontal = 7.dp, vertical = 7.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Back button
             Box(
@@ -286,7 +309,7 @@ fun WdeBrowserScreen(
                     .size(34.dp)
                     .clip(CircleShape)
                     .background(trayBg)
-                    .border(1.1.dp, borderCol.copy(alpha = 0.6f), CircleShape)
+                    .border(1.2.dp, borderCol.copy(alpha = 0.7f), CircleShape)
                     .clickable {
                         if (!WdeScraperEngine.goBack(context)) {
                             onCloseBrowser()
@@ -303,15 +326,15 @@ fun WdeBrowserScreen(
                 )
             }
 
-            // URL Pill Address Bar
+            // URL Pill Address Bar (wide & easy to tap)
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .height(36.dp)
                     .clip(RoundedCornerShape(50))
                     .background(trayBg)
-                    .border(1.1.dp, borderCol.copy(alpha = 0.6f), RoundedCornerShape(50))
-                    .padding(horizontal = 10.dp),
+                    .border(1.2.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(50))
+                    .padding(horizontal = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -354,10 +377,10 @@ fun WdeBrowserScreen(
             // Reload button
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(trayBg)
-                    .border(1.1.dp, borderCol.copy(alpha = 0.6f), CircleShape)
+                    .border(1.2.dp, borderCol.copy(alpha = 0.7f), CircleShape)
                     .clickable { WdeScraperEngine.reload(context) }
                     .testTag("wde_browser_reload_button"),
                 contentAlignment = Alignment.Center
@@ -370,54 +393,7 @@ fun WdeBrowserScreen(
                 )
             }
 
-            // Pick Next-Page Target Point Icon Button (shows red badge when learned for current website)
-            val hasSavedTarget = wdeState.savedNextTargetForHost != null
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .testTag("wde_browser_pick_next_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .align(Alignment.Center)
-                        .clip(CircleShape)
-                        .background(if (isPickingNextPoint) Color(0xFFE53935) else trayBg)
-                        .border(
-                            width = if (isPickingNextPoint || hasSavedTarget) 1.5.dp else 1.1.dp,
-                            color = if (isPickingNextPoint || hasSavedTarget) Color(0xFFE53935) else borderCol.copy(alpha = 0.6f),
-                            shape = CircleShape
-                        )
-                        .clickable {
-                            focusManager.clearFocus()
-                            showWebReaderPopover = false
-                            isPickingNextPoint = !isPickingNextPoint
-                            if (!isPickingNextPoint) {
-                                pickedRedMarkerOffset = null
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MyLocation,
-                        contentDescription = "Chọn vị trí nút sang trang",
-                        tint = if (isPickingNextPoint) Color.White else if (hasSavedTarget) Color(0xFFE53935) else primaryInk,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                if (hasSavedTarget && !isPickingNextPoint) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(Color(0xFFE53935))
-                            .border(1.2.dp, paperBg, CircleShape)
-                    )
-                }
-            }
-
-            // Online Web Reader Mode Button (right next to the "Quét" button)
+            // Online Web Reader Mode Button
             val readerActive = wdeState.webReaderEnabled
             NeoBrutalistPressBox(
                 onClick = {
@@ -442,7 +418,7 @@ fun WdeBrowserScreen(
                 borderColor = borderCol,
                 shadowColor = shadowCol,
                 modifier = Modifier
-                    .height(36.dp)
+                    .height(34.dp)
                     .testTag("wde_browser_reader_mode_button")
             ) {
                 Row(
@@ -467,58 +443,6 @@ fun WdeBrowserScreen(
                 }
             }
 
-            // Prominent Pill Action Button: "Quét" (or "Dừng" when scanning or paused on obstacle)
-            NeoBrutalistPressBox(
-                onClick = {
-                    focusManager.clearFocus()
-                    showWebReaderPopover = false
-                    if (isScanningOrPaused) {
-                        if (wdeState.scrapedChapterCount > 0) {
-                            WdeScraperEngine.openSaveDialogForCollectedChapters(context)
-                        } else {
-                            WdeScraperEngine.cancelAndExitScraping(context)
-                        }
-                    } else {
-                        ensureNotificationPermission()
-                        WdeScraperEngine.inspectCurrentBookTitle(context) { detectedTitle ->
-                            pendingBookTitle = detectedTitle
-                            showBackgroundAskDialog = true
-                        }
-                    }
-                },
-                isPill = true,
-                shadowOffset = 2.dp,
-                pressDepth = 1.5.dp,
-                borderWidth = 1.3.dp,
-                containerColor = if (isScanningOrPaused) IosRed else IosBlue,
-                borderColor = borderCol,
-                shadowColor = shadowCol,
-                modifier = Modifier
-                    .height(36.dp)
-                    .testTag("wde_browser_scan_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isScanningOrPaused) Icons.Rounded.Stop else Icons.Rounded.AutoAwesome,
-                        contentDescription = if (isScanningOrPaused) "Dừng quét" else "Quét",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (isScanningOrPaused) "Dừng" else "Quét",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
             // Close / Return to WDE Hub
             Box(
                 modifier = Modifier
@@ -534,6 +458,190 @@ fun WdeBrowserScreen(
                     tint = secondaryInk,
                     modifier = Modifier.size(16.dp)
                 )
+            }
+        }
+
+        // =====================================================================
+        // 1b. RAISED-BLOCK WDE ACTION STRIP ("Quét" | "Quét tiếp" | "Điểm lật")
+        // =====================================================================
+        val hasSavedTarget = wdeState.savedNextTargetForHost != null
+        val isBusyBuilding = wdeState.phase == WdeScrapePhase.BUILDING_EPUB
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(paperBg)
+                .padding(start = 8.dp, end = 8.dp, top = 1.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            // Primary Button 1: "Quét" (or red "Dừng" when active)
+            NeoBrutalistPressBox(
+                onClick = {
+                    focusManager.clearFocus()
+                    showWebReaderPopover = false
+                    if (isScanningOrPaused) {
+                        if (wdeState.scrapedChapterCount > 0) {
+                            if (wdeState.isAppendSession) {
+                                WdeScraperEngine.stopAndBuildEpub(context)
+                            } else {
+                                WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                            }
+                        } else {
+                            WdeScraperEngine.cancelAndExitScraping(context)
+                        }
+                    } else if (!isBusyBuilding) {
+                        ensureNotificationPermission()
+                        WdeScraperEngine.inspectCurrentBookTitle(context) { detectedTitle ->
+                            pendingBookTitle = detectedTitle
+                            showScanConfigDialog = true
+                        }
+                    }
+                },
+                enabled = !isBusyBuilding,
+                isPill = true,
+                shadowOffset = 2.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.4.dp,
+                containerColor = if (isScanningOrPaused) IosRed else IosBlue,
+                borderColor = borderCol,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .testTag("wde_browser_scan_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isScanningOrPaused) Icons.Rounded.Stop else Icons.Rounded.AutoAwesome,
+                        contentDescription = if (isScanningOrPaused) "Dừng quét" else "Quét mới",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (isScanningOrPaused) {
+                            if (wdeState.isAppendSession && wdeState.scrapedChapterCount > 0) "Dừng & Gộp"
+                            else "Dừng"
+                        } else {
+                            "Quét"
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Primary Button 2: "Quét tiếp" — right next to "Quét" for appending to an existing book
+            NeoBrutalistPressBox(
+                onClick = {
+                    focusManager.clearFocus()
+                    showWebReaderPopover = false
+                    ensureNotificationPermission()
+                    showContinueScanDialog = true
+                },
+                enabled = !isScanningOrPaused && !isBusyBuilding,
+                isPill = true,
+                shadowOffset = 2.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.4.dp,
+                containerColor = if (isScanningOrPaused || isBusyBuilding) trayBg else IosOrange,
+                borderColor = borderCol,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .weight(1.1f)
+                    .height(36.dp)
+                    .testTag("wde_browser_continue_scan_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LibraryAdd,
+                        contentDescription = "Quét tiếp vào sách đã có",
+                        tint = if (isScanningOrPaused || isBusyBuilding) secondaryInk else NeoInkLight,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Quét tiếp",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isScanningOrPaused || isBusyBuilding) secondaryInk else NeoInkLight,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            // Pick Next-Page Target Point Button (shows vivid red dot badge when saved for current website)
+            Box(
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("wde_browser_pick_next_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                NeoBrutalistPressBox(
+                    onClick = {
+                        focusManager.clearFocus()
+                        showWebReaderPopover = false
+                        isPickingNextPoint = !isPickingNextPoint
+                        if (!isPickingNextPoint) {
+                            pickedRedMarkerOffset = null
+                        }
+                    },
+                    isPill = true,
+                    shadowOffset = 2.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = if (isPickingNextPoint || hasSavedTarget) 1.5.dp else 1.3.dp,
+                    containerColor = if (isPickingNextPoint) Color(0xFFE53935) else trayBg,
+                    borderColor = if (isPickingNextPoint || hasSavedTarget) Color(0xFFE53935) else borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MyLocation,
+                            contentDescription = "Chọn vị trí nút sang trang",
+                            tint = if (isPickingNextPoint) Color.White
+                            else if (hasSavedTarget) Color(0xFFE53935)
+                            else primaryInk,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (hasSavedTarget) "Đã ghim" else "Điểm lật",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isPickingNextPoint) Color.White
+                            else if (hasSavedTarget) Color(0xFFB71C1C)
+                            else primaryInk,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                if (hasSavedTarget && !isPickingNextPoint) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .align(Alignment.TopEnd)
+                            .offset(x = (-1).dp, y = (-1).dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFE53935))
+                            .border(1.2.dp, paperBg, CircleShape)
+                    )
+                }
             }
         }
 
@@ -727,7 +835,11 @@ fun WdeBrowserScreen(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Tạm dừng quét (đã gom ${wdeState.scrapedChapterCount} chương)",
+                            text = if (wdeState.scanTargetCount > 0) {
+                                "Tạm dừng quét (${wdeState.scrapedChapterCount}/${wdeState.scanTargetCount} ${wdeState.scanUnit.label})"
+                            } else {
+                                "Tạm dừng quét (đã gom ${wdeState.scrapedChapterCount} ${wdeState.scanUnit.label})"
+                            },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = NeoInkLight,
@@ -780,7 +892,11 @@ fun WdeBrowserScreen(
                     NeoBrutalistPressBox(
                         onClick = {
                             if (hasChapters) {
-                                WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                                if (wdeState.isAppendSession) {
+                                    WdeScraperEngine.stopAndBuildEpub(context)
+                                } else {
+                                    WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                                }
                             } else {
                                 WdeScraperEngine.cancelAndExitScraping(context)
                             }
@@ -810,7 +926,11 @@ fun WdeBrowserScreen(
                             )
                             Text(
                                 text = if (hasChapters) {
-                                    "Dừng & Hoàn thành (${wdeState.scrapedChapterCount})"
+                                    if (wdeState.isAppendSession) {
+                                        "Dừng & Gộp (${wdeState.scrapedChapterCount})"
+                                    } else {
+                                        "Dừng & Lưu (${wdeState.scrapedChapterCount})"
+                                    }
                                 } else {
                                     "Thoát quét"
                                 },
@@ -894,17 +1014,28 @@ fun WdeBrowserScreen(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (wdeState.phase == WdeScrapePhase.BUILDING_EPUB) {
-                                "Đang đóng gói EPUB…"
-                            } else if (wdeState.collectTotalTarget > 0) {
-                                "Đang gom: ${wdeState.scrapedChapterCount}/${wdeState.collectTotalTarget} chương"
-                            } else {
-                                "Đang quét: ${wdeState.scrapedChapterCount} chương"
+                            text = when {
+                                wdeState.phase == WdeScrapePhase.BUILDING_EPUB -> {
+                                    if (wdeState.isAppendSession) {
+                                        "Đang gộp vào ${wdeState.appendTargetBookTitle.orEmpty()}…"
+                                    } else {
+                                        "Đang đóng gói EPUB…"
+                                    }
+                                }
+                                wdeState.collectTotalTarget > 0 ->
+                                    "Đang gom: ${wdeState.scrapedChapterCount}/${wdeState.collectTotalTarget} chương"
+                                wdeState.scanTargetCount > 0 -> {
+                                    val prefix = if (wdeState.isAppendSession) "Quét tiếp" else "Đang quét"
+                                    "$prefix: ${wdeState.scrapedChapterCount}/${wdeState.scanTargetCount} ${wdeState.scanUnit.label}"
+                                }
+                                else ->
+                                    "Đang quét: ${wdeState.scrapedChapterCount} ${wdeState.scanUnit.label}"
                             },
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = primaryInk,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = wdeState.lastChapterTitle.ifBlank { wdeState.statusMessage },
@@ -953,7 +1084,11 @@ fun WdeBrowserScreen(
                                 .border(1.dp, borderCol, RoundedCornerShape(50))
                                 .clickable {
                                     if (wdeState.scrapedChapterCount > 0) {
-                                        WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                                        if (wdeState.isAppendSession) {
+                                            WdeScraperEngine.stopAndBuildEpub(context)
+                                        } else {
+                                            WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                                        }
                                     } else {
                                         WdeScraperEngine.cancelAndExitScraping(context)
                                     }
@@ -962,7 +1097,11 @@ fun WdeBrowserScreen(
                                 .testTag("wde_browser_stop_save_button")
                         ) {
                             Text(
-                                text = if (wdeState.scrapedChapterCount > 0) "Lưu lại" else "Thoát",
+                                text = when {
+                                    wdeState.scrapedChapterCount <= 0 -> "Thoát"
+                                    wdeState.isAppendSession -> "Gộp ngay"
+                                    else -> "Lưu lại"
+                                },
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
@@ -1001,18 +1140,26 @@ fun WdeBrowserScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = wdeState.statusMessage.ifBlank {
-                                "Đã hoàn thành EPUB (${wdeState.completedChapterCount} chương)"
+                            text = if (wdeState.isAppendCompleted && wdeState.completedAddedChapterCount > 0) {
+                                "Đã gộp thêm ${wdeState.completedAddedChapterCount} chương mới vào ${wdeState.completedBookTitle.orEmpty()}"
+                            } else {
+                                wdeState.statusMessage.ifBlank {
+                                    "Đã hoàn thành EPUB (${wdeState.completedChapterCount} chương)"
+                                }
                             },
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = primaryInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = wdeState.completedBookTitle.orEmpty(),
-                            fontSize = 10.5.sp,
+                            text = if (wdeState.isAppendCompleted) {
+                                "Tổng ${wdeState.completedChapterCount} chương • Giữ nguyên vị trí đọc"
+                            } else {
+                                wdeState.completedBookTitle.orEmpty()
+                            },
+                            fontSize = 10.sp,
                             color = secondaryInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1720,142 +1867,47 @@ fun WdeBrowserScreen(
     }
 
     // =========================================================================
-    // 3. BACKGROUND MODE CONFIRMATION DIALOG ("Có" / "Không")
+    // 3. RAISED-BLOCK SCAN CONFIG DIALOG ("Quét": Turn Mode + Count/Unit + Tại chỗ / Chạy ẩn)
     // =========================================================================
-    if (showBackgroundAskDialog) {
-        Dialog(onDismissRequest = { showBackgroundAskDialog = false }) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 3.dp, bottom = 3.dp)
-                    .neoHardOffsetShadow(
-                        cornerRadius = 22.dp,
-                        offsetX = 4.dp,
-                        offsetY = 4.dp,
-                        shadowColor = shadowCol
-                    )
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(paperBg)
-                    .border(1.6.dp, borderCol, RoundedCornerShape(22.dp))
-                    .testTag("wde_background_confirm_dialog")
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Bắt đầu tự động quét truyện",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = primaryInk
-                    )
-
-                    Text(
-                        text = "Bạn có muốn cho quá trình quét chạy ẩn dưới ứng dụng không?",
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        color = secondaryInk
-                    )
-
-                    // Editable compact book title field
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Tên sách EPUB",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = secondaryInk
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(trayBg)
-                                .border(1.1.dp, borderCol.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            BasicTextField(
-                                value = pendingBookTitle,
-                                onValueChange = { pendingBookTitle = it },
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = primaryInk
-                                ),
-                                cursorBrush = SolidColor(IosBlue),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("wde_dialog_book_title_input")
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        NeoBrutalistPressBox(
-                            onClick = {
-                                showBackgroundAskDialog = false
-                                WdeScraperEngine.startNewScrapingSession(
-                                    context = context,
-                                    customBookTitle = pendingBookTitle,
-                                    runInBackground = false
-                                )
-                            },
-                            isPill = true,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
-                            borderWidth = 1.3.dp,
-                            containerColor = trayBg,
-                            borderColor = borderCol,
-                            shadowColor = shadowCol,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .testTag("wde_background_no_button")
-                        ) {
-                            Text(
-                                text = "Không",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk
-                            )
-                        }
-
-                        NeoBrutalistPressBox(
-                            onClick = {
-                                showBackgroundAskDialog = false
-                                WdeScraperEngine.startNewScrapingSession(
-                                    context = context,
-                                    customBookTitle = pendingBookTitle,
-                                    runInBackground = true
-                                )
-                                onMinimizeToBackground()
-                            },
-                            isPill = true,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
-                            borderWidth = 1.3.dp,
-                            containerColor = IosBlue,
-                            borderColor = borderCol,
-                            shadowColor = shadowCol,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .testTag("wde_background_yes_button")
-                        ) {
-                            Text(
-                                text = "Có",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
-                        }
-                    }
+    if (showScanConfigDialog) {
+        WdeScanConfigDialog(
+            initialBookTitle = pendingBookTitle,
+            hasSavedCustomTarget = wdeState.savedNextTargetForHost != null,
+            onDismiss = { showScanConfigDialog = false },
+            onStartScan = { config, bookTitle ->
+                showScanConfigDialog = false
+                WdeScraperEngine.startConfiguredScrapingSession(
+                    context = context,
+                    config = config,
+                    customBookTitle = bookTitle
+                )
+                if (config.runInBackground) {
+                    onMinimizeToBackground()
                 }
             }
-        }
+        )
+    }
+
+    // =========================================================================
+    // 3b. RAISED-BLOCK CONTINUE-SCAN FLOW DIALOG ("Quét tiếp": Pick Recent Book -> Config -> Append EPUB)
+    // =========================================================================
+    if (showContinueScanDialog) {
+        WdeContinueScanFlowDialog(
+            recentWebBooks = recentWebBooks,
+            otherEpubBooks = otherEpubBooks,
+            hasSavedCustomTarget = wdeState.savedNextTargetForHost != null,
+            onDismiss = { showContinueScanDialog = false },
+            onStartAppendScan = { config ->
+                showContinueScanDialog = false
+                WdeScraperEngine.startConfiguredScrapingSession(
+                    context = context,
+                    config = config
+                )
+                if (config.runInBackground) {
+                    onMinimizeToBackground()
+                }
+            }
+        )
     }
 
     // =========================================================================

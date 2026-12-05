@@ -72,6 +72,16 @@ object WdeWebReaderStyleHelper {
     )
 
     private fun resolvePalette(theme: ReaderPaperTheme): PaperWebPalette = when (theme) {
+        ReaderPaperTheme.CLASSIC_SAMPLE,
+        ReaderPaperTheme.CUSTOM_IMAGE -> PaperWebPalette(
+            bgHex = "#EAE0CC",
+            inkHex = "#0D0D0D",
+            linkHex = "#6B3F1D",
+            borderRgba = "rgba(13, 13, 13, 0.20)",
+            veilRgba = "rgba(234, 224, 204, 0.08)",
+            drawableRes = R.drawable.img_paper_mulberry_book,
+            mimeType = "image/jpeg"
+        )
         ReaderPaperTheme.BOOK_BROWN -> PaperWebPalette(
             bgHex = "#D8C8A8",
             inkHex = "#3B3228",

@@ -48,6 +48,8 @@ fun FakeBoldNativeParagraphText(
     highlightStart: Int = -1,
     highlightEnd: Int = -1,
     highlightBgColor: Color = Color.Transparent,
+    horizontalMarginPx: Float = 0f,
+    fullViewportWidthPx: Float = 0f,
     onTapAtPosition: (tapFraction: Float, charOffset: Int) -> Unit,
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -112,8 +114,8 @@ fun FakeBoldNativeParagraphText(
                 .setLineSpacing(0f, lineHeightMultiplier.coerceIn(1.0f, 2.5f))
                 .setIncludePad(false)
                 .apply {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
                     }
                 }
                 .build()
@@ -125,11 +127,20 @@ fun FakeBoldNativeParagraphText(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heightDp)
-                .pointerInput(staticLayout, text.length) {
+                .pointerInput(staticLayout, text.length, horizontalMarginPx, fullViewportWidthPx) {
                     detectTapGestures(
                         onTap = { offset ->
-                            val w = size.width.coerceAtLeast(1).toFloat()
-                            val fraction = (offset.x / w).coerceIn(0f, 1f)
+                            val w = if (fullViewportWidthPx > 1f) {
+                                fullViewportWidthPx
+                            } else {
+                                size.width.coerceAtLeast(1).toFloat()
+                            }
+                            val globalX = if (fullViewportWidthPx > 1f) {
+                                horizontalMarginPx + offset.x
+                            } else {
+                                offset.x
+                            }
+                            val fraction = (globalX / w).coerceIn(0f, 1f)
                             val charOffset = if (text.isEmpty()) {
                                 0
                             } else {

@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -151,6 +152,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
@@ -206,7 +208,6 @@ import com.example.ui.components.ReaderImageCache
 import com.example.ui.components.ReaderImageLightboxDialog
 import com.example.ui.components.ReaderInlineImageCard
 import com.example.ui.components.ReaderPaperBackgroundLayer
-import com.example.ui.components.TapPageTurnContainer
 import com.example.ui.components.VieNeuVoiceLibraryContent
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
@@ -235,6 +236,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 // ReaderPageSlice & ReaderPageData được định nghĩa chuẩn trong ReaderLinePaginator.kt (PHẦN 2)
 
@@ -256,6 +258,8 @@ fun BookReaderScreen(
     onSetFontSize: (Float) -> Unit,
     onAdjustFontSize: (Float) -> Unit,
     onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
+    onImportCustomPaperBgClick: () -> Unit = {},
+    onClearCustomPaperBg: () -> Unit = {},
     onSelectScrollDirection: (ReaderScrollDirection) -> Unit,
     onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit,
     onSetPageTurnSpeed: (Float) -> Unit = {},
@@ -462,9 +466,11 @@ fun BookReaderScreen(
     val latestSpeakingIdx by rememberUpdatedState(speakingParagraphIndex)
     val latestTrackedPara by rememberUpdatedState(currentTrackedParagraphIndex)
 
-    // Màu nền trơn đồng nhất chuẩn sách giấy + màu chữ mực đen ấm sắc nét #1A1815
+    // Màu nền giấy cổ điển chuẩn sách in + màu chữ mực đen sâu sắc nét #0D0D0D
     val isDarkReaderPaper = readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT
     val paperBg = when (readerPrefs.paperTheme) {
+        ReaderPaperTheme.CLASSIC_SAMPLE -> Color(0xFFEAE0CC)
+        ReaderPaperTheme.CUSTOM_IMAGE -> Color(0xFFEAE0CC)
         ReaderPaperTheme.BOOK_BROWN -> ReaderBrownPaper
         ReaderPaperTheme.WARM_CREAM -> ReaderCreamPaper
         ReaderPaperTheme.PURE_WHITE -> ReaderWhitePaper
@@ -476,9 +482,11 @@ fun BookReaderScreen(
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFF2EBDC)
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFDDC397)
     }
-    val inkColor = if (isDarkReaderPaper) ReaderDarkInk else Color(0xFF1A1815)
+    val inkColor = if (isDarkReaderPaper) ReaderDarkInk else Color(0xFF0D0D0D)
     val subtleInk = inkColor.copy(alpha = 0.56f)
     val subtleSurface = when (readerPrefs.paperTheme) {
+        ReaderPaperTheme.CLASSIC_SAMPLE -> Color(0xFFE0D4BC)
+        ReaderPaperTheme.CUSTOM_IMAGE -> Color(0xFFE0D4BC)
         ReaderPaperTheme.BOOK_BROWN -> Color(0xFFDFD3BE)
         ReaderPaperTheme.WARM_CREAM -> Color(0xFFEBE0C8)
         ReaderPaperTheme.PURE_WHITE -> Color(0xFFEDE8DC)
@@ -714,9 +722,10 @@ fun BookReaderScreen(
             .background(paperBg),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Textured paper grain + 4-edge anti-glare vignette shadow (or photo paper / dark night)
+        // Nền giấy cổ điển (mẫu chuẩn có vân sợi giấy & mờ viền), ảnh nền riêng hoặc màu trơn
         ReaderPaperBackgroundLayer(
             theme = readerPrefs.paperTheme,
+            customImagePath = readerPrefs.customPaperBgPath,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -966,22 +975,24 @@ fun BookReaderScreen(
                             }
                         }
                     } else {
-                        // --- CHẾ ĐỘ LẬT TRANG SÁCH IN (Chia trang chính xác từng dòng bằng TextMeasurer + Tách biệt Chế độ Đọc/Nghe) ---
+                        // --- CHẾ ĐỘ LẬT TRANG SÁCH IN (HorizontalPager + targetPageIndex đồng bộ + Chia trang chuẩn sách in) ---
                         val isListenModeActive = isTtsReadingModeActive || showAudioBar || isPlayingAudio
                         val chapterHeaderTitleText = readerState.currentChapterTitle.ifBlank {
                             "Chương ${readerState.currentChapterIndex + 1}"
                         }
-                        val runningHeaderHeightDp = 28.dp
+                        val runningHeaderHeightDp = 30.dp
                         val runningFooterHeightDp = 28.dp
+                        val bottomSafeClearanceDp = if (showAudioBar) 52.dp else 16.dp
                         val pageTopPadDp = topMarginDp
-                        val pageBottomPadDp = bottomMarginDp
+                        val pageBottomPadDp = bottomMarginDp + bottomSafeClearanceDp
                         val maxImageHeightDp = (viewportHeightDp * 0.46f).coerceIn(170f, 340f).dp
 
+                        val fullViewportWidthPx = with(densityLocal) { maxWidth.toPx().coerceAtLeast(120f) }
+                        val pageHorizontalMarginPx = with(densityLocal) { pageMarginDp.toPx() }
                         val contentWidthPx = with(densityLocal) {
                             (maxWidth - pageMarginDp * 2).toPx().toInt().coerceAtLeast(120)
                         }
-                        // Lề dưới luôn được cộng phía trên thanh trạng thái trang/chương (runningFooterHeightDp)
-                        // để chữ tuyệt đối không bị đè hoặc chạm vào thanh số trang ở đáy màn hình.
+                        // Lề dưới + khoảng an toàn phía trên thanh số trang và nút tròn góc dưới để chữ tuyệt đối không bị che
                         val availableContentHeightPx = with(densityLocal) {
                             (maxHeight - runningHeaderHeightDp - runningFooterHeightDp - pageTopPadDp - pageBottomPadDp - 4.dp)
                                 .toPx()
@@ -992,6 +1003,7 @@ fun BookReaderScreen(
                         val imageBlockHeightPx = with(densityLocal) { (maxImageHeightDp + 12.dp).toPx().toInt() }
                         val firstLineIndentSp = with(densityLocal) { paragraphFirstLineIndentDp.toSp() }
 
+                        // Chuẩn sách in giấy: không giãn trắng thô bạo giữa các từ (dùng TextAlign.Start + LineBreak.Paragraph)
                         val bodyStyleWithIndent = remember(
                             activeFontFamily,
                             fontSize,
@@ -1006,7 +1018,8 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = lineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Justify,
+                                textAlign = TextAlign.Start,
+                                lineBreak = LineBreak.Paragraph,
                                 textIndent = TextIndent(firstLine = firstLineIndentSp)
                             )
                         }
@@ -1023,7 +1036,8 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = lineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Justify,
+                                textAlign = TextAlign.Start,
+                                lineBreak = LineBreak.Paragraph,
                                 textIndent = TextIndent.None
                             )
                         }
@@ -1043,7 +1057,8 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = viLineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Justify,
+                                textAlign = TextAlign.Start,
+                                lineBreak = LineBreak.Paragraph,
                                 textIndent = TextIndent(firstLine = firstLineIndentSp)
                             )
                         }
@@ -1060,7 +1075,8 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = viLineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Justify,
+                                textAlign = TextAlign.Start,
+                                lineBreak = LineBreak.Paragraph,
                                 textIndent = TextIndent.None
                             )
                         }
@@ -1074,13 +1090,13 @@ fun BookReaderScreen(
                             activeFontFamily,
                             paragraphGapPx
                         ) {
-                            val titleSizeSp = (fontSize + 3f).coerceAtMost(42f)
+                            val titleSizeSp = (fontSize + 2.5f).coerceAtMost(40f)
                             val titleStyle = TextStyle(
                                 fontFamily = activeFontFamily,
                                 fontSize = titleSizeSp.sp,
-                                lineHeight = (titleSizeSp * 1.25f).sp,
+                                lineHeight = (titleSizeSp * 1.28f).sp,
                                 letterSpacing = readerPrefs.letterSpacingSp.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
                             val measuredTitle = textMeasurer.measure(
                                 text = chapterHeaderTitleText,
@@ -1134,13 +1150,28 @@ fun BookReaderScreen(
                         var anchorCharInParagraph by remember(readerState.chapterLoadNonce) {
                             mutableIntStateOf(0)
                         }
+                        val pageCountSafe = pages.size.coerceAtLeast(1)
                         val initialPage = remember(readerState.chapterLoadNonce) {
                             ReaderLinePaginator.findPageIndexForParagraph(pages, readerState.targetParagraphIndex)
+                                .coerceIn(0, pageCountSafe - 1)
                         }
-                        var currentPageIndex by remember(readerState.chapterLoadNonce) {
-                            mutableIntStateOf(initialPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+
+                        // Biến mục tiêu đồng bộ (synchronous) giúp chạm liên tiếp cực nhanh tiến/lùi đúng +1/-1 mỗi cú chạm
+                        var targetPageIndex by remember(readerState.chapterLoadNonce) {
+                            mutableIntStateOf(initialPage)
                         }
-                        val safePageIndex = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                        var pageTurnJob by remember(readerState.chapterLoadNonce) {
+                            mutableStateOf<kotlinx.coroutines.Job?>(null)
+                        }
+                        var isProgrammaticTurn by remember(readerState.chapterLoadNonce) {
+                            mutableStateOf(false)
+                        }
+
+                        val pagerState = rememberPagerState(
+                            initialPage = initialPage,
+                            pageCount = { pageCountSafe }
+                        )
+                        val safePageIndex = targetPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
 
                         fun updateReadingAnchorFromPage(targetPageIdx: Int) {
                             val firstSlice = pages.getOrNull(targetPageIdx)?.slices?.firstOrNull()
@@ -1151,8 +1182,51 @@ fun BookReaderScreen(
                             }
                         }
 
-                        // Giữ đúng vị trí đoạn/từ đang đọc theo thời gian thực khi đổi Lề trên, Lề dưới,
-                        // Khoảng cách đoạn, Lề trái/phải, Font chữ, Độ đậm, Cỡ chữ, Giãn dòng hoặc Chế độ dịch.
+                        fun animateToTargetPage(destPage: Int, immediate: Boolean = false) {
+                            val maxIdx = (pages.size - 1).coerceAtLeast(0)
+                            val clamped = destPage.coerceIn(0, maxIdx)
+                            pageTurnJob?.cancel()
+                            pageTurnJob = coroutineScope.launch {
+                                isProgrammaticTurn = true
+                                try {
+                                    if (immediate || readerPrefs.horizontalPageEffect == HorizontalPageEffect.NONE) {
+                                        pagerState.scrollToPage(clamped)
+                                    } else {
+                                        val speed = readerPrefs.pageTurnSpeed.coerceIn(
+                                            LibraryManager.MIN_PAGE_TURN_SPEED,
+                                            LibraryManager.MAX_PAGE_TURN_SPEED
+                                        )
+                                        val durationMs = (140f / speed).roundToInt().coerceIn(70, 320)
+                                        pagerState.animateScrollToPage(
+                                            page = clamped,
+                                            animationSpec = tween(
+                                                durationMillis = durationMs,
+                                                easing = FastOutSlowInEasing
+                                            )
+                                        )
+                                    }
+                                } finally {
+                                    isProgrammaticTurn = false
+                                }
+                            }
+                        }
+
+                        // Đồng bộ ngược từ thao tác vuốt tay ngang về targetPageIndex khi vuốt kết thúc
+                        LaunchedEffect(pagerState, readerState.chapterLoadNonce, pages.size) {
+                            snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
+                                .distinctUntilChanged()
+                                .collect { (scrolling, settled) ->
+                                    if (!scrolling && !isProgrammaticTurn) {
+                                        val clamped = settled.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                                        if (targetPageIndex != clamped) {
+                                            targetPageIndex = clamped
+                                            updateReadingAnchorFromPage(clamped)
+                                        }
+                                    }
+                                }
+                        }
+
+                        // Giữ đúng vị trí đoạn/từ đang đọc khi đổi chương, cỡ chữ, lề, giãn dòng hoặc font chữ
                         LaunchedEffect(readerState.chapterLoadNonce, pages) {
                             if (pages.isEmpty()) return@LaunchedEffect
                             val targetPage = if (isPlayingAudio && speakingParagraphIndex >= 0) {
@@ -1169,14 +1243,18 @@ fun BookReaderScreen(
                                 )
                             }
                             val clamped = targetPage.coerceIn(0, pages.lastIndex)
-                            if (currentPageIndex != clamped) {
-                                currentPageIndex = clamped
+                            targetPageIndex = clamped
+                            if (pagerState.currentPage != clamped || pagerState.currentPageOffsetFraction != 0f) {
+                                isProgrammaticTurn = true
+                                try {
+                                    pagerState.scrollToPage(clamped)
+                                } finally {
+                                    isProgrammaticTurn = false
+                                }
                             }
                         }
 
-                        // Tự động lật trang mượt mà theo đúng vệt sáng từ đang đọc của PHẦN 5
-                        // Ngay khi vệt sáng chạy sang từ đầu tiên của trang kế tiếp, tự lật trang để vệt sáng luôn trước mắt.
-                        // Nếu người dùng chủ động vuốt ngang sang trang khác giữa chừng, không giật ngược lại trên cùng trang đang đọc.
+                        // Tự động lật trang mượt mà khi TTS đọc hết từ cuối của trang hiện tại và chuyển sang trang mới
                         var lastAutoSyncedSpokenPage by remember(readerState.chapterLoadNonce, pages.size) {
                             mutableIntStateOf(-1)
                         }
@@ -1191,8 +1269,9 @@ fun BookReaderScreen(
                                 ).coerceIn(0, pages.lastIndex)
                                 if (targetPage != lastAutoSyncedSpokenPage) {
                                     lastAutoSyncedSpokenPage = targetPage
-                                    if (currentPageIndex != targetPage) {
-                                        currentPageIndex = targetPage
+                                    if (targetPageIndex != targetPage) {
+                                        targetPageIndex = targetPage
+                                        animateToTargetPage(targetPage)
                                     }
                                 }
                             } else if (!isPlayingAudio) {
@@ -1202,7 +1281,7 @@ fun BookReaderScreen(
 
                         // Lưu tiến độ đọc sau khi lật trang
                         LaunchedEffect(pages, readerState.currentChapterIndex) {
-                            snapshotFlow { currentPageIndex }
+                            snapshotFlow { targetPageIndex }
                                 .distinctUntilChanged()
                                 .debounce(450L)
                                 .collect { pageIdx ->
@@ -1240,10 +1319,12 @@ fun BookReaderScreen(
                                 showAppearancePopover = false
                                 return
                             }
-                            if (safePageIndex > 0) {
-                                val nextIdx = safePageIndex - 1
-                                currentPageIndex = nextIdx
+                            val cur = targetPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                            if (cur > 0) {
+                                val nextIdx = cur - 1
+                                targetPageIndex = nextIdx
                                 updateReadingAnchorFromPage(nextIdx)
+                                animateToTargetPage(nextIdx)
                             } else if (readerState.currentChapterIndex > 0) {
                                 triggerSwipeChapterTurn(-1)
                             }
@@ -1254,10 +1335,13 @@ fun BookReaderScreen(
                                 showAppearancePopover = false
                                 return
                             }
-                            if (safePageIndex < pages.lastIndex) {
-                                val nextIdx = safePageIndex + 1
-                                currentPageIndex = nextIdx
+                            val maxIdx = (pages.size - 1).coerceAtLeast(0)
+                            val cur = targetPageIndex.coerceIn(0, maxIdx)
+                            if (cur < maxIdx) {
+                                val nextIdx = cur + 1
+                                targetPageIndex = nextIdx
                                 updateReadingAnchorFromPage(nextIdx)
+                                animateToTargetPage(nextIdx)
                             } else if (readerState.currentChapterIndex + 1 < readerState.toc.size) {
                                 triggerSwipeChapterTurn(+1)
                             }
@@ -1271,159 +1355,259 @@ fun BookReaderScreen(
                             }
                         }
 
-                        val currentPageObj = pages.getOrNull(safePageIndex)
-                            ?: ReaderPageData(isFirstPageOfChapter = true, slices = emptyList())
+                        val latestTurnPrev by rememberUpdatedState(::turnToPreviousPage)
+                        val latestTurnNext by rememberUpdatedState(::turnToNextPage)
+                        val latestToggleCenter by rememberUpdatedState(::toggleCenterChrome)
+                        val latestIsListenMode by rememberUpdatedState(isListenModeActive)
+                        val latestChapterIndex by rememberUpdatedState(readerState.currentChapterIndex)
+                        val latestTocSize by rememberUpdatedState(readerState.toc.size)
+                        val latestLastPageIdx by rememberUpdatedState((pages.size - 1).coerceAtLeast(0))
+
+                        // Cho phép vuốt vượt mép ở trang đầu/trang cuối để tự động chuyển Chương trước / Chương sau
+                        val edgeChapterTurnThresholdPx = with(densityLocal) { 56.dp.toPx() }
+                        val chapterOverscrollConnection = remember(pagerState, edgeChapterTurnThresholdPx) {
+                            object : NestedScrollConnection {
+                                var overscrollAccumX = 0f
+
+                                override fun onPostScroll(
+                                    consumed: Offset,
+                                    available: Offset,
+                                    source: NestedScrollSource
+                                ): Offset {
+                                    if (source == NestedScrollSource.UserInput && abs(available.x) > 0.5f) {
+                                        val atFirst = pagerState.currentPage == 0 && pagerState.currentPageOffsetFraction <= 0.01f
+                                        val atLast = pagerState.currentPage >= latestLastPageIdx && pagerState.currentPageOffsetFraction >= -0.01f
+                                        if ((atFirst && available.x > 0f) || (atLast && available.x < 0f)) {
+                                            overscrollAccumX += available.x
+                                        } else {
+                                            overscrollAccumX = 0f
+                                        }
+                                    }
+                                    return Offset.Zero
+                                }
+
+                                override suspend fun onPreFling(available: Velocity): Velocity {
+                                    val acc = overscrollAccumX
+                                    overscrollAccumX = 0f
+                                    if (acc > edgeChapterTurnThresholdPx && latestChapterIndex > 0) {
+                                        triggerSwipeChapterTurn(-1)
+                                    } else if (acc < -edgeChapterTurnThresholdPx && latestChapterIndex + 1 < latestTocSize) {
+                                        triggerSwipeChapterTurn(+1)
+                                    }
+                                    return Velocity.Zero
+                                }
+                            }
+                        }
 
                         Column(modifier = Modifier.fillMaxSize()) {
-                            TapPageTurnContainer(
-                                pageKey = "${readerState.currentChapterIndex}_${readerState.chapterLoadNonce}_$safePageIndex",
-                                pageData = currentPageObj,
-                                pageOrdinal = readerState.currentChapterIndex * 10000 + safePageIndex,
-                                effect = readerPrefs.horizontalPageEffect,
-                                pageTurnSpeed = readerPrefs.pageTurnSpeed,
-                                onTapPrevious = ::turnToPreviousPage,
-                                onTapNext = ::turnToNextPage,
-                                onTapCenter = ::toggleCenterChrome,
-                                enableTapToTurn = !isListenModeActive,
-                                enableHorizontalSwipe = true,
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
+                                    .nestedScroll(chapterOverscrollConnection)
+                                    .pointerInput(Unit) {
+                                        detectTapGestures(
+                                            onTap = { offset ->
+                                                if (latestIsListenMode) {
+                                                    // Chế độ nghe: khóa chạm lật trang, chạm vùng trống chỉ bật/tắt menu
+                                                    latestToggleCenter()
+                                                } else {
+                                                    // Chế độ đọc: trái 35% lùi 1 trang | phải 35% tiến 1 trang | giữa 30% bật/tắt menu
+                                                    val fraction = (offset.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                                    when {
+                                                        fraction < 0.35f -> latestTurnPrev()
+                                                        fraction > 0.65f -> latestTurnNext()
+                                                        else -> latestToggleCenter()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
                                     .testTag("reader_horizontal_pager")
-                            ) { renderedPage ->
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    // Mỗi trang mang mặt giấy riêng để hiệu ứng lật giấy 3D mượt như sách thật
-                                    ReaderPaperBackgroundLayer(
-                                        theme = readerPrefs.paperTheme,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Column(
-                                        modifier = Modifier.fillMaxSize()
+                            ) {
+                                HorizontalPager(
+                                    state = pagerState,
+                                    userScrollEnabled = true, // Luôn cho phép vuốt ngang lật trang mượt mà ở cả chế độ Đọc và chế độ Nghe (TTS)
+                                    beyondViewportPageCount = 1,
+                                    modifier = Modifier.fillMaxSize()
+                                ) { pageIdx ->
+                                    val renderedPage = pages.getOrNull(pageIdx)
+                                        ?: ReaderPageData(isFirstPageOfChapter = pageIdx == 0, slices = emptyList())
+                                    val activeEffect = readerPrefs.horizontalPageEffect
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                                                when (activeEffect) {
+                                                    HorizontalPageEffect.NONE,
+                                                    HorizontalPageEffect.SLIDE -> {
+                                                        // Trượt ngang tự nhiên, siêu nhanh & mượt của HorizontalPager
+                                                    }
+                                                    HorizontalPageEffect.COVER -> {
+                                                        if (pageOffset > 0f) {
+                                                            translationX = size.width * pageOffset
+                                                            alpha = (1f - pageOffset * 0.22f).coerceIn(0.65f, 1f)
+                                                        }
+                                                    }
+                                                    HorizontalPageEffect.PAGE_CURL -> {
+                                                        transformOrigin = TransformOrigin(
+                                                            pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
+                                                            pivotFractionY = 0.5f
+                                                        )
+                                                        rotationY = (-pageOffset * 22f).coerceIn(-35f, 35f)
+                                                        cameraDistance = 14f * density
+                                                        alpha = (1f - abs(pageOffset) * 0.25f).coerceIn(0.45f, 1f)
+                                                    }
+                                                    HorizontalPageEffect.FLIP_3D -> {
+                                                        rotationY = (-pageOffset * 64f).coerceIn(-85f, 85f)
+                                                        cameraDistance = 12f * density
+                                                        alpha = if (abs(pageOffset) > 0.55f) 0f else 1f
+                                                    }
+                                                    HorizontalPageEffect.FADE -> {
+                                                        translationX = size.width * pageOffset
+                                                        alpha = (1f - abs(pageOffset)).coerceIn(0f, 1f)
+                                                    }
+                                                }
+                                            }
                                     ) {
-                                        // 1. Tiêu đề chương nhỏ in nghiêng tinh tế sát mép trên (chuẩn sách in giấy)
+                                        // Mặt giấy riêng cho từng trang để hiệu ứng trượt/lật mượt như sách thật
+                                        ReaderPaperBackgroundLayer(
+                                            theme = readerPrefs.paperTheme,
+                                            customImagePath = readerPrefs.customPaperBgPath,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
                                         Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(runningHeaderHeightDp)
-                                                .padding(horizontal = pageMarginDp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.Bottom
+                                            modifier = Modifier.fillMaxSize()
                                         ) {
-                                            Text(
-                                                text = chapterHeaderTitleText,
-                                                fontSize = 11.sp,
-                                                lineHeight = 14.sp,
-                                                fontFamily = activeFontFamily,
-                                                fontStyle = FontStyle.Italic,
-                                                fontWeight = FontWeight.Normal,
-                                                color = inkColor.copy(alpha = 0.48f),
-                                                textAlign = TextAlign.Center,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                                            // 1. Tiêu đề chương nhỏ in nghiêng tinh tế sát mép trên + đường kẻ mảnh (chuẩn ảnh mẫu 1)
+                                            Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(bottom = 5.dp)
-                                            )
-                                            HorizontalDivider(
-                                                thickness = 0.6.dp,
-                                                color = inkColor.copy(alpha = 0.14f)
-                                            )
-                                        }
-
-                                        // 2. Vùng nội dung chữ được chia kín từng dòng xuống sát lề dưới
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .weight(1f)
-                                                .padding(
-                                                    start = pageMarginDp,
-                                                    end = pageMarginDp,
-                                                    top = pageTopPadDp,
-                                                    bottom = pageBottomPadDp
-                                                ),
-                                            verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
-                                        ) {
-                                            if (renderedPage.isFirstPageOfChapter) {
+                                                    .height(runningHeaderHeightDp)
+                                                    .padding(horizontal = pageMarginDp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Bottom
+                                            ) {
                                                 Text(
                                                     text = chapterHeaderTitleText,
-                                                    fontSize = (fontSize + 3f).coerceAtMost(42f).sp,
-                                                    lineHeight = ((fontSize + 3f).coerceAtMost(42f) * 1.25f).sp,
-                                                    letterSpacing = readerPrefs.letterSpacingSp.sp,
+                                                    fontSize = 11.5.sp,
+                                                    lineHeight = 14.sp,
                                                     fontFamily = activeFontFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = inkColor,
+                                                    fontStyle = FontStyle.Italic,
+                                                    fontWeight = FontWeight.Normal,
+                                                    color = inkColor.copy(alpha = 0.56f),
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(bottom = 4.dp)
+                                                        .padding(bottom = 5.dp)
+                                                )
+                                                HorizontalDivider(
+                                                    thickness = 0.6.dp,
+                                                    color = inkColor.copy(alpha = 0.16f)
                                                 )
                                             }
 
-                                            renderedPage.slices.forEach { slice ->
-                                                val imageEntry = remember(slice.text) {
-                                                    ReaderMediaToken.parseImageParagraph(slice.text)
-                                                }
-                                                if (imageEntry != null) {
-                                                    ReaderInlineImageCard(
-                                                        entry = imageEntry,
-                                                        inkColor = inkColor,
+                                            // 2. Vùng nội dung chữ được chia kín từng dòng xuống sát lề dưới an toàn
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .weight(1f)
+                                                    .padding(
+                                                        start = pageMarginDp,
+                                                        end = pageMarginDp,
+                                                        top = pageTopPadDp,
+                                                        bottom = pageBottomPadDp
+                                                    ),
+                                                verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
+                                            ) {
+                                                if (renderedPage.isFirstPageOfChapter) {
+                                                    Text(
+                                                        text = chapterHeaderTitleText,
+                                                        fontSize = (fontSize + 2.5f).coerceAtMost(40f).sp,
+                                                        lineHeight = ((fontSize + 2.5f).coerceAtMost(40f) * 1.28f).sp,
+                                                        letterSpacing = readerPrefs.letterSpacingSp.sp,
                                                         fontFamily = activeFontFamily,
-                                                        onOpenZoom = { zoomedImageEntry = it },
-                                                        maxHeightDp = maxImageHeightDp
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = inkColor,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(bottom = 4.dp)
                                                     )
-                                                } else {
-                                                    val isSpeakingThis = speakingParagraphIndex == slice.paragraphIndex &&
-                                                        (isPlayingAudio || showAudioBar)
-                                                    val sliceTranslated = slice.translatedText
-                                                        ?: readerState.translatedParagraphs[slice.paragraphIndex]
-                                                    val isPendingTrans = readerPrefs.translationMode.isActive &&
-                                                        sliceTranslated == null &&
-                                                        readerState.translationStatus != ReaderTranslationStatus.AlreadyVietnamese
-                                                    ReaderParagraphBox(
-                                                        text = slice.text,
-                                                        translatedText = sliceTranslated,
-                                                        translationMode = readerPrefs.translationMode,
-                                                        isPendingTranslation = isPendingTrans,
-                                                        fontSize = fontSize,
-                                                        fontWeight = activeBodyFontWeight,
-                                                        lineHeightMultiplier = readerPrefs.lineHeightMultiplier,
-                                                        lineHeightSp = lineHeightSp,
-                                                        letterSpacingSp = letterSpacingSp,
-                                                        fontFamily = activeFontFamily,
-                                                        inkColor = inkColor,
-                                                        isParagraphStart = slice.isParagraphStart,
-                                                        firstLineIndentDp = paragraphFirstLineIndentDp,
-                                                        useFakeBold = useFakeBoldForCustomFont,
-                                                        fakeBoldTypeface = customFakeBoldTypeface,
-                                                        highlighted = isSpeakingThis,
-                                                        activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
-                                                        activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
-                                                        activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
-                                                        sliceStartCharInParagraph = slice.startCharInParagraph,
-                                                        isDarkPaper = isDarkReaderPaper,
-                                                        onClickAtCharOffset = { localOffset ->
-                                                            handleParagraphTap(
-                                                                slice.paragraphIndex,
-                                                                slice.startCharInParagraph + localOffset
-                                                            )
-                                                        },
-                                                        onLongClick = { handleParagraphLongPress(slice.paragraphIndex) },
-                                                        onPagedTapZone = { tapFraction, localOffset ->
-                                                            if (isListenModeActive) {
-                                                                // Chế độ nghe: khóa hoàn toàn chạm lật trang — chỉ nhảy giọng đọc tới đúng từ vừa chạm
+                                                }
+
+                                                renderedPage.slices.forEach { slice ->
+                                                    val imageEntry = remember(slice.text) {
+                                                        ReaderMediaToken.parseImageParagraph(slice.text)
+                                                    }
+                                                    if (imageEntry != null) {
+                                                        ReaderInlineImageCard(
+                                                            entry = imageEntry,
+                                                            inkColor = inkColor,
+                                                            fontFamily = activeFontFamily,
+                                                            onOpenZoom = { zoomedImageEntry = it },
+                                                            maxHeightDp = maxImageHeightDp
+                                                        )
+                                                    } else {
+                                                        val isSpeakingThis = speakingParagraphIndex == slice.paragraphIndex &&
+                                                            (isPlayingAudio || showAudioBar)
+                                                        val sliceTranslated = slice.translatedText
+                                                            ?: readerState.translatedParagraphs[slice.paragraphIndex]
+                                                        val isPendingTrans = readerPrefs.translationMode.isActive &&
+                                                            sliceTranslated == null &&
+                                                            readerState.translationStatus != ReaderTranslationStatus.AlreadyVietnamese
+                                                        ReaderParagraphBox(
+                                                            text = slice.text,
+                                                            translatedText = sliceTranslated,
+                                                            translationMode = readerPrefs.translationMode,
+                                                            isPendingTranslation = isPendingTrans,
+                                                            fontSize = fontSize,
+                                                            fontWeight = activeBodyFontWeight,
+                                                            lineHeightMultiplier = readerPrefs.lineHeightMultiplier,
+                                                            lineHeightSp = lineHeightSp,
+                                                            letterSpacingSp = letterSpacingSp,
+                                                            fontFamily = activeFontFamily,
+                                                            inkColor = inkColor,
+                                                            isParagraphStart = slice.isParagraphStart,
+                                                            firstLineIndentDp = paragraphFirstLineIndentDp,
+                                                            useFakeBold = useFakeBoldForCustomFont,
+                                                            fakeBoldTypeface = customFakeBoldTypeface,
+                                                            highlighted = isSpeakingThis,
+                                                            activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
+                                                            activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
+                                                            activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
+                                                            sliceStartCharInParagraph = slice.startCharInParagraph,
+                                                            isDarkPaper = isDarkReaderPaper,
+                                                            horizontalMarginPx = pageHorizontalMarginPx,
+                                                            fullViewportWidthPx = fullViewportWidthPx,
+                                                            onClickAtCharOffset = { localOffset ->
                                                                 handleParagraphTap(
                                                                     slice.paragraphIndex,
                                                                     slice.startCharInParagraph + localOffset
                                                                 )
-                                                            } else {
-                                                                // Chế độ đọc: chạm mép trái 30% lùi | mép phải 30% tiếp | giữa 40% bật/tắt menu
-                                                                when {
-                                                                    tapFraction < 0.30f -> turnToPreviousPage()
-                                                                    tapFraction > 0.70f -> turnToNextPage()
-                                                                    else -> toggleCenterChrome()
+                                                            },
+                                                            onLongClick = { handleParagraphLongPress(slice.paragraphIndex) },
+                                                            onPagedTapZone = { screenFraction, localOffset ->
+                                                                if (latestIsListenMode) {
+                                                                    // Chế độ nghe: khóa chạm lật trang — chỉ nhảy giọng đọc tới đúng từ vừa chạm
+                                                                    handleParagraphTap(
+                                                                        slice.paragraphIndex,
+                                                                        slice.startCharInParagraph + localOffset
+                                                                    )
+                                                                } else {
+                                                                    // Chế độ đọc: chạm 35% bên trái lùi 1 trang | 35% bên phải tiến 1 trang | 30% giữa bật/tắt menu
+                                                                    when {
+                                                                        screenFraction < 0.35f -> latestTurnPrev()
+                                                                        screenFraction > 0.65f -> latestTurnNext()
+                                                                        else -> latestToggleCenter()
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                    )
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1431,7 +1615,7 @@ fun BookReaderScreen(
                                 }
                             }
 
-                            // 3. Chân trang số trang in nghiêng gọn gàng sát mép dưới (chuẩn sách giấy)
+                            // 3. Chân trang số trang in nghiêng gọn gàng căn giữa sát mép dưới (chuẩn ảnh mẫu 1)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1453,7 +1637,7 @@ fun BookReaderScreen(
                                         fontFamily = activeFontFamily,
                                         fontStyle = FontStyle.Italic,
                                         fontWeight = FontWeight.Medium,
-                                        color = inkColor.copy(alpha = 0.62f),
+                                        color = inkColor.copy(alpha = 0.60f),
                                         modifier = Modifier
                                             .clickable {
                                                 val keepPlaying = isPlayingAudio
@@ -1468,7 +1652,7 @@ fun BookReaderScreen(
 
                                 Text(
                                     text = "${safePageIndex + 1} / ${pages.size.coerceAtLeast(1)}",
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     lineHeight = 14.sp,
                                     fontFamily = activeFontFamily,
                                     fontStyle = FontStyle.Italic,
@@ -1485,7 +1669,7 @@ fun BookReaderScreen(
                                         fontFamily = activeFontFamily,
                                         fontStyle = FontStyle.Italic,
                                         fontWeight = FontWeight.Medium,
-                                        color = inkColor.copy(alpha = 0.62f),
+                                        color = inkColor.copy(alpha = 0.60f),
                                         modifier = Modifier
                                             .clickable {
                                                 val keepPlaying = isPlayingAudio
@@ -1853,7 +2037,9 @@ fun BookReaderScreen(
                 onIncreaseParagraphSpacing = { onAdjustParagraphSpacing(LibraryManager.STEP_PARAGRAPH_SPACING_DP) },
                 onDecreaseLetterSpacing = { onAdjustLetterSpacing(-0.25f) },
                 onIncreaseLetterSpacing = { onAdjustLetterSpacing(0.25f) },
-                onSelectTheme = onSelectPaperTheme
+                onSelectTheme = onSelectPaperTheme,
+                onImportCustomPaperBgClick = onImportCustomPaperBgClick,
+                onClearCustomPaperBg = onClearCustomPaperBg
             )
         }
 
@@ -2549,11 +2735,11 @@ private fun ChapterTitleBlock(
         )
         Text(
             text = chapterTitle,
-            fontSize = (fontSize + 3f).coerceAtMost(50f).sp,
-            lineHeight = ((fontSize + 3f).coerceAtMost(50f) * 1.25f).sp,
+            fontSize = (fontSize + 2.5f).coerceAtMost(48f).sp,
+            lineHeight = ((fontSize + 2.5f).coerceAtMost(48f) * 1.28f).sp,
             letterSpacing = letterSpacingSp.sp,
             fontFamily = fontFamily,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             color = inkColor
         )
     }
@@ -2583,6 +2769,8 @@ private fun ReaderParagraphBox(
     activeWordEndInParagraph: Int = -1,
     sliceStartCharInParagraph: Int = 0,
     isDarkPaper: Boolean = false,
+    horizontalMarginPx: Float = 0f,
+    fullViewportWidthPx: Float = 0f,
     onClickAtCharOffset: (charOffsetInSlice: Int) -> Unit,
     onLongClick: (() -> Unit)? = null,
     onPagedTapZone: ((tapFraction: Float, charOffsetInSlice: Int) -> Unit)? = null
@@ -2735,13 +2923,14 @@ private fun ReaderParagraphBox(
         val hasVietnamese = !translatedText.isNullOrBlank()
         val viAccentColor = if (highlighted) IosBlue.copy(alpha = 0.85f) else IosBlue.copy(alpha = 0.36f)
 
-        val bilingualTapModifier = Modifier.pointerInput(Unit) {
+        val bilingualTapModifier = Modifier.pointerInput(horizontalMarginPx, fullViewportWidthPx) {
             detectTapGestures(
                 onTap = { offset ->
                     val charOffset = resolveTapCharOffset(bilingualViTextLayout, offset, translatedText.orEmpty().length)
                     if (latestOnPagedTapZone != null) {
-                        val w = size.width.coerceAtLeast(1).toFloat()
-                        latestOnPagedTapZone?.invoke((offset.x / w).coerceIn(0f, 1f), charOffset)
+                        val w = if (fullViewportWidthPx > 1f) fullViewportWidthPx else size.width.coerceAtLeast(1).toFloat()
+                        val gx = if (fullViewportWidthPx > 1f) horizontalMarginPx + offset.x else offset.x
+                        latestOnPagedTapZone?.invoke((gx / w).coerceIn(0f, 1f), charOffset)
                     } else {
                         latestOnClickAtCharOffset(charOffset)
                     }
@@ -2764,6 +2953,8 @@ private fun ReaderParagraphBox(
                     letterSpacingSp = letterSpacingSp.value,
                     inkColor = inkColor,
                     firstLineIndentDp = effectiveIndentDp,
+                    horizontalMarginPx = horizontalMarginPx,
+                    fullViewportWidthPx = fullViewportWidthPx,
                     onTapAtPosition = { fraction, _ ->
                         if (latestOnPagedTapZone != null) {
                             latestOnPagedTapZone?.invoke(fraction, 0)
@@ -2783,17 +2974,19 @@ private fun ReaderParagraphBox(
                     fontFamily = fontFamily,
                     color = inkColor,
                     style = TextStyle(
-                        textAlign = TextAlign.Justify,
+                        textAlign = TextAlign.Start,
+                        lineBreak = LineBreak.Paragraph,
                         textIndent = paragraphIndent
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(Unit) {
+                        .pointerInput(horizontalMarginPx, fullViewportWidthPx) {
                             detectTapGestures(
                                 onTap = { offset ->
                                     if (latestOnPagedTapZone != null) {
-                                        val w = size.width.coerceAtLeast(1).toFloat()
-                                        latestOnPagedTapZone?.invoke((offset.x / w).coerceIn(0f, 1f), 0)
+                                        val w = if (fullViewportWidthPx > 1f) fullViewportWidthPx else size.width.coerceAtLeast(1).toFloat()
+                                        val gx = if (fullViewportWidthPx > 1f) horizontalMarginPx + offset.x else offset.x
+                                        latestOnPagedTapZone?.invoke((gx / w).coerceIn(0f, 1f), 0)
                                     } else {
                                         latestOnClickAtCharOffset(0)
                                     }
@@ -2832,6 +3025,8 @@ private fun ReaderParagraphBox(
                             highlightStart = nativeHighlightSpan.first,
                             highlightEnd = nativeHighlightSpan.second,
                             highlightBgColor = nativeHighlightSpan.third,
+                            horizontalMarginPx = horizontalMarginPx,
+                            fullViewportWidthPx = fullViewportWidthPx,
                             onTapAtPosition = { fraction, charOffset ->
                                 if (latestOnPagedTapZone != null) {
                                     latestOnPagedTapZone?.invoke(fraction, charOffset)
@@ -2852,7 +3047,8 @@ private fun ReaderParagraphBox(
                             fontFamily = fontFamily,
                             color = viInk,
                             style = TextStyle(
-                                textAlign = TextAlign.Justify,
+                                textAlign = TextAlign.Start,
+                                lineBreak = LineBreak.Paragraph,
                                 textIndent = paragraphIndent
                             ),
                             onTextLayout = { bilingualViTextLayout = it },
@@ -2870,7 +3066,8 @@ private fun ReaderParagraphBox(
                             fontFamily = fontFamily,
                             color = viInk,
                             style = TextStyle(
-                                textAlign = TextAlign.Justify,
+                                textAlign = TextAlign.Start,
+                                lineBreak = LineBreak.Paragraph,
                                 textIndent = paragraphIndent
                             ),
                             onTextLayout = { bilingualViTextLayout = it },
@@ -2900,7 +3097,7 @@ private fun ReaderParagraphBox(
         inkColor
     }
 
-    // Font ngoài người dùng tự nhập chỉ có 1 độ đậm -> tự động bật isFakeBoldText = true khi chọn Hơi đậm/Đậm
+    // Font ngoài người dùng tự nhập chỉ có 1 độ đậm -> tự động bật isFakeBoldText = true khi chọn Đậm
     if (useFakeBold && fakeBoldTypeface != null) {
         FakeBoldNativeParagraphText(
             text = effectiveSingleText,
@@ -2913,6 +3110,8 @@ private fun ReaderParagraphBox(
             highlightStart = nativeHighlightSpan.first,
             highlightEnd = nativeHighlightSpan.second,
             highlightBgColor = nativeHighlightSpan.third,
+            horizontalMarginPx = horizontalMarginPx,
+            fullViewportWidthPx = fullViewportWidthPx,
             onTapAtPosition = { fraction, charOffset ->
                 if (latestOnPagedTapZone != null) {
                     latestOnPagedTapZone?.invoke(fraction, charOffset)
@@ -2927,13 +3126,14 @@ private fun ReaderParagraphBox(
 
     val textTapModifier = Modifier
         .fillMaxWidth()
-        .pointerInput(Unit) {
+        .pointerInput(horizontalMarginPx, fullViewportWidthPx) {
             detectTapGestures(
                 onTap = { offset ->
                     val charOffset = resolveTapCharOffset(primaryTextLayout, offset, effectiveSingleText.length)
                     if (latestOnPagedTapZone != null) {
-                        val w = size.width.coerceAtLeast(1).toFloat()
-                        latestOnPagedTapZone?.invoke((offset.x / w).coerceIn(0f, 1f), charOffset)
+                        val w = if (fullViewportWidthPx > 1f) fullViewportWidthPx else size.width.coerceAtLeast(1).toFloat()
+                        val gx = if (fullViewportWidthPx > 1f) horizontalMarginPx + offset.x else offset.x
+                        latestOnPagedTapZone?.invoke((gx / w).coerceIn(0f, 1f), charOffset)
                     } else {
                         latestOnClickAtCharOffset(charOffset)
                     }
@@ -2944,7 +3144,8 @@ private fun ReaderParagraphBox(
 
     val bodyTextStyle = remember(paragraphIndent) {
         TextStyle(
-            textAlign = TextAlign.Justify,
+            textAlign = TextAlign.Start,
+            lineBreak = LineBreak.Paragraph,
             textIndent = paragraphIndent
         )
     }
@@ -3636,9 +3837,9 @@ private fun ReaderPillVoicePickerSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 14.dp)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
             .testTag("reader_pill_voice_picker_sheet"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3647,33 +3848,33 @@ private fun ReaderPillVoicePickerSheetContent(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(29.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .background(IosBlue.copy(alpha = 0.16f))
-                        .border(1.3.dp, borderCol, CircleShape),
+                        .border(1.dp, borderCol, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RecordVoiceOver,
                         contentDescription = null,
                         tint = IosBlue,
-                        modifier = Modifier.size(14.5.dp)
+                        modifier = Modifier.size(10.dp)
                     )
                 }
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 6.dp)
+                        .padding(end = 4.dp)
                 ) {
                     Text(
                         text = "Cài đặt giọng đọc",
-                        fontSize = 14.5.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 11.5.sp,
+                        lineHeight = 13.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = primaryInk,
                         maxLines = 1,
@@ -3681,8 +3882,8 @@ private fun ReaderPillVoicePickerSheetContent(
                     )
                     Text(
                         text = "${ReaderVoiceProfile.entries.size} giọng • Hệ thống Offline",
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
+                        fontSize = 9.5.sp,
+                        lineHeight = 11.5.sp,
                         color = secondaryInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -3692,99 +3893,95 @@ private fun ReaderPillVoicePickerSheetContent(
             NeoBrutalistPressBox(
                 onClick = onClose,
                 isCircle = true,
-                shadowOffset = 1.8.dp,
-                pressDepth = 1.4.dp,
-                borderWidth = 1.3.dp,
+                shadowOffset = 1.2.dp,
+                pressDepth = 1.dp,
+                borderWidth = 1.dp,
                 containerColor = itemBg,
                 borderColor = borderCol,
                 shadowColor = shadowCol,
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(22.dp)
                     .testTag("reader_pill_voice_picker_close")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Đóng cửa sổ chọn giọng",
                     tint = primaryInk,
-                    modifier = Modifier.size(14.5.dp)
+                    modifier = Modifier.size(11.dp)
                 )
             }
         }
 
-        HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.22f))
+        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.20f))
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 360.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            if (false) {
-                Unit
-            } else {
-                ReaderVoiceProfile.entries.forEach { profile ->
-                    val selected = profile == readerPrefs.voiceProfile
-                    NeoBrutalistPressBox(
-                        onClick = { onSelectNarratorVoice(profile) },
-                        cornerRadius = 13.dp,
-                        shadowOffset = if (selected) 3.dp else 2.dp,
-                        pressDepth = 1.5.dp,
-                        borderWidth = if (selected) 1.6.dp else 1.2.dp,
-                        containerColor = if (selected) selectedBg else itemBg,
-                        borderColor = if (selected) IosBlue else borderCol,
-                        shadowColor = shadowCol,
+            ReaderVoiceProfile.entries.forEach { profile ->
+                val selected = profile == readerPrefs.voiceProfile
+                NeoBrutalistPressBox(
+                    onClick = { onSelectNarratorVoice(profile) },
+                    cornerRadius = 9.dp,
+                    shadowOffset = if (selected) 2.dp else 1.4.dp,
+                    pressDepth = 1.dp,
+                    borderWidth = if (selected) 1.3.dp else 1.dp,
+                    containerColor = if (selected) selectedBg else itemBg,
+                    borderColor = if (selected) IosBlue else borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 38.dp)
+                        .testTag("pill_voice_option_${profile.storageKey}")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .testTag("pill_voice_option_${profile.storageKey}")
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 11.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .weight(1f)
+                                .padding(end = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.5.dp)
                         ) {
-                            Column(
+                            Text(
+                                text = profile.displayName,
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (selected) IosBlue else primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (profile.isMale) "Giọng Nam • TTS Offline" else "Giọng Nữ • TTS Offline",
+                                fontSize = 9.5.sp,
+                                lineHeight = 12.sp,
+                                color = secondaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (selected) {
+                            Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(IosBlue.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = profile.displayName,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 17.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (selected) IosBlue else primaryInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Đang chọn",
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(11.dp)
                                 )
-                                Text(
-                                    text = if (profile.isMale) "Giọng Nam • TTS Offline" else "Giọng Nữ • TTS Offline",
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.5.sp,
-                                    color = secondaryInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (selected) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(IosBlue.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Đang chọn",
-                                        tint = IosBlue,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
                             }
                         }
                     }
@@ -3837,7 +4034,9 @@ private fun IosReaderAppearancePopover(
     onIncreaseParagraphSpacing: () -> Unit,
     onDecreaseLetterSpacing: () -> Unit,
     onIncreaseLetterSpacing: () -> Unit,
-    onSelectTheme: (ReaderPaperTheme) -> Unit
+    onSelectTheme: (ReaderPaperTheme) -> Unit,
+    onImportCustomPaperBgClick: () -> Unit = {},
+    onClearCustomPaperBg: () -> Unit = {}
 ) {
     val shape = RoundedCornerShape(16.dp)
     val cardBg = neoPaperSurfaceColor()
@@ -4027,7 +4226,7 @@ private fun IosReaderAppearancePopover(
                 }
             }
 
-            // 0a. Độ đậm chữ (Font Weight - đủ 5 bậc 300..700): Mảnh / Thường / Vừa / Hơi đậm / Đậm
+            // 0a. Độ đậm chữ tinh gọn đúng 3 chế độ: Mảnh (300) / Đậm vừa (400) / Đậm (600)
             val currentPreviewFamily = remember(prefs.fontId, customFonts) {
                 ReaderFontRegistry.resolveFontFamily(prefs.fontId, customFonts)
             }
@@ -4040,7 +4239,7 @@ private fun IosReaderAppearancePopover(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ReaderFontWeight.entries.forEach { weightOpt ->
@@ -4048,27 +4247,27 @@ private fun IosReaderAppearancePopover(
                         val previewWeight = ReaderFontRegistry.toComposeFontWeight(weightOpt)
                         NeoBrutalistPressBox(
                             onClick = { onSelectFontWeight(weightOpt) },
-                            cornerRadius = 8.dp,
+                            cornerRadius = 9.dp,
                             shadowOffset = 2.dp,
                             pressDepth = 1.5.dp,
-                            borderWidth = if (selected) 1.8.dp else 1.2.dp,
+                            borderWidth = if (selected) 1.8.dp else 1.3.dp,
                             containerColor = if (selected) IosBlue else trayBg,
                             borderColor = inkBorder,
                             shadowColor = hardShadow,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(32.dp)
+                                .height(34.dp)
                                 .testTag("reader_font_weight_${weightOpt.storageKey}")
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 1.dp),
+                                    .padding(horizontal = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = weightOpt.label,
-                                    fontSize = 9.5.sp,
+                                    fontSize = 11.sp,
                                     fontFamily = currentPreviewFamily,
                                     fontWeight = previewWeight,
                                     color = if (selected) Color.White else primaryInk,
@@ -4570,7 +4769,7 @@ private fun IosReaderAppearancePopover(
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
 
-            // 6. Màu nền trơn đồng nhất (không hoa văn / vân giấy, dịu mắt & tương phản cao)
+            // 6. Màu nền đọc sách (Giấy cổ điển mẫu chuẩn, Import ảnh nền riêng & các màu giấy dịu mắt)
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(
                     text = "Màu nền đọc",
@@ -4580,6 +4779,160 @@ private fun IosReaderAppearancePopover(
                 )
 
                 val deepBlackInk = Color(0xFF0D0D0D)
+
+                // Nền giấy cổ điển (Mẫu chuẩn sách in — #EAE0CC + vân sợi giấy nhẹ + viền cổ)
+                val isClassicSampleSelected = prefs.paperTheme == ReaderPaperTheme.CLASSIC_SAMPLE
+                NeoBrutalistPressBox(
+                    onClick = { onSelectTheme(ReaderPaperTheme.CLASSIC_SAMPLE) },
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = if (isClassicSampleSelected) 2.dp else 1.3.dp,
+                    containerColor = Color(0xFFEAE0CC),
+                    borderColor = if (isClassicSampleSelected) IosBlue else inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .testTag("paper_theme_classic_sample")
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_paper_mulberry_book),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = 0.34f,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Giấy cổ điển (Mẫu chuẩn)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = deepBlackInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isClassicSampleSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Đang chọn Giấy cổ điển mẫu chuẩn",
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Nút Import ảnh nền từ thư viện máy (Android Photo Picker không cần xin quyền bộ nhớ)
+                val hasCustomBg = !prefs.customPaperBgPath.isNullOrBlank()
+                val isCustomBgSelected = prefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && hasCustomBg
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NeoBrutalistPressBox(
+                        onClick = onImportCustomPaperBgClick,
+                        cornerRadius = 10.dp,
+                        shadowOffset = 2.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = if (isCustomBgSelected) 1.8.dp else 1.3.dp,
+                        containerColor = if (isCustomBgSelected) IosBlue else trayBg,
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .testTag("reader_import_custom_bg_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = "Import ảnh nền",
+                                tint = if (isCustomBgSelected) Color.White else IosBlue,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (hasCustomBg) "Đổi ảnh nền riêng" else "Import ảnh nền",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isCustomBgSelected) Color.White else primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (hasCustomBg) {
+                        if (!isCustomBgSelected) {
+                            NeoBrutalistPressBox(
+                                onClick = { onSelectTheme(ReaderPaperTheme.CUSTOM_IMAGE) },
+                                cornerRadius = 10.dp,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.5.dp,
+                                borderWidth = 1.3.dp,
+                                containerColor = trayBg,
+                                borderColor = inkBorder,
+                                shadowColor = hardShadow,
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("paper_theme_custom_image")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Dùng",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IosBlue
+                                    )
+                                }
+                            }
+                        }
+                        NeoBrutalistPressBox(
+                            onClick = onClearCustomPaperBg,
+                            cornerRadius = 10.dp,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = trayBg,
+                            borderColor = inkBorder,
+                            shadowColor = hardShadow,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("reader_clear_custom_bg_button")
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Xóa ảnh nền riêng",
+                                    tint = secondaryInk,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

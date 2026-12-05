@@ -40,9 +40,11 @@ class WdeScraperForegroundService : Service() {
                 val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Đang quét truyện Web" }
                 val detail = intent.getStringExtra(EXTRA_DETAIL).orEmpty().ifBlank { "Đang trích xuất nội dung chương…" }
                 val count = intent.getIntExtra(EXTRA_CHAPTER_COUNT, 0)
+                val targetCount = intent.getIntExtra(EXTRA_TARGET_COUNT, 0)
+                val unitLabel = intent.getStringExtra(EXTRA_UNIT_LABEL).orEmpty().ifBlank { "chương" }
                 // Clear any stale obstacle alert once scraping resumes
                 notificationManager().cancel(WDE_OBSTACLE_NOTIF_ID)
-                val notif = buildProgressNotification(title, detail, count)
+                val notif = buildProgressNotification(title, detail, count, targetCount, unitLabel)
                 startForegroundCompat(notif)
             }
 
@@ -62,10 +64,20 @@ class WdeScraperForegroundService : Service() {
                 val bookId = intent.getStringExtra(EXTRA_BOOK_ID).orEmpty()
                 val bookTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Truyện Web EPUB" }
                 val count = intent.getIntExtra(EXTRA_CHAPTER_COUNT, 0)
+                val isAppend = intent.getBooleanExtra(EXTRA_IS_APPEND, false)
+                val addedCount = intent.getIntExtra(EXTRA_ADDED_COUNT, count)
+                val unitLabel = intent.getStringExtra(EXTRA_UNIT_LABEL).orEmpty().ifBlank { "chương" }
                 notificationManager().cancel(WDE_OBSTACLE_NOTIF_ID)
                 stopForegroundCompat()
                 if (bookId.isNotBlank()) {
-                    val doneNotif = buildCompletedNotification(bookId, bookTitle, count)
+                    val doneNotif = buildCompletedNotification(
+                        bookId = bookId,
+                        bookTitle = bookTitle,
+                        chapterCount = count,
+                        isAppend = isAppend,
+                        addedCount = addedCount,
+                        unitLabel = unitLabel
+                    )
                     notificationManager().notify(WDE_COMPLETED_NOTIF_ID, doneNotif)
                 }
                 stopSelf()
@@ -120,7 +132,9 @@ class WdeScraperForegroundService : Service() {
     private fun buildProgressNotification(
         bookTitle: String,
         detail: String,
-        chapterCount: Int
+        chapterCount: Int,
+        targetCount: Int = 0,
+        unitLabel: String = "chương"
     ): Notification {
         val openBrowserPending = createMainActivityPendingIntent(
             requestCode = 5311,
@@ -137,20 +151,20 @@ class WdeScraperForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopActionLabel = if (chapterCount > 0) "Dừng & Hoàn thành" else "Thoát quét"
+        val stopActionLabel = if (chapterCount > 0) "Dừng & Lưu" else "Thoát quét"
         val stopPending = if (chapterCount > 0) {
             stopSavePending
         } else {
             createServicePendingIntent(5318, ACTION_CANCEL_AND_EXIT)
         }
 
-        val header = if (chapterCount > 0) {
-            "WDE • Đã quét $chapterCount chương"
-        } else {
-            "WDE • Đang quét truyện"
+        val header = when {
+            targetCount > 0 -> "Đang quét ẩn: $chapterCount/$targetCount $unitLabel"
+            chapterCount > 0 -> "WDE • Đã quét $chapterCount $unitLabel"
+            else -> "WDE • Đang quét truyện"
         }
 
-        return NotificationCompat.Builder(this, WDE_PROGRESS_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, WDE_PROGRESS_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(header)
             .setContentText("$bookTitle — $detail")
@@ -158,11 +172,16 @@ class WdeScraperForegroundService : Service() {
             .setContentIntent(openBrowserPending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(0, 0, true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, "Mở Web", openBrowserPending)
+            .addAction(0, "Mở lại", openBrowserPending)
             .addAction(0, stopActionLabel, stopPending)
-            .build()
+
+        if (targetCount > 0) {
+            builder.setProgress(targetCount, chapterCount.coerceIn(0, targetCount), false)
+        } else {
+            builder.setProgress(0, 0, true)
+        }
+        return builder.build()
     }
 
     private fun buildPausedForegroundNotification(reason: String, chapterCount: Int): Notification {
@@ -232,17 +251,25 @@ class WdeScraperForegroundService : Service() {
     private fun buildCompletedNotification(
         bookId: String,
         bookTitle: String,
-        chapterCount: Int
+        chapterCount: Int,
+        isAppend: Boolean = false,
+        addedCount: Int = chapterCount,
+        unitLabel: String = "chương"
     ): Notification {
         val openBookPending = createMainActivityPendingIntent(
             requestCode = 5315,
             wdeAction = WDE_NAV_OPEN_BOOK,
             bookId = bookId
         )
-        val bodyText = "Đã tạo xong EPUB \"$bookTitle\" ($chapterCount chương) và lưu vào Thư viện sách. Chạm để mở đọc ngay."
+        val titleText = if (isAppend) "Đã gộp chương mới!" else "Quét truyện hoàn tất!"
+        val bodyText = if (isAppend) {
+            "Đã gộp thêm $addedCount $unitLabel mới vào \"$bookTitle\" (tổng $chapterCount chương). Chạm để đọc tiếp ngay."
+        } else {
+            "Đã tạo xong EPUB \"$bookTitle\" ($chapterCount chương) và lưu vào Thư viện sách. Chạm để mở đọc ngay."
+        }
         return NotificationCompat.Builder(this, WDE_ALERT_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Quét truyện hoàn tất!")
+            .setContentTitle(titleText)
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
             .setContentIntent(openBookPending)
@@ -319,6 +346,10 @@ class WdeScraperForegroundService : Service() {
         const val EXTRA_TITLE = "extra_wde_title"
         const val EXTRA_DETAIL = "extra_wde_detail"
         const val EXTRA_CHAPTER_COUNT = "extra_wde_chapter_count"
+        const val EXTRA_TARGET_COUNT = "extra_wde_target_count"
+        const val EXTRA_UNIT_LABEL = "extra_wde_unit_label"
+        const val EXTRA_IS_APPEND = "extra_wde_is_append"
+        const val EXTRA_ADDED_COUNT = "extra_wde_added_count"
         const val EXTRA_BOOK_ID = "extra_wde_book_id"
 
         const val EXTRA_WDE_NAV_ACTION = "extra_wde_nav_action"
@@ -330,13 +361,17 @@ class WdeScraperForegroundService : Service() {
             context: Context,
             bookTitle: String,
             detail: String,
-            chapterCount: Int
+            chapterCount: Int,
+            targetCount: Int = 0,
+            unitLabel: String = "chương"
         ) {
             val intent = Intent(context, WdeScraperForegroundService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
                 putExtra(EXTRA_TITLE, bookTitle)
                 putExtra(EXTRA_DETAIL, detail)
                 putExtra(EXTRA_CHAPTER_COUNT, chapterCount)
+                putExtra(EXTRA_TARGET_COUNT, targetCount)
+                putExtra(EXTRA_UNIT_LABEL, unitLabel)
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
@@ -354,13 +389,19 @@ class WdeScraperForegroundService : Service() {
             context: Context,
             bookId: String,
             bookTitle: String,
-            chapterCount: Int
+            chapterCount: Int,
+            isAppend: Boolean = false,
+            addedCount: Int = chapterCount,
+            unitLabel: String = "chương"
         ) {
             val intent = Intent(context, WdeScraperForegroundService::class.java).apply {
                 action = ACTION_NOTIFY_COMPLETED
                 putExtra(EXTRA_BOOK_ID, bookId)
                 putExtra(EXTRA_TITLE, bookTitle)
                 putExtra(EXTRA_CHAPTER_COUNT, chapterCount)
+                putExtra(EXTRA_IS_APPEND, isAppend)
+                putExtra(EXTRA_ADDED_COUNT, addedCount)
+                putExtra(EXTRA_UNIT_LABEL, unitLabel)
             }
             runCatching { context.startService(intent) }
         }

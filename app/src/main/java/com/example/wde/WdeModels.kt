@@ -16,6 +16,62 @@ enum class WdeScrapePhase {
 }
 
 /**
+ * Kiểu lật trang / chuyển chương khi tự động quét trực tiếp trên màn hình WebView (PHẦN 7).
+ */
+enum class WdePageTurnMode(
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    AUTO(
+        label = "Tự động",
+        shortLabel = "Tự động",
+        subtitle = "Ưu tiên điểm đã chọn / Chương sau, dự phòng chạm cạnh phải"
+    ),
+    TAP_RIGHT_EDGE(
+        label = "Chạm cạnh phải (Đọc sách lật trang)",
+        shortLabel = "Chạm cạnh phải",
+        subtitle = "Tự động chạm cạnh phải màn hình như máy đọc sách web"
+    ),
+    CLICK_NEXT_CHAPTER(
+        label = "Bấm Chương sau",
+        shortLabel = "Bấm Chương sau",
+        subtitle = "Tìm & bấm nút/liên kết Chương sau, Next, »"
+    )
+}
+
+/**
+ * Đơn vị giới hạn số lượng muốn quét trong 1 phiên.
+ */
+enum class WdeScanUnit(
+    val label: String,
+    val titleLabel: String
+) {
+    CHAPTERS(label = "chương", titleLabel = "Chương"),
+    PAGES(label = "trang", titleLabel = "Trang")
+}
+
+/**
+ * Thông tin cuốn sách đích đã có sẵn trong Thư viện (PHẦN 1) khi dùng chức năng "Quét tiếp".
+ */
+data class WdeAppendTarget(
+    val bookId: String,
+    val bookTitle: String,
+    val existingChapterCount: Int
+)
+
+/**
+ * Cấu hình đầy đủ cho 1 phiên quét trực tiếp trên WebView (Quét mới hoặc Quét tiếp nối chương).
+ */
+data class WdeScanConfig(
+    val turnMode: WdePageTurnMode = WdePageTurnMode.AUTO,
+    val unit: WdeScanUnit = WdeScanUnit.CHAPTERS,
+    val targetCount: Int = 50,
+    val runInBackground: Boolean = false,
+    val appendTarget: WdeAppendTarget? = null
+)
+
+/**
  * Loại trang web truyện được tự động nhận diện theo thời gian thực.
  */
 enum class WdeDetectedPageType {
@@ -202,8 +258,19 @@ data class WdeSessionState(
     val savedNextTargetForHost: WdeCustomNextTarget? = null,
     val detectedStory: WdeDetectedStory? = null,
     val autoNextChapterEnabled: Boolean = false,
-    val autoNextStatusNotice: String? = null
+    val autoNextStatusNotice: String? = null,
+    val scanTurnMode: WdePageTurnMode = WdePageTurnMode.AUTO,
+    val scanUnit: WdeScanUnit = WdeScanUnit.CHAPTERS,
+    val scanTargetCount: Int = 50,
+    val appendTargetBookId: String? = null,
+    val appendTargetBookTitle: String? = null,
+    val appendExistingChapterCount: Int = 0,
+    val completedAddedChapterCount: Int = 0,
+    val isAppendCompleted: Boolean = false
 ) {
+    val isAppendSession: Boolean
+        get() = !appendTargetBookId.isNullOrBlank()
+
     val isActiveJob: Boolean
         get() = phase == WdeScrapePhase.RUNNING ||
             phase == WdeScrapePhase.PAUSED_OBSTACLE ||

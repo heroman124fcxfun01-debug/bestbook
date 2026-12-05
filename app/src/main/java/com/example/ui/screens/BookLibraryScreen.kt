@@ -562,7 +562,7 @@ fun BookLibraryScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Cài đặt chung đọc & âm thanh",
+                                        text = "Cài đặt đọc sách",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -1489,7 +1489,7 @@ fun BookLibraryScreen(
                 }
 
                 IosPrimaryButton(
-                    text = "Cài đặt chung trình đọc & âm thanh",
+                    text = "Cài đặt đọc sách",
                     height = 46.dp,
                     onClick = {
                         showFilterSheet = false

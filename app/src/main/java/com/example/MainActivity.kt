@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -93,6 +95,7 @@ import com.example.ui.screens.ReviewScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.screens.SyncSettingsScreen
 import com.example.ui.screens.WdeBrowserScreen
+import com.example.ui.screens.WdeSaveBookDialog
 import com.example.ui.screens.WdeScreen
 import com.example.ui.theme.EpubCleanAITheme
 import com.example.wde.WdeNavigationEvent
@@ -297,6 +300,14 @@ private fun EpubCleanNavHost(
     var pickedLibraryEditCoverUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var pendingExportBookSpec by remember { mutableStateOf<com.example.data.ExportableBookSpec?>(null) }
     var pendingCrashReport by remember { mutableStateOf<String?>(null) }
+
+    val customReaderBgPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            libraryViewModel.importCustomReaderBackground(uri)
+        }
+    }
 
     LaunchedEffect(Unit) {
         val savedCrash = withContext(Dispatchers.IO) {
@@ -604,11 +615,15 @@ private fun EpubCleanNavHost(
     )
 
     // Android SAF launchers cho Sao lưu (ACTION_CREATE_DOCUMENT) và Khôi phục (ACTION_OPEN_DOCUMENT) tệp .zip
+    var pendingBackupIncludeStudioData by remember { mutableStateOf(false) }
     val backupExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
         onResult = { uri ->
             if (uri != null) {
-                cloudSyncViewModel.exportBackupToUri(uri)
+                cloudSyncViewModel.exportBackupToUri(
+                    destUri = uri,
+                    includeStudioData = pendingBackupIncludeStudioData
+                )
             }
         }
     )
@@ -658,8 +673,47 @@ private fun EpubCleanNavHost(
     }
 
     val currentRoute = currentBackStackEntry?.destination?.route
+    var showGlobalWdeSaveDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(wdeState.phase, currentRoute) {
+        if (wdeState.phase != WdeScrapePhase.READY_TO_SAVE || currentRoute == ROUTE_WDE_BROWSER) {
+            showGlobalWdeSaveDialog = false
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // ==================== PHẦN 7: KHUNG WEBVIEW CHẠY ẨN (ĐẶT DƯỚI NAVHOST) ====================
+        // Kept mounted with real full-screen viewport dimensions (fillMaxSize + alpha 0f) behind
+        // NavHost so Chromium keeps JS timers, DOM layout & right-edge tap coordinates alive while
+        // the user browses Library, Cleanbook, Studio or reads a book, without intercepting touches.
+        if (wdeState.isActiveJob && currentRoute != ROUTE_WDE_BROWSER) {
+            var hiddenHost by remember { mutableStateOf<FrameLayout?>(null) }
+            DisposableEffect(Unit) {
+                onDispose {
+                    hiddenHost?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
+                }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).also { frame ->
+                        frame.isClickable = false
+                        frame.isFocusable = false
+                        hiddenHost = frame
+                        WdeScraperEngine.attachWebView(ctx, frame)
+                    }
+                },
+                update = { frame ->
+                    frame.isClickable = false
+                    frame.isFocusable = false
+                    hiddenHost = frame
+                    WdeScraperEngine.attachWebView(frame.context, frame)
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0f)
+            )
+        }
+
         NavHost(
             navController = navController,
             startDestination = ROUTE_HOME,
@@ -718,37 +772,27 @@ private fun EpubCleanNavHost(
                 }
             }
         ) {
-            AnimatedContent(
-                targetState = activeMainTab,
-                transitionSpec = {
-                    val movingForward = targetState.ordinal > initialState.ordinal
-                    val enter = slideInHorizontally(
-                        initialOffsetX = { width ->
-                            if (movingForward) (width * 0.14f).toInt() else -(width * 0.14f).toInt()
-                        },
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
-                    ) + fadeIn(
-                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-                    ) + scaleIn(
-                        initialScale = 0.975f,
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
+            val mainTabPagerState = rememberPagerState(
+                initialPage = activeMainTab.ordinal,
+                pageCount = { AppMainTab.entries.size }
+            )
+            LaunchedEffect(activeMainTab) {
+                val targetPage = activeMainTab.ordinal
+                if (mainTabPagerState.currentPage != targetPage) {
+                    mainTabPagerState.animateScrollToPage(
+                        page = targetPage,
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
                     )
-                    val exit = slideOutHorizontally(
-                        targetOffsetX = { width ->
-                            if (movingForward) -(width * 0.10f).toInt() else (width * 0.10f).toInt()
-                        },
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)
-                    ) + fadeOut(
-                        animationSpec = tween(durationMillis = 150)
-                    ) + scaleOut(
-                        targetScale = 0.975f,
-                        animationSpec = tween(durationMillis = 170)
-                    )
-                    enter togetherWith exit
-                },
-                label = "main_tab_120fps_transition"
-            ) { tab ->
-                when (tab) {
+                }
+            }
+
+            HorizontalPager(
+                state = mainTabPagerState,
+                beyondViewportPageCount = 3,
+                userScrollEnabled = false,
+                modifier = Modifier.fillMaxSize()
+            ) { pageIndex ->
+                when (AppMainTab.entries[pageIndex]) {
                     AppMainTab.CLEAN_EPUB -> {
                         MainScreen(
                             recentFiles = recentFiles,
@@ -1088,6 +1132,12 @@ private fun EpubCleanNavHost(
                 onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
                 onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
                 onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
+                onImportCustomPaperBgClick = {
+                    customReaderBgPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onClearCustomPaperBg = { libraryViewModel.clearCustomReaderBackground() },
                 onSelectScrollDirection = { dir -> libraryViewModel.selectScrollDirection(dir) },
                 onSelectHorizontalPageEffect = { effect -> libraryViewModel.selectHorizontalPageEffect(effect) },
                 onSetPageTurnSpeed = { speed -> libraryViewModel.setPageTurnSpeed(speed) },
@@ -1288,6 +1338,7 @@ private fun EpubCleanNavHost(
         composable(ROUTE_WDE_BROWSER) {
             WdeBrowserScreen(
                 wdeState = wdeState,
+                libraryBooks = libraryBooks,
                 readerPrefs = bookReaderPrefs,
                 customFonts = customFonts,
                 onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
@@ -1341,11 +1392,12 @@ private fun EpubCleanNavHost(
                     )
                 },
                 onRefreshRemoteFiles = { cloudSyncViewModel.refreshRemoteFiles() },
-                onExportBackupToDevice = {
+                onExportBackupToDevice = { includeStudioData ->
+                    pendingBackupIncludeStudioData = includeStudioData
                     backupExportLauncher.launch(cloudSyncViewModel.defaultBackupFileName())
                 },
-                onExportBackupToCloud = {
-                    cloudSyncViewModel.exportBackupToActiveCloud()
+                onExportBackupToCloud = { includeStudioData ->
+                    cloudSyncViewModel.exportBackupToActiveCloud(includeStudioData = includeStudioData)
                 },
                 onImportBackupFromDevice = {
                     backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
@@ -1354,48 +1406,14 @@ private fun EpubCleanNavHost(
         }
         }
 
-        // ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
+        // ==================== PHẦN 7: THANH TRẠNG THÁI CHẠY ẨN & LƯU SÁCH TOÀN CỤC ====================
 
-        // Invisible full-viewport WebView host keeping Chromium layout, JS & touch targets intact while WDE scrapes in background
-        if (wdeState.phase == WdeScrapePhase.RUNNING && currentRoute != ROUTE_WDE_BROWSER) {
-            var hiddenHost by remember { mutableStateOf<FrameLayout?>(null) }
-            DisposableEffect(Unit) {
-                onDispose {
-                    hiddenHost?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .size(0.dp)
-                    .alpha(0f)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).also { frame ->
-                            frame.visibility = android.view.View.INVISIBLE
-                            frame.isClickable = false
-                            frame.isFocusable = false
-                            hiddenHost = frame
-                            WdeScraperEngine.attachWebView(ctx, frame)
-                        }
-                    },
-                    update = { frame ->
-                        frame.visibility = android.view.View.INVISIBLE
-                        frame.isClickable = false
-                        frame.isFocusable = false
-                        hiddenHost = frame
-                        WdeScraperEngine.attachWebView(frame.context, frame)
-                    },
-                    modifier = Modifier.requiredSize(390.dp, 844.dp)
-                )
-            }
-        }
-
-        // Persistent floating WDE banner when running in background, paused on obstacle, or newly completed
+        // Persistent floating WDE banner when running in background, paused on obstacle, ready to save, or newly completed
         val showWdeFloatingBanner = currentRoute != ROUTE_WDE_BROWSER && (
             (wdeState.phase == WdeScrapePhase.RUNNING && wdeState.isRunningInBackground) ||
                 wdeState.phase == WdeScrapePhase.BUILDING_EPUB ||
                 wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE ||
+                (wdeState.phase == WdeScrapePhase.READY_TO_SAVE && wdeState.scrapedChapterCount > 0) ||
                 (wdeState.phase == WdeScrapePhase.COMPLETED && !wdeState.completedBookId.isNullOrBlank())
             )
         val hasAudioBannerVisible = audioPlaybackState.hasActiveSession && currentRoute != ROUTE_BOOK_READER
@@ -1425,10 +1443,21 @@ private fun EpubCleanNavHost(
                         launchSingleTop = true
                     }
                 },
+                onOpenSaveDialog = {
+                    showGlobalWdeSaveDialog = true
+                },
                 onStopAndFinish = {
-                    WdeScraperEngine.stopAndBuildEpub(context)
+                    if (wdeState.isAppendSession) {
+                        WdeScraperEngine.stopAndBuildEpub(context)
+                    } else if (wdeState.scrapedChapterCount > 0) {
+                        WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                        showGlobalWdeSaveDialog = true
+                    } else {
+                        WdeScraperEngine.cancelAndExitScraping(context)
+                    }
                 },
                 onCancelAndExit = {
+                    showGlobalWdeSaveDialog = false
                     WdeScraperEngine.cancelAndExitScraping(context)
                 },
                 onOpenCompletedBook = { bookId ->
@@ -1440,7 +1469,44 @@ private fun EpubCleanNavHost(
                     }
                 },
                 onDismiss = {
-                    WdeScraperEngine.dismissBannerOrCompleted()
+                    if (wdeState.phase == WdeScrapePhase.READY_TO_SAVE) {
+                        showGlobalWdeSaveDialog = false
+                        WdeScraperEngine.dismissReadyToSaveDialog()
+                    } else {
+                        WdeScraperEngine.dismissBannerOrCompleted()
+                    }
+                }
+            )
+        }
+
+        // Global Save Book Dialog when a background new-book scrape finishes outside WdeBrowserScreen
+        if (showGlobalWdeSaveDialog &&
+            currentRoute != ROUTE_WDE_BROWSER &&
+            wdeState.phase == WdeScrapePhase.READY_TO_SAVE &&
+            wdeState.scrapedChapterCount > 0
+        ) {
+            val detected = wdeState.detectedStory
+            WdeSaveBookDialog(
+                initialTitle = wdeState.bookTitle.ifBlank { detected?.bookTitle.orEmpty() },
+                initialAuthor = wdeState.bookAuthor.ifBlank { detected?.author.orEmpty() },
+                initialGenre = wdeState.bookGenre.ifBlank { detected?.genre.orEmpty() },
+                initialCoverUrl = wdeState.bookCoverUrl.ifBlank { detected?.coverUrl.orEmpty() },
+                chapterCount = wdeState.scrapedChapterCount,
+                onDismiss = {
+                    showGlobalWdeSaveDialog = false
+                    WdeScraperEngine.dismissReadyToSaveDialog()
+                },
+                onConfirmSave = { title, author, genre, coverChoice, webCoverBytes, customCoverUri ->
+                    showGlobalWdeSaveDialog = false
+                    WdeScraperEngine.saveCollectedBookToLibrary(
+                        context = context,
+                        title = title,
+                        author = author,
+                        genre = genre,
+                        coverChoice = coverChoice,
+                        webCoverBytes = webCoverBytes,
+                        customCoverUri = customCoverUri
+                    )
                 }
             )
         }
@@ -1541,12 +1607,13 @@ private fun EpubCleanNavHost(
 
     // ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, nền vân giấy, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
 
-    // Library General Reading & Audio Settings Sheet (2 side-by-side iOS pills)
+    // Cài đặt đọc sách chung (đồng bộ 1-1 với menu + trong màn hình đọc sách, áp dụng cho tất cả sách)
     if (showLibraryReaderSettingsSheet) {
         LibraryReaderGeneralSettingsSheet(
             readerPrefs = bookReaderPrefs,
             customFonts = customFonts,
             onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
+            onSelectFontWeight = { weight -> libraryViewModel.selectReaderFontWeight(weight) },
             onImportFontClick = {
                 fontImportLauncher.launch(
                     arrayOf(
@@ -1560,21 +1627,28 @@ private fun EpubCleanNavHost(
                 )
             },
             onDeleteCustomFont = { fontId -> libraryViewModel.deleteCustomFont(fontId) },
+            onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
+            onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
+            onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
+            onImportCustomPaperBgClick = {
+                customReaderBgPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onClearCustomPaperBg = { libraryViewModel.clearCustomReaderBackground() },
+            onAdjustPageMargin = { delta -> libraryViewModel.adjustPageMargin(delta) },
+            onSetTopMargin = { value -> libraryViewModel.setTopMarginDp(value) },
+            onAdjustTopMargin = { delta -> libraryViewModel.adjustTopMarginDp(delta) },
+            onSetBottomMargin = { value -> libraryViewModel.setBottomMarginDp(value) },
+            onAdjustBottomMargin = { delta -> libraryViewModel.adjustBottomMarginDp(delta) },
+            onAdjustLineHeight = { delta -> libraryViewModel.adjustLineHeightMultiplier(delta) },
+            onSetParagraphSpacing = { value -> libraryViewModel.setParagraphSpacingDp(value) },
+            onAdjustParagraphSpacing = { delta -> libraryViewModel.adjustParagraphSpacingDp(delta) },
+            onAdjustLetterSpacing = { delta -> libraryViewModel.adjustLetterSpacing(delta) },
             onSelectScrollDirection = { dir -> libraryViewModel.selectScrollDirection(dir) },
             onSelectHorizontalPageEffect = { effect -> libraryViewModel.selectHorizontalPageEffect(effect) },
             onSetPageTurnSpeed = { speed -> libraryViewModel.setPageTurnSpeed(speed) },
             onResetPageTurnSpeed = { libraryViewModel.resetPageTurnSpeed() },
-            onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
-            onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
-            onAdjustPageMargin = { delta -> libraryViewModel.adjustPageMargin(delta) },
-            onAdjustLineHeight = { delta -> libraryViewModel.adjustLineHeightMultiplier(delta) },
-            onSelectNarratorVoice = { profile -> libraryViewModel.selectNarratorVoice(profile) },
-            customAmbientTracks = customAmbientTracks,
-            onImportCustomAmbientClick = { ambientImportLauncher.launch(arrayOf("audio/*")) },
-            onSelectCustomAmbient = { id -> libraryViewModel.selectCustomAmbientTrack(id) },
-            onDeleteCustomAmbient = { id -> libraryViewModel.deleteCustomAmbientTrack(id) },
-            onSelectAmbientSound = { track -> libraryViewModel.selectAmbientSound(track) },
-            onToggleAutoPlayAmbient = { enabled -> libraryViewModel.setAutoPlayAmbientWithAudio(enabled) },
             onDismiss = { showLibraryReaderSettingsSheet = false }
         )
     }

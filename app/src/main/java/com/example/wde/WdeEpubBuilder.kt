@@ -10,11 +10,20 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+
+data class AppendEpubResult(
+    val epubFile: File,
+    val previousChapterCount: Int,
+    val addedChapterCount: Int,
+    val totalChapterCount: Int
+)
 
 /**
  * Đóng gói danh sách các chương truyện thành tệp EPUB chuẩn (EPUB 2/3 hybrid)
  * kèm Mục lục đầy đủ (toc.ncx + nav.xhtml), ảnh bìa (tùy chọn), thể loại và CSS trình bày sách in.
+ * Hỗ trợ nối thêm chương mới trực tiếp vào cuối tệp `.epub` sẵn có mà giữ nguyên toàn bộ chương & tài nguyên cũ.
  */
 object WdeEpubBuilder {
 
@@ -59,23 +68,7 @@ object WdeEpubBuilder {
             writeDeflatedText(
                 zos,
                 "OEBPS/style.css",
-                """body {
-  font-family: serif;
-  line-height: 1.65;
-  margin: 1em;
-}
-h1.chapter-heading {
-  font-size: 1.35em;
-  font-weight: bold;
-  text-align: center;
-  margin: 1.2em 0 1em 0;
-}
-p {
-  text-indent: 1.2em;
-  margin: 0 0 0.7em 0;
-  text-align: justify;
-}
-"""
+                DEFAULT_EPUB_CSS
             )
 
             // 3b. Optional embedded cover image (OEBPS/Images/cover.jpg)
@@ -127,7 +120,316 @@ p {
         return outputFile
     }
 
-    private fun buildChapterXhtml(title: String, paragraphs: List<String>): String {
+    /**
+     * PHẦN 4: Giải nén tệp `.epub` hiện có, giữ nguyên toàn bộ chương cũ, ảnh bìa & tài nguyên,
+     * chèn nối tiếp các chương mới (`chap_0051.xhtml`, `chap_0052.xhtml`...) vào cuối sách,
+     * cập nhật đầy đủ `content.opf` (manifest + spine), `toc.ncx` và `nav.xhtml`, rồi đóng gói lại an toàn.
+     */
+    fun appendChaptersToEpub(
+        epubFile: File,
+        newChapters: List<WdeScrapedChapter>
+    ): AppendEpubResult {
+        require(epubFile.isFile && epubFile.length() > 0L) { "Tệp EPUB đích không tồn tại hoặc bị trống." }
+        require(newChapters.isNotEmpty()) { "Không có chương mới để nối vào EPUB." }
+
+        val isoTimestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date())
+
+        val tempOut = File(epubFile.parentFile ?: epubFile.absoluteFile.parentFile, "${epubFile.name}.append_${System.currentTimeMillis()}.tmp")
+
+        try {
+            var previousChapterCount = 0
+            ZipFile(epubFile).use { zip ->
+                val allEntryNames = mutableSetOf<String>()
+                val entriesList = zip.entries().toList()
+                for (entry in entriesList) {
+                    allEntryNames.add(entry.name)
+                }
+
+                // 1. Tìm đường dẫn file content.opf từ META-INF/container.xml
+                val containerXml = zip.getEntry("META-INF/container.xml")?.let {
+                    zip.getInputStream(it).bufferedReader(Charsets.UTF_8).use { r -> r.readText() }
+                }.orEmpty()
+                val opfPathFromContainer = Regex("""full-path\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(containerXml)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.trim()
+                    ?.trimStart('/')
+                val opfPath = when {
+                    !opfPathFromContainer.isNullOrBlank() && zip.getEntry(opfPathFromContainer) != null -> opfPathFromContainer
+                    zip.getEntry("OEBPS/content.opf") != null -> "OEBPS/content.opf"
+                    else -> entriesList.firstOrNull { it.name.endsWith(".opf", ignoreCase = true) }?.name
+                        ?: throw IllegalStateException("Không tìm thấy content.opf bên trong tệp EPUB.")
+                }
+                val opfDir = if (opfPath.contains('/')) opfPath.substringBeforeLast('/') + "/" else ""
+                val opfContent = zip.getInputStream(zip.getEntry(opfPath)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+
+                // 2. Đếm số chương hiện có trong <spine> và thu thập danh sách ID đã tồn tại để tránh trùng
+                val existingItemRefs = Regex("""<itemref\b[^>]*>""", RegexOption.IGNORE_CASE)
+                    .findAll(opfContent)
+                    .count()
+                previousChapterCount = existingItemRefs
+                val existingIds = Regex("""\bid\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(opfContent)
+                    .map { it.groupValues[1] }
+                    .toMutableSet()
+
+                // Tìm tệp CSS sẵn có trong cùng thư mục OPF (nếu có) hoặc thêm wde_append_style.css
+                val cssHrefMatch = Regex(
+                    """<item\b[^>]*media-type\s*=\s*["']text/css["'][^>]*href\s*=\s*["']([^"']+)["']|<item\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*media-type\s*=\s*["']text/css["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(opfContent)
+                val existingCssHref = cssHrefMatch?.let { m ->
+                    m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                }
+                val resolvedCssHref = existingCssHref?.takeIf { it.isNotBlank() } ?: "wde_append_style.css"
+                val needAddCssEntry = existingCssHref.isNullOrBlank() && "${opfDir}wde_append_style.css" !in allEntryNames
+                var cssManifestItemId: String? = null
+                if (needAddCssEntry) {
+                    var cid = "wde_append_css"
+                    var suffix = 1
+                    while (cid in existingIds) {
+                        cid = "wde_append_css_$suffix"
+                        suffix++
+                    }
+                    existingIds.add(cid)
+                    cssManifestItemId = cid
+                }
+
+                // 3. Tạo danh sách chương mới đánh số nối tiếp sau chương cuối cùng (VD: chap_0051.xhtml...)
+                val appendedItems = mutableListOf<Triple<String, String, String>>() // (id, hrefRelativeToOpf, title)
+                val newChapterEntryMap = LinkedHashMap<String, String>() // (zipPath -> xhtml)
+                var nextNum = previousChapterCount + 1
+                for (chap in newChapters) {
+                    var id = "chap_%04d".format(nextNum)
+                    var href = "chap_%04d.xhtml".format(nextNum)
+                    while (id in existingIds || "$opfDir$href" in allEntryNames) {
+                        nextNum++
+                        id = "chap_%04d".format(nextNum)
+                        href = "chap_%04d.xhtml".format(nextNum)
+                    }
+                    existingIds.add(id)
+                    allEntryNames.add("$opfDir$href")
+
+                    val title = chap.title.trim().ifBlank { "Chương $nextNum" }
+                    val xhtml = buildChapterXhtml(
+                        title = title,
+                        paragraphs = chap.paragraphs,
+                        stylesheetHref = resolvedCssHref
+                    )
+                    appendedItems.add(Triple(id, href, title))
+                    newChapterEntryMap["$opfDir$href"] = xhtml
+                    nextNum++
+                }
+
+                // 4. Cập nhật content.opf (manifest + spine + dcterms:modified)
+                val manifestInsert = StringBuilder()
+                if (needAddCssEntry && cssManifestItemId != null) {
+                    manifestInsert.append("    <item id=\"$cssManifestItemId\" href=\"$resolvedCssHref\" media-type=\"text/css\"/>\n")
+                }
+                val spineInsert = StringBuilder()
+                for ((id, href, _) in appendedItems) {
+                    manifestInsert.append("    <item id=\"$id\" href=\"$href\" media-type=\"application/xhtml+xml\"/>\n")
+                    spineInsert.append("    <itemref idref=\"$id\"/>\n")
+                }
+
+                var updatedOpf = insertBeforeLastTag(opfContent, "</manifest>", manifestInsert.toString())
+                updatedOpf = insertBeforeLastTag(updatedOpf, "</spine>", spineInsert.toString())
+                updatedOpf = updatedOpf.replace(
+                    Regex("""(<meta\b[^>]*property\s*=\s*["']dcterms:modified["'][^>]*>)[^<]*(</meta>)""", RegexOption.IGNORE_CASE),
+                    "$1$isoTimestamp$2"
+                )
+
+                // 5. Cập nhật toc.ncx (nếu tồn tại trong EPUB)
+                val ncxHref = findManifestHref(opfContent, mediaType = "application/x-dtbncx+xml")
+                    ?: if (zip.getEntry("${opfDir}toc.ncx") != null) "toc.ncx" else null
+                val ncxPath = ncxHref?.let { resolveRelativeZipPath(opfDir, it) }
+                    ?.takeIf { zip.getEntry(it) != null }
+                val updatedNcx = ncxPath?.let { path ->
+                    val rawNcx = zip.getInputStream(zip.getEntry(path)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val maxPlayOrder = Regex("""playOrder\s*=\s*["'](\d+)["']""", RegexOption.IGNORE_CASE)
+                        .findAll(rawNcx)
+                        .mapNotNull { it.groupValues[1].toIntOrNull() }
+                        .maxOrNull()
+                        ?: previousChapterCount
+                    val ncxDir = if (path.contains('/')) path.substringBeforeLast('/') + "/" else ""
+                    val navPoints = StringBuilder()
+                    appendedItems.forEachIndexed { idx, (_, href, title) ->
+                        val order = maxPlayOrder + idx + 1
+                        val relativeSrc = relativizePath(fromDir = ncxDir, targetPath = "$opfDir$href")
+                        navPoints.append(
+                            """    <navPoint id="navPoint-append-$order" playOrder="$order">
+      <navLabel><text>${escapeXml(title)}</text></navLabel>
+      <content src="$relativeSrc"/>
+    </navPoint>
+"""
+                        )
+                    }
+                    insertBeforeLastTag(rawNcx, "</navMap>", navPoints.toString())
+                }
+
+                // 6. Cập nhật nav.xhtml (EPUB 3 TOC, nếu tồn tại trong EPUB)
+                val navHref = findNavManifestHref(opfContent)
+                    ?: if (zip.getEntry("${opfDir}nav.xhtml") != null) "nav.xhtml" else null
+                val navPath = navHref?.let { resolveRelativeZipPath(opfDir, it) }
+                    ?.takeIf { zip.getEntry(it) != null }
+                val updatedNav = navPath?.let { path ->
+                    val rawNav = zip.getInputStream(zip.getEntry(path)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val navDir = if (path.contains('/')) path.substringBeforeLast('/') + "/" else ""
+                    val liItems = StringBuilder()
+                    for ((_, href, title) in appendedItems) {
+                        val relHref = relativizePath(fromDir = navDir, targetPath = "$opfDir$href")
+                        liItems.append("      <li><a href=\"").append(relHref).append("\">")
+                            .append(escapeXml(title)).append("</a></li>\n")
+                    }
+                    insertIntoTocOrderedList(rawNav, liItems.toString())
+                }
+
+                // 7. Ghi lại toàn bộ tệp EPUB mới (mimetype đầu tiên STORED, giữ nguyên toàn bộ tài nguyên cũ)
+                val replacedPaths = buildSet {
+                    add("mimetype")
+                    add(opfPath)
+                    if (ncxPath != null && updatedNcx != null) add(ncxPath)
+                    if (navPath != null && updatedNav != null) add(navPath)
+                }
+
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOut))).use { zos ->
+                    writeStoredEntry(zos, "mimetype", "application/epub+zip".toByteArray(Charsets.US_ASCII))
+
+                    for (entry in entriesList) {
+                        if (entry.isDirectory || entry.name in replacedPaths) continue
+                        val rawBytes = zip.getInputStream(entry).use { it.readBytes() }
+                        writeDeflatedBytes(zos, entry.name, rawBytes)
+                    }
+
+                    if (needAddCssEntry) {
+                        writeDeflatedText(zos, "$opfDir$resolvedCssHref", DEFAULT_EPUB_CSS)
+                    }
+
+                    for ((zipPath, xhtml) in newChapterEntryMap) {
+                        writeDeflatedText(zos, zipPath, xhtml)
+                    }
+
+                    if (ncxPath != null && updatedNcx != null) {
+                        writeDeflatedText(zos, ncxPath, updatedNcx)
+                    }
+                    if (navPath != null && updatedNav != null) {
+                        writeDeflatedText(zos, navPath, updatedNav)
+                    }
+                    writeDeflatedText(zos, opfPath, updatedOpf)
+                }
+            }
+
+            if (!tempOut.isFile || tempOut.length() <= 0L) {
+                throw IllegalStateException("Đóng gói lại tệp EPUB sau khi nối chương thất bại.")
+            }
+
+            if (epubFile.exists()) epubFile.delete()
+            if (!tempOut.renameTo(epubFile)) {
+                tempOut.copyTo(epubFile, overwrite = true)
+                tempOut.delete()
+            }
+
+            return AppendEpubResult(
+                epubFile = epubFile,
+                previousChapterCount = previousChapterCount,
+                addedChapterCount = newChapters.size,
+                totalChapterCount = previousChapterCount + newChapters.size
+            )
+        } catch (t: Throwable) {
+            runCatching { tempOut.delete() }
+            throw t
+        }
+    }
+
+    private fun insertBeforeLastTag(xml: String, closingTag: String, insertion: String): String {
+        val idx = xml.lastIndexOf(closingTag, ignoreCase = true)
+        return if (idx >= 0) {
+            xml.substring(0, idx) + insertion + xml.substring(idx)
+        } else {
+            xml
+        }
+    }
+
+    private fun insertIntoTocOrderedList(navXhtml: String, liInsertion: String): String {
+        val navOpenIdx = Regex("""<nav\b[^>]*epub:type\s*=\s*["'][^"']*\btoc\b[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
+            .find(navXhtml)?.range?.first ?: 0
+        val navCloseIdx = navXhtml.indexOf("</nav>", startIndex = navOpenIdx, ignoreCase = true)
+            .takeIf { it > navOpenIdx } ?: navXhtml.length
+        val tocRegion = navXhtml.substring(navOpenIdx, navCloseIdx)
+        val lastOlCloseInToc = tocRegion.lastIndexOf("</ol>", ignoreCase = true)
+        return if (lastOlCloseInToc >= 0) {
+            val absolutePos = navOpenIdx + lastOlCloseInToc
+            navXhtml.substring(0, absolutePos) + liInsertion + navXhtml.substring(absolutePos)
+        } else {
+            insertBeforeLastTag(navXhtml, "</ol>", liInsertion)
+        }
+    }
+
+    private fun findManifestHref(opfContent: String, mediaType: String): String? {
+        val itemRegex = Regex("""<item\b[^>]*>""", RegexOption.IGNORE_CASE)
+        for (m in itemRegex.findAll(opfContent)) {
+            val tag = m.value
+            if (tag.contains(mediaType, ignoreCase = true)) {
+                val href = Regex("""\bhref\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(tag)?.groupValues?.getOrNull(1)?.trim()
+                if (!href.isNullOrBlank()) return href
+            }
+        }
+        return null
+    }
+
+    private fun findNavManifestHref(opfContent: String): String? {
+        val itemRegex = Regex("""<item\b[^>]*>""", RegexOption.IGNORE_CASE)
+        for (m in itemRegex.findAll(opfContent)) {
+            val tag = m.value
+            val hasNavProp = Regex("""\bproperties\s*=\s*["'][^"']*\bnav\b[^"']*["']""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(tag)
+            if (hasNavProp) {
+                val href = Regex("""\bhref\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(tag)?.groupValues?.getOrNull(1)?.trim()
+                if (!href.isNullOrBlank()) return href
+            }
+        }
+        return null
+    }
+
+    private fun resolveRelativeZipPath(baseDir: String, relativeHref: String): String {
+        val cleanHref = relativeHref.substringBefore('#').trim()
+        if (cleanHref.startsWith("/")) return cleanHref.trimStart('/')
+        val combined = "$baseDir$cleanHref"
+        val parts = ArrayList<String>()
+        for (segment in combined.split('/')) {
+            when (segment) {
+                "", "." -> continue
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts.add(segment)
+            }
+        }
+        return parts.joinToString("/")
+    }
+
+    private fun relativizePath(fromDir: String, targetPath: String): String {
+        if (fromDir.isEmpty()) return targetPath
+        if (targetPath.startsWith(fromDir)) return targetPath.removePrefix(fromDir)
+        val fromParts = fromDir.trimEnd('/').split('/').filter { it.isNotEmpty() }
+        val targetParts = targetPath.split('/').filter { it.isNotEmpty() }
+        var common = 0
+        while (common < fromParts.size && common < targetParts.size && fromParts[common] == targetParts[common]) {
+            common++
+        }
+        val ups = List(fromParts.size - common) { ".." }
+        val rest = targetParts.drop(common)
+        return (ups + rest).joinToString("/")
+    }
+
+    private fun buildChapterXhtml(
+        title: String,
+        paragraphs: List<String>,
+        stylesheetHref: String = "style.css"
+    ): String {
         val sb = StringBuilder(2048)
         sb.append(
             """<?xml version="1.0" encoding="utf-8"?>
@@ -136,7 +438,7 @@ p {
 <head>
   <meta charset="utf-8"/>
   <title>${escapeXml(title)}</title>
-  <link rel="stylesheet" type="text/css" href="style.css"/>
+  <link rel="stylesheet" type="text/css" href="${escapeXml(stylesheetHref)}"/>
 </head>
 <body>
   <h1 class="chapter-heading">${escapeXml(title)}</h1>
@@ -150,6 +452,24 @@ p {
         sb.append("</body>\n</html>\n")
         return sb.toString()
     }
+
+    private const val DEFAULT_EPUB_CSS = """body {
+  font-family: serif;
+  line-height: 1.65;
+  margin: 1em;
+}
+h1.chapter-heading {
+  font-size: 1.35em;
+  font-weight: bold;
+  text-align: center;
+  margin: 1.2em 0 1em 0;
+}
+p {
+  text-indent: 1.2em;
+  margin: 0 0 0.7em 0;
+  text-align: justify;
+}
+"""
 
     private fun buildNavXhtml(
         bookTitle: String,

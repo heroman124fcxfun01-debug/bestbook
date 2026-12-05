@@ -73,6 +73,7 @@ import com.example.ui.components.DropboxProviderDialog
 import com.example.ui.components.GoogleDriveProviderDialog
 import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.Ios3DSurfacePillButton
+import com.example.ui.components.IosFloatingDialog
 import com.example.ui.components.IosPrimaryButton
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.WebDavProviderDialog
@@ -118,12 +119,14 @@ fun SyncSettingsScreen(
     onSyncNow: () -> Unit,
     onSyncProgressOnly: () -> Unit,
     onRefreshRemoteFiles: () -> Unit,
-    onExportBackupToDevice: () -> Unit = {},
-    onExportBackupToCloud: () -> Unit = {},
+    onExportBackupToDevice: (includeStudioData: Boolean) -> Unit = {},
+    onExportBackupToCloud: (includeStudioData: Boolean) -> Unit = {},
     onImportBackupFromDevice: () -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
     var openedDialogProvider by remember { mutableStateOf<CloudProviderType?>(null) }
+    // null = ẩn; "device" = xuất ra bộ nhớ máy; "cloud" = đẩy lên đám mây đang kết nối
+    var pendingBackupExportTarget by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(uiState.activeProvider) {
         if (uiState.activeProvider != CloudProviderType.NONE) {
@@ -132,7 +135,9 @@ fun SyncSettingsScreen(
     }
 
     BackHandler {
-        if (openedDialogProvider != null) {
+        if (pendingBackupExportTarget != null) {
+            pendingBackupExportTarget = null
+        } else if (openedDialogProvider != null) {
             openedDialogProvider = null
         } else {
             onBack()
@@ -240,8 +245,8 @@ fun SyncSettingsScreen(
                 // 2b. Full User-Data Backup & Restore (.zip) Card — Minimalist iPhone Pill Style
                 BackupAndRestoreZipCard(
                     uiState = uiState,
-                    onExportToDevice = onExportBackupToDevice,
-                    onExportToCloud = onExportBackupToCloud,
+                    onExportToDevice = { pendingBackupExportTarget = "device" },
+                    onExportToCloud = { pendingBackupExportTarget = "cloud" },
                     onImportFromDevice = onImportBackupFromDevice
                 )
 
@@ -413,6 +418,166 @@ fun SyncSettingsScreen(
         }
 
         else -> Unit
+    }
+
+    // Hộp thoại xác nhận xuất bản sao lưu (.zip): tùy chọn có xuất kèm dữ liệu Studio hay không
+    val exportTarget = pendingBackupExportTarget
+    if (exportTarget != null) {
+        BackupExportStudioConfirmDialog(
+            isCloudTarget = exportTarget == "cloud",
+            cloudProviderName = uiState.activeProvider.displayName,
+            onExportSettingsOnly = {
+                pendingBackupExportTarget = null
+                if (exportTarget == "cloud") {
+                    onExportBackupToCloud(false)
+                } else {
+                    onExportBackupToDevice(false)
+                }
+            },
+            onExportFullWithStudio = {
+                pendingBackupExportTarget = null
+                if (exportTarget == "cloud") {
+                    onExportBackupToCloud(true)
+                } else {
+                    onExportBackupToDevice(true)
+                }
+            },
+            onDismiss = { pendingBackupExportTarget = null }
+        )
+    }
+}
+
+@Composable
+private fun BackupExportStudioConfirmDialog(
+    isCloudTarget: Boolean,
+    cloudProviderName: String,
+    onExportSettingsOnly: () -> Unit,
+    onExportFullWithStudio: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    IosFloatingDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .testTag("backup_export_studio_confirm_dialog"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(IosGreen.copy(alpha = 0.16f))
+                        .border(1.3.dp, neoInkBorderColor(), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = IosGreen,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isCloudTarget) {
+                            "Xuất sao lưu lên $cloudProviderName"
+                        } else {
+                            "Tùy chọn xuất sao lưu (.zip)"
+                        },
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Chọn gói dữ liệu bạn muốn đóng gói",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(neoSecondaryPaperColor())
+                    .border(1.2.dp, neoInkBorderColor().copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = "Bạn có muốn xuất kèm dữ liệu Studio (model VieNeu-TTS đã tải và các giọng tự tạo) không?",
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            // Lựa chọn 1: Chỉ xuất cài đặt & tiến độ (tệp gọn nhẹ)
+            Ios3DSurfacePillButton(
+                text = "Chỉ xuất cài đặt & tiến độ",
+                height = 46.dp,
+                onClick = onExportSettingsOnly,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("backup_export_settings_only_button"),
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Description,
+                        contentDescription = null,
+                        tint = IosBlue,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            )
+            Text(
+                text = "Gọn nhẹ: gồm sách, toàn bộ cài đặt đọc/nghe, ảnh nền, từ điển & tiến độ. Không nén model và giọng Studio.",
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+
+            // Lựa chọn 2: Xuất trọn gói cả dữ liệu Studio
+            IosPrimaryButton(
+                text = "Xuất trọn gói cả dữ liệu Studio",
+                height = 46.dp,
+                onClick = onExportFullWithStudio,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("backup_export_full_studio_button"),
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            )
+            Text(
+                text = "Đầy đủ 100%: gồm thêm toàn bộ tệp model VieNeu-TTS đã tải, cấu hình & các giọng tự tạo để dùng ngay khi nhập sang máy khác.",
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+
+            Ios3DSurfacePillButton(
+                text = "Hủy",
+                height = 40.dp,
+                recessed = true,
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("backup_export_cancel_button")
+            )
+        }
     }
 }
 
@@ -586,7 +751,7 @@ private fun BackupAndRestoreZipCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Gồm sách, giọng cá nhân, từ điển CleanBook, Sửa cách đọc & cài đặt (không nén model ONNX gốc)",
+                        text = "Sao lưu 100% cài đặt đọc/nghe, sách, tiến độ, từ điển & tùy chọn kèm trọn bộ dữ liệu Studio",
                         fontSize = 11.sp,
                         lineHeight = 14.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

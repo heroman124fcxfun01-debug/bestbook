@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -8,6 +9,13 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -94,13 +102,19 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookCollection
@@ -121,6 +135,7 @@ import com.example.ui.components.LibraryImportFlowDialogs
 import com.example.ui.components.LibraryInfoStatsDialog
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.NeoLiquidGlassDropletPill
 import com.example.ui.components.NeoPaperStackContainer
 import com.example.ui.components.PickCollectionForBookDialog
 import com.example.ui.components.TwoTapDeleteMenuItem
@@ -174,6 +189,12 @@ private data class LibraryGroupDrillDown(
     val books: List<LibraryBook>
 )
 
+private data class LibraryTabViewKey(
+    val filter: LibraryFilterMode,
+    val collectionId: String?,
+    val drillTitle: String?
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookLibraryScreen(
@@ -198,6 +219,7 @@ fun BookLibraryScreen(
     onSaveNewCopyClick: () -> Unit = {},
     onDismissImportFlow: () -> Unit = {},
     onOpenBook: (LibraryBook) -> Unit,
+    onBookCardOriginCaptured: (TransformOrigin) -> Unit = {},
     onDeleteBook: (String) -> Unit,
     onDeleteBooks: (Set<String>) -> Unit = { ids -> ids.forEach(onDeleteBook) },
     onCreateCollection: (String) -> Unit,
@@ -224,6 +246,7 @@ fun BookLibraryScreen(
     onDismissBookAction: () -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
+    var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
     val accentBlue = if (isDark) IosDarkBlue else IosBlue
     val surfaceColor = MaterialTheme.colorScheme.surface
     val subtleBorder = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E7EB)
@@ -762,53 +785,138 @@ fun BookLibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val isVaultSelected = activeFilter == LibraryFilterMode.BOOK_VAULT
-                    NeoBrutalistPressBox(
-                        onClick = { activeFilter = LibraryFilterMode.BOOK_VAULT },
-                        isPill = true,
-                        shadowOffset = 2.5.dp,
-                        pressDepth = 1.8.dp,
-                        containerColor = if (isVaultSelected) IosOrange else neoPaperSurfaceColor(),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .testTag("library_chip_book_vault")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    val vaultInteraction = remember { MutableInteractionSource() }
+                    val vaultPressed by vaultInteraction.collectIsPressedAsState()
+                    val vaultPressScale by animateFloatAsState(
+                        targetValue = if (vaultPressed) 0.95f else 1f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                        label = "vault_chip_scale"
+                    )
+                    val vaultShiftDp by animateDpAsState(
+                        targetValue = if (vaultPressed) 1.8.dp else 0.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 560f),
+                        label = "vault_chip_shift"
+                    )
+                    val vaultDensity = LocalDensity.current
+
+                    if (isVaultSelected) {
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .graphicsLayer {
+                                    scaleX = vaultPressScale
+                                    scaleY = vaultPressScale
+                                    val px = with(vaultDensity) { vaultShiftDp.toPx() }
+                                    translationX = px
+                                    translationY = px
+                                }
+                                .testTag("library_chip_book_vault")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cloud,
-                                contentDescription = null,
-                                tint = if (isVaultSelected) NeoInkLight else LibraryCloudAccent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Kho sách",
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isVaultSelected) NeoInkLight else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            if (visibleDuplicateGroups.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (isVaultSelected) NeoInkLight else Color(0xFFC82834))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    contentAlignment = Alignment.Center
+                            NeoLiquidGlassDropletPill(
+                                borderColor = neoInkBorderColor(),
+                                shadowColor = neoHardShadowColor(),
+                                borderWidth = 1.5.dp,
+                                shadowOffset = 2.5.dp,
+                                tintColor = IosOrange,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .clickable(
+                                        interactionSource = vaultInteraction,
+                                        indication = null,
+                                        onClick = { activeFilter = LibraryFilterMode.BOOK_VAULT }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Cloud,
+                                        contentDescription = null,
+                                        tint = NeoInkLight,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                     Text(
-                                        text = "${visibleDuplicateGroups.size}",
-                                        fontSize = 10.sp,
-                                        lineHeight = 11.sp,
+                                        text = "Kho sách",
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
+                                        color = NeoInkLight,
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                    if (visibleDuplicateGroups.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(NeoInkLight)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "${visibleDuplicateGroups.size}",
+                                                fontSize = 10.sp,
+                                                lineHeight = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        NeoBrutalistPressBox(
+                            onClick = { activeFilter = LibraryFilterMode.BOOK_VAULT },
+                            isPill = true,
+                            shadowOffset = 2.5.dp,
+                            pressDepth = 1.8.dp,
+                            containerColor = neoPaperSurfaceColor(),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("library_chip_book_vault")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cloud,
+                                    contentDescription = null,
+                                    tint = LibraryCloudAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Kho sách",
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                if (visibleDuplicateGroups.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFC82834))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${visibleDuplicateGroups.size}",
+                                            fontSize = 10.sp,
+                                            lineHeight = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -909,130 +1017,102 @@ fun BookLibraryScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             // 5. Main Scrollable Content Area (with bottom padding 96.dp for Floating Bottom Nav Bar)
+            val tabViewKey = LibraryTabViewKey(
+                filter = activeFilter,
+                collectionId = activeCollection?.id,
+                drillTitle = drillDownGroup?.title
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .onSizeChanged { if (it.width > 0 && it.height > 0) rootSizePx = it }
             ) {
-                when {
-                    activeCollection != null -> {
-                        val booksInCollection = remember(books, activeCollection.bookIds) {
-                            val map = books.associateBy { it.id }
-                            activeCollection.bookIds.mapNotNull { map[it] }
+                AnimatedContent(
+                    targetState = tabViewKey,
+                    transitionSpec = {
+                        val enteringSubView = (targetState.collectionId != null || targetState.drillTitle != null) &&
+                            (initialState.collectionId == null && initialState.drillTitle == null)
+                        val leavingSubView = (targetState.collectionId == null && targetState.drillTitle == null) &&
+                            (initialState.collectionId != null || initialState.drillTitle != null)
+                        val movingForward = when {
+                            enteringSubView -> true
+                            leavingSubView -> false
+                            else -> targetState.filter.ordinal >= initialState.filter.ordinal
                         }
-                        if (booksInCollection.isEmpty()) {
-                            LibraryEmptyStateCard(
-                                icon = Icons.Rounded.CollectionsBookmark,
-                                title = "Bộ sưu tập chưa có sách",
-                                subtitle = "Bấm \"+ Thêm sách\" ở góc trên để thêm sách vào bộ sưu tập này.",
-                                actionLabel = "+ Thêm sách",
-                                onActionClick = { pickerTargetCollection = activeCollection }
-                            )
-                        } else {
-                            ModernBookVerticalList(
-                                books = booksInCollection,
-                                isMultiSelectMode = isMultiSelectMode,
-                                selectedBookIds = selectedBookIds,
-                                dividerColor = dividerColor,
-                                deleteLabel = "Gỡ khỏi bộ sưu tập",
-                                onToggleSelect = { id ->
-                                    selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
-                                },
-                                onOpenBook = onOpenBook,
-                                onEditBook = {
-                                    onClearPickedEditCoverUri()
-                                    editingBook = it
-                                },
-                                onPreTranslateBook = onRequestPreTranslateBook,
-                                onCleanBook = onCleanBookInPlace,
-                                onExportBook = onExportBook,
-                                onAddToCollection = { assignCollectionBooks = listOf(it) },
-                                onDeleteBook = { bookId ->
-                                    val remaining = activeCollection.bookIds.filterNot { it == bookId }.toSet()
-                                    onSetCollectionBooks(activeCollection.id, remaining)
-                                }
-                            )
-                        }
+                        val enter = slideInHorizontally(
+                            initialOffsetX = { w ->
+                                if (movingForward) (w * 0.16f).toInt() else -(w * 0.16f).toInt()
+                            },
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
+                        ) + fadeIn(animationSpec = tween(durationMillis = 190))
+                        val exit = slideOutHorizontally(
+                            targetOffsetX = { w ->
+                                if (movingForward) -(w * 0.12f).toInt() else (w * 0.12f).toInt()
+                            },
+                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)
+                        ) + fadeOut(animationSpec = tween(durationMillis = 150))
+                        enter togetherWith exit
+                    },
+                    label = "library_sub_tab_spring_transition",
+                    modifier = Modifier.fillMaxSize()
+                ) { viewKey ->
+                    val currentActiveCollection = viewKey.collectionId?.let { id ->
+                        collections.firstOrNull { it.id == id }
                     }
-
-                    drillDownGroup != null -> {
-                        val groupBooks = drillDownGroup?.books.orEmpty()
-                        ModernBookVerticalList(
-                            books = groupBooks,
-                            isMultiSelectMode = isMultiSelectMode,
-                            selectedBookIds = selectedBookIds,
-                            dividerColor = dividerColor,
-                            deleteLabel = "Xóa khỏi thư viện",
-                            onToggleSelect = { id ->
-                                selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
-                            },
-                            onOpenBook = onOpenBook,
-                            onEditBook = {
-                                onClearPickedEditCoverUri()
-                                editingBook = it
-                            },
-                            onPreTranslateBook = onRequestPreTranslateBook,
-                            onCleanBook = onCleanBookInPlace,
-                            onExportBook = onExportBook,
-                            onAddToCollection = { assignCollectionBooks = listOf(it) },
-                            onDeleteBook = onDeleteBook
-                        )
+                    val currentDrillDown = if (viewKey.drillTitle != null && drillDownGroup?.title == viewKey.drillTitle) {
+                        drillDownGroup
+                    } else {
+                        null
                     }
-
-                    activeFilter == LibraryFilterMode.BOOK_VAULT -> {
-                        LibraryMultiVersionCleanupContent(
-                            groups = visibleDuplicateGroups,
-                            dismissedGroupCount = dismissedDuplicateGroupKeys.size,
-                            bookSizesBytes = bookSizesBytes,
-                            selectedDeleteIds = selectedDuplicateDeleteIds,
-                            onToggleSelectBook = { bookId ->
-                                selectedDuplicateDeleteIds = if (bookId in selectedDuplicateDeleteIds) {
-                                    selectedDuplicateDeleteIds - bookId
-                                } else {
-                                    selectedDuplicateDeleteIds + bookId
-                                }
-                            },
-                            onOpenBook = onOpenBook,
-                            onDeleteSingleBook = { bookId ->
-                                selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - bookId
-                                onDeleteBook(bookId)
-                            },
-                            onDeleteSelectedBooks = { idsToDelete ->
-                                selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - idsToDelete
-                                onDeleteBooks(idsToDelete)
-                            },
-                            onKeepGroup = { groupKey, groupBookIds ->
-                                selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - groupBookIds
-                                dismissedDuplicateGroupKeys = dismissedDuplicateGroupKeys + groupKey
-                            },
-                            onRestoreDismissedGroups = {
-                                dismissedDuplicateGroupKeys = emptySet()
+                    when {
+                        currentActiveCollection != null -> {
+                            val booksInCollection = remember(books, currentActiveCollection.bookIds) {
+                                val map = books.associateBy { it.id }
+                                currentActiveCollection.bookIds.mapNotNull { map[it] }
                             }
-                        )
-                    }
-
-                    activeFilter == LibraryFilterMode.BOOKS -> {
-                        if (processedBooks.isEmpty()) {
-                            LibraryEmptyStateCard(
-                                icon = Icons.Rounded.AutoStories,
-                                title = if (searchQuery.isNotBlank()) "Không tìm thấy sách phù hợp" else "Thư viện sách trống",
-                                subtitle = if (searchQuery.isNotBlank()) {
-                                    "Thử nhập từ khóa khác hoặc xóa bộ lọc tìm kiếm."
-                                } else {
-                                    "Bấm dấu + ở góc trên bên phải để thêm sách EPUB hoặc PDF đọc hoàn toàn ngoại tuyến."
-                                },
-                                actionLabel = if (searchQuery.isNotBlank()) "Xóa tìm kiếm" else "+ Nhập sách",
-                                onActionClick = {
-                                    if (searchQuery.isNotBlank()) {
-                                        searchQuery = ""
-                                    } else {
-                                        onImportBookClick()
+                            if (booksInCollection.isEmpty()) {
+                                LibraryEmptyStateCard(
+                                    icon = Icons.Rounded.CollectionsBookmark,
+                                    title = "Bộ sưu tập chưa có sách",
+                                    subtitle = "Bấm \"+ Thêm sách\" ở góc trên để thêm sách vào bộ sưu tập này.",
+                                    actionLabel = "+ Thêm sách",
+                                    onActionClick = { pickerTargetCollection = currentActiveCollection }
+                                )
+                            } else {
+                                ModernBookVerticalList(
+                                    books = booksInCollection,
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    selectedBookIds = selectedBookIds,
+                                    dividerColor = dividerColor,
+                                    deleteLabel = "Gỡ khỏi bộ sưu tập",
+                                    onToggleSelect = { id ->
+                                        selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
+                                    },
+                                    onOpenBook = { book, origin ->
+                                        onBookCardOriginCaptured(origin)
+                                        onOpenBook(book)
+                                    },
+                                    onEditBook = {
+                                        onClearPickedEditCoverUri()
+                                        editingBook = it
+                                    },
+                                    onPreTranslateBook = onRequestPreTranslateBook,
+                                    onCleanBook = onCleanBookInPlace,
+                                    onExportBook = onExportBook,
+                                    onAddToCollection = { assignCollectionBooks = listOf(it) },
+                                    onDeleteBook = { bookId ->
+                                        val remaining = currentActiveCollection.bookIds.filterNot { it == bookId }.toSet()
+                                        onSetCollectionBooks(currentActiveCollection.id, remaining)
                                     }
-                                }
-                            )
-                        } else {
+                                )
+                            }
+                        }
+
+                        currentDrillDown != null -> {
+                            val groupBooks = currentDrillDown.books
                             ModernBookVerticalList(
-                                books = processedBooks,
+                                books = groupBooks,
                                 isMultiSelectMode = isMultiSelectMode,
                                 selectedBookIds = selectedBookIds,
                                 dividerColor = dividerColor,
@@ -1040,7 +1120,10 @@ fun BookLibraryScreen(
                                 onToggleSelect = { id ->
                                     selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
                                 },
-                                onOpenBook = onOpenBook,
+                                onOpenBook = { book, origin ->
+                                    onBookCardOriginCaptured(origin)
+                                    onOpenBook(book)
+                                },
                                 onEditBook = {
                                     onClearPickedEditCoverUri()
                                     editingBook = it
@@ -1052,94 +1135,175 @@ fun BookLibraryScreen(
                                 onDeleteBook = onDeleteBook
                             )
                         }
-                    }
 
-                    activeFilter == LibraryFilterMode.AUTHORS -> {
-                        val authorGroups = remember(processedBooks) {
-                            processedBooks
-                                .groupBy { it.author.ifBlank { "Chưa rõ tác giả" } }
-                                .entries
-                                .sortedByDescending { it.value.size }
+                        viewKey.filter == LibraryFilterMode.BOOK_VAULT -> {
+                            LibraryMultiVersionCleanupContent(
+                                groups = visibleDuplicateGroups,
+                                dismissedGroupCount = dismissedDuplicateGroupKeys.size,
+                                bookSizesBytes = bookSizesBytes,
+                                selectedDeleteIds = selectedDuplicateDeleteIds,
+                                onToggleSelectBook = { bookId ->
+                                    selectedDuplicateDeleteIds = if (bookId in selectedDuplicateDeleteIds) {
+                                        selectedDuplicateDeleteIds - bookId
+                                    } else {
+                                        selectedDuplicateDeleteIds + bookId
+                                    }
+                                },
+                                onOpenBook = { book ->
+                                    onBookCardOriginCaptured(TransformOrigin.Center)
+                                    onOpenBook(book)
+                                },
+                                onDeleteSingleBook = { bookId ->
+                                    selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - bookId
+                                    onDeleteBook(bookId)
+                                },
+                                onDeleteSelectedBooks = { idsToDelete ->
+                                    selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - idsToDelete
+                                    onDeleteBooks(idsToDelete)
+                                },
+                                onKeepGroup = { groupKey, groupBookIds ->
+                                    selectedDuplicateDeleteIds = selectedDuplicateDeleteIds - groupBookIds
+                                    dismissedDuplicateGroupKeys = dismissedDuplicateGroupKeys + groupKey
+                                },
+                                onRestoreDismissedGroups = {
+                                    dismissedDuplicateGroupKeys = emptySet()
+                                }
+                            )
                         }
-                        LibraryCategoryGroupList(
-                            icon = Icons.Rounded.Person,
-                            emptyTitle = "Chưa có dữ liệu tác giả",
-                            emptySubtitle = "Thêm sách EPUB hoặc PDF vào thư viện để tự động phân nhóm theo tác giả.",
-                            groups = authorGroups.map { it.key to it.value },
-                            subtleBorder = subtleBorder,
-                            dividerColor = dividerColor,
-                            onOpenGroup = { title, items ->
-                                drillDownGroup = LibraryGroupDrillDown(title, items)
-                            }
-                        )
-                    }
 
-                    activeFilter == LibraryFilterMode.FORMATS -> {
-                        val formatGroups = remember(processedBooks) {
-                            processedBooks
-                                .groupBy { it.sourceType.uppercase().ifBlank { "EPUB" } }
-                                .entries
-                                .sortedByDescending { it.value.size }
+                        viewKey.filter == LibraryFilterMode.BOOKS -> {
+                            if (processedBooks.isEmpty()) {
+                                LibraryEmptyStateCard(
+                                    icon = Icons.Rounded.AutoStories,
+                                    title = if (searchQuery.isNotBlank()) "Không tìm thấy sách phù hợp" else "Thư viện sách trống",
+                                    subtitle = if (searchQuery.isNotBlank()) {
+                                        "Thử nhập từ khóa khác hoặc xóa bộ lọc tìm kiếm."
+                                    } else {
+                                        "Bấm dấu + ở góc trên bên phải để thêm sách EPUB hoặc PDF đọc hoàn toàn ngoại tuyến."
+                                    },
+                                    actionLabel = if (searchQuery.isNotBlank()) "Xóa tìm kiếm" else "+ Nhập sách",
+                                    onActionClick = {
+                                        if (searchQuery.isNotBlank()) {
+                                            searchQuery = ""
+                                        } else {
+                                            onImportBookClick()
+                                        }
+                                    }
+                                )
+                            } else {
+                                ModernBookVerticalList(
+                                    books = processedBooks,
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    selectedBookIds = selectedBookIds,
+                                    dividerColor = dividerColor,
+                                    deleteLabel = "Xóa khỏi thư viện",
+                                    onToggleSelect = { id ->
+                                        selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
+                                    },
+                                    onOpenBook = { book, origin ->
+                                        onBookCardOriginCaptured(origin)
+                                        onOpenBook(book)
+                                    },
+                                    onEditBook = {
+                                        onClearPickedEditCoverUri()
+                                        editingBook = it
+                                    },
+                                    onPreTranslateBook = onRequestPreTranslateBook,
+                                    onCleanBook = onCleanBookInPlace,
+                                    onExportBook = onExportBook,
+                                    onAddToCollection = { assignCollectionBooks = listOf(it) },
+                                    onDeleteBook = onDeleteBook
+                                )
+                            }
                         }
-                        LibraryCategoryGroupList(
-                            icon = Icons.Rounded.Description,
-                            emptyTitle = "Chưa có định dạng sách nào",
-                            emptySubtitle = "Thư viện hỗ trợ đọc ngoại tuyến sách định dạng EPUB và PDF.",
-                            groups = formatGroups.map { "Định dạng ${it.key}" to it.value },
-                            subtleBorder = subtleBorder,
-                            dividerColor = dividerColor,
-                            onOpenGroup = { title, items ->
-                                drillDownGroup = LibraryGroupDrillDown(title, items)
-                            }
-                        )
-                    }
 
-                    activeFilter == LibraryFilterMode.GENRES -> {
-                        val genreGroups = remember(processedBooks) {
-                            val hasCustomGenre = processedBooks.any { it.genre.isNotBlank() }
-                            if (hasCustomGenre) {
+                        viewKey.filter == LibraryFilterMode.AUTHORS -> {
+                            val authorGroups = remember(processedBooks) {
                                 processedBooks
-                                    .groupBy { it.genre.ifBlank { "Chưa phân loại thể loại" } }
+                                    .groupBy { it.author.ifBlank { "Chưa rõ tác giả" } }
                                     .entries
                                     .sortedByDescending { it.value.size }
-                                    .map { it.key to it.value }
-                            } else {
-                                buildList {
-                                    val reading = processedBooks.filter { computeBookProgressPercent(it) in 1..99 }
-                                    val unread = processedBooks.filter { computeBookProgressPercent(it) == 0 }
-                                    val done = processedBooks.filter { computeBookProgressPercent(it) >= 100 }
-                                    if (reading.isNotEmpty()) add("Đang đọc dở" to reading)
-                                    if (unread.isNotEmpty()) add("Sách mới chưa đọc" to unread)
-                                    if (done.isNotEmpty()) add("Đã đọc hoàn tất" to done)
+                            }
+                            LibraryCategoryGroupList(
+                                icon = Icons.Rounded.Person,
+                                emptyTitle = "Chưa có dữ liệu tác giả",
+                                emptySubtitle = "Thêm sách EPUB hoặc PDF vào thư viện để tự động phân nhóm theo tác giả.",
+                                groups = authorGroups.map { it.key to it.value },
+                                subtleBorder = subtleBorder,
+                                dividerColor = dividerColor,
+                                onOpenGroup = { title, items ->
+                                    drillDownGroup = LibraryGroupDrillDown(title, items)
+                                }
+                            )
+                        }
+
+                        viewKey.filter == LibraryFilterMode.FORMATS -> {
+                            val formatGroups = remember(processedBooks) {
+                                processedBooks
+                                    .groupBy { it.sourceType.uppercase().ifBlank { "EPUB" } }
+                                    .entries
+                                    .sortedByDescending { it.value.size }
+                            }
+                            LibraryCategoryGroupList(
+                                icon = Icons.Rounded.Description,
+                                emptyTitle = "Chưa có định dạng sách nào",
+                                emptySubtitle = "Thư viện hỗ trợ đọc ngoại tuyến sách định dạng EPUB và PDF.",
+                                groups = formatGroups.map { "Định dạng ${it.key}" to it.value },
+                                subtleBorder = subtleBorder,
+                                dividerColor = dividerColor,
+                                onOpenGroup = { title, items ->
+                                    drillDownGroup = LibraryGroupDrillDown(title, items)
+                                }
+                            )
+                        }
+
+                        viewKey.filter == LibraryFilterMode.GENRES -> {
+                            val genreGroups = remember(processedBooks) {
+                                val hasCustomGenre = processedBooks.any { it.genre.isNotBlank() }
+                                if (hasCustomGenre) {
+                                    processedBooks
+                                        .groupBy { it.genre.ifBlank { "Chưa phân loại thể loại" } }
+                                        .entries
+                                        .sortedByDescending { it.value.size }
+                                        .map { it.key to it.value }
+                                } else {
+                                    buildList {
+                                        val reading = processedBooks.filter { computeBookProgressPercent(it) in 1..99 }
+                                        val unread = processedBooks.filter { computeBookProgressPercent(it) == 0 }
+                                        val done = processedBooks.filter { computeBookProgressPercent(it) >= 100 }
+                                        if (reading.isNotEmpty()) add("Đang đọc dở" to reading)
+                                        if (unread.isNotEmpty()) add("Sách mới chưa đọc" to unread)
+                                        if (done.isNotEmpty()) add("Đã đọc hoàn tất" to done)
+                                    }
                                 }
                             }
+                            LibraryCategoryGroupList(
+                                icon = Icons.Rounded.Category,
+                                emptyTitle = "Chưa có phân loại sách",
+                                emptySubtitle = "Bấm ⋮ → Sửa trên mỗi cuốn sách để gắn thể loại, hoặc xem theo trạng thái đọc.",
+                                groups = genreGroups,
+                                subtleBorder = subtleBorder,
+                                dividerColor = dividerColor,
+                                onOpenGroup = { title, items ->
+                                    drillDownGroup = LibraryGroupDrillDown(title, items)
+                                }
+                            )
                         }
-                        LibraryCategoryGroupList(
-                            icon = Icons.Rounded.Category,
-                            emptyTitle = "Chưa có phân loại sách",
-                            emptySubtitle = "Bấm ⋮ → Sửa trên mỗi cuốn sách để gắn thể loại, hoặc xem theo trạng thái đọc.",
-                            groups = genreGroups,
-                            subtleBorder = subtleBorder,
-                            dividerColor = dividerColor,
-                            onOpenGroup = { title, items ->
-                                drillDownGroup = LibraryGroupDrillDown(title, items)
-                            }
-                        )
-                    }
 
-                    activeFilter == LibraryFilterMode.SERIES || activeFilter == LibraryFilterMode.COLLECTIONS -> {
-                        CollectionsTabContent(
-                            collections = collections,
-                            allBooks = books,
-                            subtleBorder = subtleBorder,
-                            dividerColor = dividerColor,
-                            accentBlue = accentBlue,
-                            isSeriesMode = activeFilter == LibraryFilterMode.SERIES,
-                            onCreateCollectionClick = { showCreateCollectionDialog = true },
-                            onOpenCollection = { openedCollectionId = it.id },
-                            onAddBooksToCollectionClick = { pickerTargetCollection = it },
-                            onDeleteCollection = onDeleteCollection
-                        )
+                        viewKey.filter == LibraryFilterMode.SERIES || viewKey.filter == LibraryFilterMode.COLLECTIONS -> {
+                            CollectionsTabContent(
+                                collections = collections,
+                                allBooks = books,
+                                subtleBorder = subtleBorder,
+                                dividerColor = dividerColor,
+                                accentBlue = accentBlue,
+                                isSeriesMode = viewKey.filter == LibraryFilterMode.SERIES,
+                                onCreateCollectionClick = { showCreateCollectionDialog = true },
+                                onOpenCollection = { openedCollectionId = it.id },
+                                onAddBooksToCollectionClick = { pickerTargetCollection = it },
+                                onDeleteCollection = onDeleteCollection
+                            )
+                        }
                     }
                 }
             }
@@ -1156,6 +1320,7 @@ fun BookLibraryScreen(
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             containerColor = MaterialTheme.colorScheme.background,
+            scrimColor = Color(0x66000000),
             dragHandle = {
                 Box(
                     modifier = Modifier
@@ -1492,6 +1657,11 @@ private fun ConnectedFilterPillGroup(
     val isDark = LocalIsDarkTheme.current
     val selectedIdx = items.indexOf(selected)
     val ink = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
+    var lastValidIdx by remember { mutableStateOf(selectedIdx.coerceAtLeast(0)) }
+    if (selectedIdx >= 0) {
+        lastValidIdx = selectedIdx
+    }
 
     Box(
         modifier = modifier
@@ -1505,23 +1675,32 @@ private fun ConnectedFilterPillGroup(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val segWidth = maxWidth / items.size.coerceAtLeast(1)
-            if (selectedIdx >= 0) {
-                val animatedOffset by animateDpAsState(
-                    targetValue = segWidth * selectedIdx,
-                    animationSpec = spring(
-                        dampingRatio = 0.80f,
-                        stiffness = 500f
-                    ),
-                    label = "filter_thumb_slide"
-                )
-                Box(
+            val animatedOffset by animateDpAsState(
+                targetValue = segWidth * lastValidIdx,
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = 380f
+                ),
+                label = "filter_thumb_slide"
+            )
+            AnimatedVisibility(
+                visible = selectedIdx >= 0,
+                enter = fadeIn(tween(140)) + scaleIn(
+                    initialScale = 0.88f,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 400f)
+                ),
+                exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.88f)
+            ) {
+                NeoLiquidGlassDropletPill(
+                    borderColor = if (isDark) NeoInkLight else ink,
+                    shadowColor = hardShadow,
+                    borderWidth = 1.25.dp,
+                    shadowOffset = 1.2.dp,
+                    tintColor = IosOrange,
                     modifier = Modifier
                         .offset(x = animatedOffset)
                         .width(segWidth)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
-                        .background(IosOrange)
-                        .border(1.2.dp, if (isDark) NeoInkLight else ink, RoundedCornerShape(50))
                 )
             }
 
@@ -1540,13 +1719,24 @@ private fun ConnectedFilterPillGroup(
                         animationSpec = tween(150),
                         label = "filter_text_${mode.name}"
                     )
+                    val segInteraction = remember { MutableInteractionSource() }
+                    val segPressed by segInteraction.collectIsPressedAsState()
+                    val segScale by animateFloatAsState(
+                        targetValue = if (segPressed) 0.95f else 1f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                        label = "filter_seg_scale_${mode.name}"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .graphicsLayer {
+                                scaleX = segScale
+                                scaleY = segScale
+                            }
                             .clip(RoundedCornerShape(50))
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = segInteraction,
                                 indication = null,
                                 onClick = { onSelect(mode) }
                             )
@@ -1586,7 +1776,7 @@ private fun ModernBookVerticalList(
     dividerColor: Color,
     deleteLabel: String,
     onToggleSelect: (String) -> Unit,
-    onOpenBook: (LibraryBook) -> Unit,
+    onOpenBook: (LibraryBook, TransformOrigin) -> Unit,
     onEditBook: (LibraryBook) -> Unit,
     onPreTranslateBook: (LibraryBook) -> Unit,
     onCleanBook: (LibraryBook) -> Unit,
@@ -1611,11 +1801,11 @@ private fun ModernBookVerticalList(
                 isSelected = book.id in selectedBookIds,
                 deleteLabel = deleteLabel,
                 modifier = Modifier.animateItem(),
-                onClick = {
+                onClick = { origin ->
                     if (isMultiSelectMode) {
                         onToggleSelect(book.id)
                     } else {
-                        onOpenBook(book)
+                        onOpenBook(book, origin)
                     }
                 },
                 onEditClick = { onEditBook(book) },
@@ -1636,7 +1826,7 @@ private fun ModernBookRowItem(
     isSelected: Boolean,
     deleteLabel: String,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
+    onClick: (TransformOrigin) -> Unit,
     onEditClick: () -> Unit,
     onPreTranslateClick: () -> Unit,
     onCleanClick: () -> Unit,
@@ -1646,6 +1836,7 @@ private fun ModernBookRowItem(
 ) {
     val isDark = LocalIsDarkTheme.current
     var menuExpanded by remember { mutableStateOf(false) }
+    var capturedOrigin by remember { mutableStateOf(TransformOrigin.Center) }
 
     val progressPercent = remember(book.lastChapterIndex, book.chapterCount, book.lastOpenedAtMillis) {
         computeBookProgressPercent(book)
@@ -1666,7 +1857,7 @@ private fun ModernBookRowItem(
     val hardShadow = neoHardShadowColor()
 
     NeoBrutalistPressBox(
-        onClick = onClick,
+        onClick = { onClick(capturedOrigin) },
         isPill = false,
         cornerRadius = 14.dp,
         shadowOffset = 3.dp,
@@ -1679,6 +1870,18 @@ private fun ModernBookRowItem(
         modifier = modifier
             .fillMaxWidth()
             .height(94.dp)
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInRoot()
+                var rootNode = coords
+                while (rootNode.parentLayoutCoordinates != null) {
+                    rootNode = rootNode.parentLayoutCoordinates!!
+                }
+                val rootW = rootNode.size.width.toFloat().coerceAtLeast(1f)
+                val rootH = rootNode.size.height.toFloat().coerceAtLeast(1f)
+                val px = ((bounds.left + bounds.width * 0.28f) / rootW).coerceIn(0.08f, 0.92f)
+                val py = (bounds.center.y / rootH).coerceIn(0.08f, 0.92f)
+                capturedOrigin = TransformOrigin(px, py)
+            }
             .testTag("library_book_row_${book.id}")
     ) {
         Row(
@@ -1690,7 +1893,7 @@ private fun ModernBookRowItem(
         if (isMultiSelectMode) {
             Checkbox(
                 checked = isSelected,
-                onCheckedChange = { onClick() },
+                onCheckedChange = { onClick(capturedOrigin) },
                 colors = CheckboxDefaults.colors(checkedColor = LibraryCoralRed),
                 modifier = Modifier.padding(end = 4.dp)
             )
@@ -1832,7 +2035,7 @@ private fun ModernBookRowItem(
                     },
                     onClick = {
                         menuExpanded = false
-                        onClick()
+                        onClick(capturedOrigin)
                     }
                 )
                 HorizontalDivider(

@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,8 +43,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -51,11 +56,13 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -167,8 +174,28 @@ fun Neo3DDropdownMenu(
         shape = RectangleShape,
         border = null
     ) {
+        var menuVisible by remember { mutableStateOf(false) }
+        LaunchedEffect(expanded) {
+            menuVisible = expanded
+        }
+        val menuScale by animateFloatAsState(
+            targetValue = if (menuVisible) 1f else 0.90f,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+            label = "neo_dropdown_scale"
+        )
+        val menuAlpha by animateFloatAsState(
+            targetValue = if (menuVisible) 1f else 0f,
+            animationSpec = tween(durationMillis = 140),
+            label = "neo_dropdown_alpha"
+        )
         Column(
             modifier = modifier
+                .graphicsLayer {
+                    scaleX = menuScale
+                    scaleY = menuScale
+                    alpha = menuAlpha
+                    transformOrigin = TransformOrigin(0.85f, 0f)
+                }
                 .padding(
                     start = 2.dp,
                     top = 2.dp,
@@ -273,13 +300,22 @@ fun NeoBrutalistPressBox(
     val isPressed by interactionSource.collectIsPressedAsState()
     val shiftDp by animateDpAsState(
         targetValue = if (isPressed && enabled) pressDepth else 0.dp,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 720f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 560f),
         label = "neo_press_translate"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "neo_press_scale"
     )
     val density = LocalDensity.current
 
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .padding(end = shadowOffset, bottom = shadowOffset)
             .neoHardOffsetShadow(
                 cornerRadius = if (isPill) 999.dp else cornerRadius,
@@ -307,6 +343,188 @@ fun NeoBrutalistPressBox(
                     onClick = onClick
                 ),
             contentAlignment = contentAlignment,
+            content = content
+        )
+    }
+}
+
+/**
+ * iPhone-inspired Translucent Liquid-Glass Raised Pill ("giọt nước trong suốt nổi khối"):
+ * - Semi-transparent amber liquid-glass body that lets the warm cream track softly shine through
+ * - Plump curved top specular white gloss highlight & inner top highlight rim
+ * - Warm refractive bottom caustic glow + crisp BookFlux dark ink border & subtle offset shadow
+ */
+@Composable
+fun NeoLiquidGlassDropletPill(
+    modifier: Modifier = Modifier,
+    borderColor: Color = neoInkBorderColor(),
+    shadowColor: Color = neoHardShadowColor(),
+    borderWidth: Dp = 1.35.dp,
+    shadowOffset: Dp = 1.5.dp,
+    tintColor: Color = Color(0xFFF5B82E),
+    contentAlignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.() -> Unit = {}
+) {
+    val isDark = LocalIsDarkTheme.current
+    val pillShape = RoundedCornerShape(50)
+
+    Box(
+        modifier = modifier
+            .then(
+                if (shadowOffset > 0.dp) {
+                    Modifier
+                        .padding(end = shadowOffset, bottom = shadowOffset)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 999.dp,
+                            offsetX = shadowOffset,
+                            offsetY = shadowOffset,
+                            shadowColor = shadowColor
+                        )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(pillShape)
+            .border(width = borderWidth, color = borderColor, shape = pillShape),
+        contentAlignment = contentAlignment
+    ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@Canvas
+            val cr = h / 2f
+
+            // 1. Frosted translucent glass base veil (warm cream / translucent white tint)
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = if (isDark) {
+                        listOf(
+                            Color(0x66FFF4D6),
+                            Color(0x30F5B82E),
+                            Color(0x4D2A2418)
+                        )
+                    } else {
+                        listOf(
+                            Color(0xB8FFFFFF),
+                            Color(0x68FFF7E0),
+                            Color(0x90F9E4A8)
+                        )
+                    }
+                ),
+                cornerRadius = CornerRadius(cr, cr)
+            )
+
+            // 2. Translucent liquid amber tint layer (deliberately translucent, not solid yellow)
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = if (isDark) {
+                        listOf(
+                            tintColor.copy(alpha = 0.62f),
+                            tintColor.copy(alpha = 0.42f),
+                            tintColor.copy(alpha = 0.56f)
+                        )
+                    } else {
+                        listOf(
+                            tintColor.copy(alpha = 0.44f),
+                            tintColor.copy(alpha = 0.28f),
+                            tintColor.copy(alpha = 0.46f)
+                        )
+                    }
+                ),
+                cornerRadius = CornerRadius(cr, cr)
+            )
+
+            // 3. Plump liquid-droplet top glossy specular highlight sheen
+            val glossInsetX = (w * 0.045f).coerceAtMost(8.dp.toPx())
+            val glossInsetY = 1.5.dp.toPx()
+            val glossHeight = (h * 0.46f).coerceAtLeast(4.dp.toPx())
+            val glossWidth = (w - glossInsetX * 2f).coerceAtLeast(1f)
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (isDark) 0.50f else 0.84f),
+                        Color.White.copy(alpha = if (isDark) 0.14f else 0.30f),
+                        Color.Transparent
+                    ),
+                    startY = glossInsetY,
+                    endY = glossInsetY + glossHeight
+                ),
+                topLeft = Offset(glossInsetX, glossInsetY),
+                size = Size(glossWidth, glossHeight),
+                cornerRadius = CornerRadius(glossHeight / 2f, glossHeight / 2f)
+            )
+
+            // 4. Crisp thin inner specular white edge + bottom refractive caustic glow
+            val rimStroke = 1.05.dp.toPx()
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (isDark) 0.58f else 0.90f),
+                        Color.White.copy(alpha = 0.12f),
+                        Color(0xFFFFF3C4).copy(alpha = if (isDark) 0.38f else 0.65f)
+                    )
+                ),
+                topLeft = Offset(rimStroke, rimStroke),
+                size = Size((w - rimStroke * 2f).coerceAtLeast(1f), (h - rimStroke * 2f).coerceAtLeast(1f)),
+                cornerRadius = CornerRadius((cr - rimStroke).coerceAtLeast(1f), (cr - rimStroke).coerceAtLeast(1f)),
+                style = Stroke(width = rimStroke)
+            )
+        }
+        content()
+    }
+}
+
+/**
+ * Reusable spring-animated popup container (scale 0.90f -> 1f + fade + soft scrim)
+ * for floating settings, pickers, and modal cards.
+ */
+@Composable
+fun NeoSpringPopupBackdrop(
+    onDismissRequest: () -> Unit,
+    contentAlignment: Alignment = Alignment.Center,
+    scrimColor: Color = IosScrim,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+    transformOrigin: TransformOrigin = TransformOrigin.Center,
+    content: @Composable BoxScope.() -> Unit
+) {
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = 190),
+        label = "neo_popup_scrim_alpha"
+    )
+    val cardScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.90f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "neo_popup_card_scale"
+    )
+    val cardAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "neo_popup_card_alpha"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scrimColor.copy(alpha = scrimColor.alpha * scrimAlpha))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismissRequest
+            )
+            .padding(contentPadding),
+        contentAlignment = contentAlignment
+    ) {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                scaleX = cardScale
+                scaleY = cardScale
+                alpha = cardAlpha
+                this.transformOrigin = transformOrigin
+            },
             content = content
         )
     }
@@ -719,17 +937,11 @@ fun IosFloatingDialog(
                 fontScale = currentDensity.fontScale.coerceAtMost(1.0f)
             )
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(IosScrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismissRequest
-                    )
-                    .padding(horizontal = 20.dp, vertical = 24.dp),
-                contentAlignment = Alignment.Center
+            NeoSpringPopupBackdrop(
+                onDismissRequest = onDismissRequest,
+                contentAlignment = Alignment.Center,
+                scrimColor = IosScrim,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp)
             ) {
                 Box(
                     modifier = Modifier

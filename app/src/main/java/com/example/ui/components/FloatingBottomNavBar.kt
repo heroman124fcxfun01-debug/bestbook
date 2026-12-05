@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -116,26 +117,23 @@ fun FloatingBottomNavBar(
                 val animatedOffset by animateDpAsState(
                     targetValue = targetOffset,
                     animationSpec = spring(
-                        dampingRatio = 0.80f,
-                        stiffness = 500f
+                        dampingRatio = 0.78f,
+                        stiffness = 380f
                     ),
                     label = "neo_nav_pill_offset"
                 )
 
-                val indicatorShape = RoundedCornerShape(50)
-                Box(
+                NeoLiquidGlassDropletPill(
+                    borderColor = if (isDark) NeoInkLight else inkBorder,
+                    shadowColor = hardShadow,
+                    borderWidth = 1.4.dp,
+                    shadowOffset = 1.5.dp,
+                    tintColor = IosOrange,
                     modifier = Modifier
                         .offset(x = animatedOffset)
                         .width(segmentWidth)
                         .fillMaxHeight()
                         .padding(horizontal = 1.dp)
-                        .clip(indicatorShape)
-                        .background(IosOrange)
-                        .border(
-                            width = 1.4.dp,
-                            color = if (isDark) NeoInkLight else inkBorder,
-                            shape = indicatorShape
-                        )
                 )
 
                 Row(
@@ -178,9 +176,14 @@ private fun FloatingNavTabItem(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressShift by animateDpAsState(
-        targetValue = if (isPressed) 1.5.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 700f),
+        targetValue = if (isPressed) 1.8.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 560f),
         label = "nav_tab_press_${tab.name}"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "nav_tab_scale_${tab.name}"
     )
     val density = LocalDensity.current
 
@@ -189,6 +192,8 @@ private fun FloatingNavTabItem(
             .fillMaxHeight()
             .graphicsLayer {
                 val px = with(density) { pressShift.toPx() }
+                scaleX = pressScale
+                scaleY = pressScale
                 translationY = px
             }
             .clip(RoundedCornerShape(50))

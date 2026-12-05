@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -288,6 +289,7 @@ private fun EpubCleanNavHost(
     }
 
     var activeMainTab by rememberSaveable { mutableStateOf(AppMainTab.CLEAN_EPUB) }
+    var bookLaunchOrigin by remember { mutableStateOf(TransformOrigin.Center) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showLibraryReaderSettingsSheet by remember { mutableStateOf(false) }
     var showReviewMetadataDialog by remember { mutableStateOf(false) }
@@ -687,31 +689,59 @@ private fun EpubCleanNavHost(
             }
         ) {
         // ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
-        composable(ROUTE_HOME) {
+        composable(
+            route = ROUTE_HOME,
+            exitTransition = {
+                if (targetState.destination.route == ROUTE_BOOK_READER) {
+                    scaleOut(
+                        targetScale = 0.94f,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 340f)
+                    ) + fadeOut(animationSpec = tween(durationMillis = 210))
+                } else {
+                    slideOutHorizontally(
+                        targetOffsetX = { fullWidth -> -(fullWidth * 0.10f).toInt() },
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    ) + fadeOut(animationSpec = tween(durationMillis = 180))
+                }
+            },
+            popEnterTransition = {
+                if (initialState.destination.route == ROUTE_BOOK_READER) {
+                    scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
+                    ) + fadeIn(animationSpec = tween(durationMillis = 210))
+                } else {
+                    slideInHorizontally(
+                        initialOffsetX = { fullWidth -> -(fullWidth * 0.10f).toInt() },
+                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(durationMillis = 200))
+                }
+            }
+        ) {
             AnimatedContent(
                 targetState = activeMainTab,
                 transitionSpec = {
                     val movingForward = targetState.ordinal > initialState.ordinal
                     val enter = slideInHorizontally(
                         initialOffsetX = { width ->
-                            if (movingForward) (width * 0.08f).toInt() else -(width * 0.08f).toInt()
+                            if (movingForward) (width * 0.14f).toInt() else -(width * 0.14f).toInt()
                         },
-                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
                     ) + fadeIn(
-                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
                     ) + scaleIn(
-                        initialScale = 0.985f,
-                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+                        initialScale = 0.975f,
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
                     )
                     val exit = slideOutHorizontally(
                         targetOffsetX = { width ->
-                            if (movingForward) -(width * 0.06f).toInt() else (width * 0.06f).toInt()
+                            if (movingForward) -(width * 0.10f).toInt() else (width * 0.10f).toInt()
                         },
-                        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)
                     ) + fadeOut(
                         animationSpec = tween(durationMillis = 150)
                     ) + scaleOut(
-                        targetScale = 0.985f,
+                        targetScale = 0.975f,
                         animationSpec = tween(durationMillis = 170)
                     )
                     enter togetherWith exit
@@ -870,6 +900,9 @@ private fun EpubCleanNavHost(
                                     }
                                 }
                             },
+                            onBookCardOriginCaptured = { origin ->
+                                bookLaunchOrigin = origin
+                            },
                             onDeleteBook = { bookId -> libraryViewModel.deleteBook(bookId) },
                             onDeleteBooks = { ids -> libraryViewModel.deleteBooks(ids) },
                             onCreateCollection = { name -> libraryViewModel.createCollection(name) },
@@ -996,6 +1029,7 @@ private fun EpubCleanNavHost(
                                 WdeScraperEngine.cancelAndExitScraping(context)
                             },
                             onOpenScrapedBook = { bookId ->
+                                bookLaunchOrigin = TransformOrigin.Center
                                 libraryViewModel.openBookById(bookId) {
                                     navController.navigate(ROUTE_BOOK_READER) {
                                         launchSingleTop = true
@@ -1012,7 +1046,27 @@ private fun EpubCleanNavHost(
         }
 
         // ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, nền vân giấy, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
-        composable(ROUTE_BOOK_READER) {
+        composable(
+            route = ROUTE_BOOK_READER,
+            enterTransition = {
+                scaleIn(
+                    initialScale = 0.16f,
+                    transformOrigin = bookLaunchOrigin,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f)
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                )
+            },
+            popExitTransition = {
+                scaleOut(
+                    targetScale = 0.16f,
+                    transformOrigin = bookLaunchOrigin,
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                )
+            }
+        ) {
             BookReaderScreen(
                 readerState = bookReaderState,
                 readerPrefs = bookReaderPrefs,

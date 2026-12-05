@@ -147,7 +147,8 @@ fun LibraryReaderGeneralSettingsSheet(
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = sheetBg,
-        contentColor = primaryInk
+        contentColor = primaryInk,
+        scrimColor = Color(0x66000000)
     ) {
         val currentDensity = LocalDensity.current
         CompositionLocalProvider(

@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -154,20 +155,15 @@ fun VieNeuVoiceLibraryDialog(
         }
         val cardShape = RoundedCornerShape(22.dp)
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 20.dp),
-            contentAlignment = Alignment.Center
+        NeoSpringPopupBackdrop(
+            onDismissRequest = onDismiss,
+            contentAlignment = Alignment.Center,
+            scrimColor = Color(0x66000000),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp)
         ) {
             Box(
                 modifier = Modifier
+                    .navigationBarsPadding()
                     .widthIn(max = 480.dp)
                     .fillMaxWidth()
                     .padding(end = 4.dp, bottom = 4.dp)
@@ -271,9 +267,9 @@ fun VieNeuVoiceLibraryContent(
                 Box(
                     modifier = Modifier
                         .size(29.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(CircleShape)
                         .background(IosBlue.copy(alpha = 0.16f))
-                        .border(1.3.dp, borderCol, RoundedCornerShape(9.dp)),
+                        .border(1.3.dp, borderCol, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -312,10 +308,10 @@ fun VieNeuVoiceLibraryContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Nút lọc bật/tắt thanh bộ lọc
+                // Nút lọc bật/tắt thanh bộ lọc (Hình tròn 1:1)
                 NeoBrutalistPressBox(
                     onClick = { showFilterBar = !showFilterBar },
-                    cornerRadius = 9.dp,
+                    isCircle = true,
                     shadowOffset = 1.8.dp,
                     pressDepth = 1.4.dp,
                     borderWidth = 1.3.dp,
@@ -327,7 +323,7 @@ fun VieNeuVoiceLibraryContent(
                     borderColor = borderCol,
                     shadowColor = shadowCol,
                     modifier = Modifier
-                        .size(29.dp)
+                        .size(30.dp)
                         .testTag("vieneu_library_filter_toggle")
                 ) {
                     Icon(
@@ -338,10 +334,10 @@ fun VieNeuVoiceLibraryContent(
                     )
                 }
 
-                // Nút đóng
+                // Nút đóng (Hình tròn 1:1)
                 NeoBrutalistPressBox(
                     onClick = onClose,
-                    cornerRadius = 9.dp,
+                    isCircle = true,
                     shadowOffset = 1.8.dp,
                     pressDepth = 1.4.dp,
                     borderWidth = 1.3.dp,
@@ -349,7 +345,7 @@ fun VieNeuVoiceLibraryContent(
                     borderColor = borderCol,
                     shadowColor = shadowCol,
                     modifier = Modifier
-                        .size(29.dp)
+                        .size(30.dp)
                         .testTag("vieneu_library_close_button")
                 ) {
                     Icon(

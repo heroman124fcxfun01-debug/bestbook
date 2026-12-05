@@ -51,10 +51,14 @@ import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
@@ -176,6 +180,7 @@ fun WdeBrowserScreen(
     var urlDraft by remember { mutableStateOf(wdeState.currentUrl) }
     var showBackgroundAskDialog by remember { mutableStateOf(false) }
     var showWebReaderPopover by remember { mutableStateOf(false) }
+    var showCollectRangeDialog by remember { mutableStateOf(false) }
     var pendingBookTitle by remember { mutableStateOf("") }
 
     // Manual Next-Page Point Picker state (Red marker + 2-step OK confirmation)
@@ -228,6 +233,8 @@ fun WdeBrowserScreen(
     // Back button closes dialogs/pick mode/popover first, then navigates WebView history, then exits browser
     BackHandler {
         when {
+            wdeState.phase == WdeScrapePhase.READY_TO_SAVE -> WdeScraperEngine.dismissReadyToSaveDialog()
+            showCollectRangeDialog -> showCollectRangeDialog = false
             showAutoBgAfterPickDialog -> showAutoBgAfterPickDialog = false
             showConfirmPickedPointDialog -> {
                 showConfirmPickedPointDialog = false
@@ -467,7 +474,7 @@ fun WdeBrowserScreen(
                     showWebReaderPopover = false
                     if (isScanningOrPaused) {
                         if (wdeState.scrapedChapterCount > 0) {
-                            WdeScraperEngine.stopAndBuildEpub(context)
+                            WdeScraperEngine.openSaveDialogForCollectedChapters(context)
                         } else {
                             WdeScraperEngine.cancelAndExitScraping(context)
                         }
@@ -773,7 +780,7 @@ fun WdeBrowserScreen(
                     NeoBrutalistPressBox(
                         onClick = {
                             if (hasChapters) {
-                                WdeScraperEngine.stopAndBuildEpub(context)
+                                WdeScraperEngine.openSaveDialogForCollectedChapters(context)
                             } else {
                                 WdeScraperEngine.cancelAndExitScraping(context)
                             }
@@ -889,6 +896,8 @@ fun WdeBrowserScreen(
                         Text(
                             text = if (wdeState.phase == WdeScrapePhase.BUILDING_EPUB) {
                                 "Đang đóng gói EPUB…"
+                            } else if (wdeState.collectTotalTarget > 0) {
+                                "Đang gom: ${wdeState.scrapedChapterCount}/${wdeState.collectTotalTarget} chương"
                             } else {
                                 "Đang quét: ${wdeState.scrapedChapterCount} chương"
                             },
@@ -944,7 +953,7 @@ fun WdeBrowserScreen(
                                 .border(1.dp, borderCol, RoundedCornerShape(50))
                                 .clickable {
                                     if (wdeState.scrapedChapterCount > 0) {
-                                        WdeScraperEngine.stopAndBuildEpub(context)
+                                        WdeScraperEngine.openSaveDialogForCollectedChapters(context)
                                     } else {
                                         WdeScraperEngine.cancelAndExitScraping(context)
                                     }
@@ -953,7 +962,7 @@ fun WdeBrowserScreen(
                                 .testTag("wde_browser_stop_save_button")
                         ) {
                             Text(
-                                text = if (wdeState.scrapedChapterCount > 0) "Hoàn thành" else "Thoát",
+                                text = if (wdeState.scrapedChapterCount > 0) "Lưu lại" else "Thoát",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
@@ -1129,6 +1138,156 @@ fun WdeBrowserScreen(
                 }
             }
 
+            // 2e-bis. Realtime Auto-Next / Chapter Navigation Toast Pill
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !wdeState.autoNextStatusNotice.isNullOrBlank() && !isPickingNextPoint,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .neoHardOffsetShadow(
+                            cornerRadius = 999.dp,
+                            offsetX = 2.5.dp,
+                            offsetY = 2.5.dp,
+                            shadowColor = shadowCol
+                        )
+                        .clip(RoundedCornerShape(50))
+                        .background(paperBg)
+                        .border(1.5.dp, borderCol, RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("wde_auto_next_notice_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = IosOrange,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = wdeState.autoNextStatusNotice.orEmpty(),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 2e-ter. Floating Realtime Story Detection Bar ("Phát hiện: [Tên truyện] • [Số chương]" + "Gom & Lưu")
+            val detected = wdeState.detectedStory
+            androidx.compose.animation.AnimatedVisibility(
+                visible = detected != null &&
+                    detected.isDetected &&
+                    wdeState.phase == WdeScrapePhase.IDLE &&
+                    !isPickingNextPoint &&
+                    !showWebReaderPopover,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            ) {
+                val story = detected ?: return@AnimatedVisibility
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 3.dp, bottom = 3.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 16.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = shadowCol
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(paperBg)
+                        .border(1.6.dp, borderCol, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("wde_realtime_detected_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(IosGreen.copy(alpha = 0.16f))
+                            .border(1.3.dp, borderCol, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoStories,
+                            contentDescription = null,
+                            tint = IosGreen,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Phát hiện: ${story.bookTitle} • ${story.summaryBadgeText}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (story.author.isNotBlank()) {
+                            Text(
+                                text = "Tác giả: ${story.author}",
+                                fontSize = 10.sp,
+                                color = secondaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    NeoBrutalistPressBox(
+                        onClick = {
+                            focusManager.clearFocus()
+                            showWebReaderPopover = false
+                            showCollectRangeDialog = true
+                        },
+                        isPill = true,
+                        shadowOffset = 2.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = 1.4.dp,
+                        containerColor = IosGreen,
+                        borderColor = borderCol,
+                        shadowColor = shadowCol,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .testTag("wde_detected_collect_save_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Gom và Lưu",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Gom & Lưu",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
             // 2f. Floating Online Web Reader Mode Style Popover (Background, Font Size, Font Family)
             if (showWebReaderPopover) {
                 Box(
@@ -1225,6 +1384,30 @@ fun WdeBrowserScreen(
         }
 
         // =====================================================================
+        // 2f-bis. NEO-BRUTALIST BOTTOM CHAPTER & AUTO-NEXT TOOLBAR
+        // =====================================================================
+        WdeBrowserChapterToolbar(
+            autoNextEnabled = wdeState.autoNextChapterEnabled,
+            hasCollectedChapters = wdeState.scrapedChapterCount > 0,
+            isBusy = isScanningOrPaused || wdeState.phase == WdeScrapePhase.BUILDING_EPUB,
+            onPrevChapter = { WdeScraperEngine.goToPrevChapter(context) },
+            onNextChapter = { WdeScraperEngine.goToNextChapter(context) },
+            onToggleAutoNext = {
+                WdeScraperEngine.setAutoNextChapterEnabled(context, !wdeState.autoNextChapterEnabled)
+            },
+            onCollectOrSaveClick = {
+                focusManager.clearFocus()
+                showWebReaderPopover = false
+                if (wdeState.scrapedChapterCount > 0 && !isScanningOrPaused) {
+                    WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                } else {
+                    WdeScraperEngine.triggerManualRealtimeDetection()
+                    showCollectRangeDialog = true
+                }
+            }
+        )
+
+        // =====================================================================
         // 2g. COMPACT BOTTOM SCRAPED RESULTS PANEL (Shows scraped chapters + Save / Reset to 0)
         // =====================================================================
         val showResultsPanel = wdeState.scrapedChaptersPreview.isNotEmpty() ||
@@ -1240,7 +1423,7 @@ fun WdeBrowserScreen(
                 savedTargetLabel = wdeState.savedNextTargetForHost?.displayLabel,
                 expanded = resultsTrayExpanded,
                 onToggleExpanded = { resultsTrayExpanded = !resultsTrayExpanded },
-                onSaveClick = { WdeScraperEngine.stopAndBuildEpub(context) },
+                onSaveClick = { WdeScraperEngine.openSaveDialogForCollectedChapters(context) },
                 onResetClick = { WdeScraperEngine.resetScrapedResults(context) }
             )
         }
@@ -1541,12 +1724,19 @@ fun WdeBrowserScreen(
     // =========================================================================
     if (showBackgroundAskDialog) {
         Dialog(onDismissRequest = { showBackgroundAskDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = paperBg,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.5.dp, borderCol, RoundedCornerShape(22.dp))
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .neoHardOffsetShadow(
+                        cornerRadius = 22.dp,
+                        offsetX = 4.dp,
+                        offsetY = 4.dp,
+                        shadowColor = shadowCol
+                    )
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(paperBg)
+                    .border(1.6.dp, borderCol, RoundedCornerShape(22.dp))
                     .testTag("wde_background_confirm_dialog")
             ) {
                 Column(
@@ -1664,6 +1854,220 @@ fun WdeBrowserScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 4. FAST COLLECT RANGE PICKER DIALOG (Tất cả / Từ X đến Y / 50 / 100 chương tiếp)
+    // =========================================================================
+    if (showCollectRangeDialog) {
+        WdeCollectRangeDialog(
+            detectedStory = wdeState.detectedStory,
+            fallbackTitle = wdeState.bookTitle.ifBlank { wdeState.pageTitle },
+            onDismiss = { showCollectRangeDialog = false },
+            onStartCollect = { rangeConfig ->
+                showCollectRangeDialog = false
+                ensureNotificationPermission()
+                WdeScraperEngine.startFastBatchCollect(
+                    context = context,
+                    rangeConfig = rangeConfig
+                )
+            }
+        )
+    }
+
+    // =========================================================================
+    // 5. SAVE BOOK DIALOG (Tên sách, Tác giả, Thể loại & Bìa Web / 5 Mẫu PHẦN 1 / Ảnh máy)
+    // =========================================================================
+    if (wdeState.phase == WdeScrapePhase.READY_TO_SAVE && wdeState.scrapedChapterCount > 0) {
+        val detected = wdeState.detectedStory
+        WdeSaveBookDialog(
+            initialTitle = wdeState.bookTitle.ifBlank { detected?.bookTitle.orEmpty() },
+            initialAuthor = wdeState.bookAuthor.ifBlank { detected?.author.orEmpty() },
+            initialGenre = wdeState.bookGenre.ifBlank { detected?.genre.orEmpty() },
+            initialCoverUrl = wdeState.bookCoverUrl.ifBlank { detected?.coverUrl.orEmpty() },
+            chapterCount = wdeState.scrapedChapterCount,
+            onDismiss = { WdeScraperEngine.dismissReadyToSaveDialog() },
+            onConfirmSave = { title, author, genre, coverChoice, webCoverBytes, customCoverUri ->
+                WdeScraperEngine.saveCollectedBookToLibrary(
+                    context = context,
+                    title = title,
+                    author = author,
+                    genre = genre,
+                    coverChoice = coverChoice,
+                    webCoverBytes = webCoverBytes,
+                    customCoverUri = customCoverUri
+                )
+            }
+        )
+    }
+}
+
+/**
+ * Thanh công cụ nổi khối dưới trình duyệt WDE:
+ * - Chương trước / Chương sau (bắt chính xác a[rel="next"], #next_chap, .btn-next, "Chương sau", "Next", "»")
+ * - Công tắc bật/tắt chế độ "Tự sang chương" (cuộn cách đáy < 60px và dừng 1.5s)
+ * - Nút "Gom & Lưu" mở nhanh hộp chọn phạm vi gom hoặc bảng lưu vào thư viện
+ */
+@Composable
+private fun WdeBrowserChapterToolbar(
+    autoNextEnabled: Boolean,
+    hasCollectedChapters: Boolean,
+    isBusy: Boolean,
+    onPrevChapter: () -> Unit,
+    onNextChapter: () -> Unit,
+    onToggleAutoNext: () -> Unit,
+    onCollectOrSaveClick: () -> Unit
+) {
+    val paperBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
+    val borderCol = neoInkBorderColor()
+    val shadowCol = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(paperBg)
+            .border(width = 1.dp, color = borderCol.copy(alpha = 0.3f))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("wde_browser_chapter_toolbar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Chương trước
+        NeoBrutalistPressBox(
+            onClick = onPrevChapter,
+            enabled = !isBusy,
+            cornerRadius = 11.dp,
+            shadowOffset = 2.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.3.dp,
+            containerColor = trayBg,
+            borderColor = borderCol,
+            shadowColor = shadowCol,
+            modifier = Modifier
+                .height(36.dp)
+                .width(42.dp)
+                .testTag("wde_toolbar_prev_chapter")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronLeft,
+                contentDescription = "Chương trước",
+                tint = primaryInk,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        // Chương sau
+        NeoBrutalistPressBox(
+            onClick = onNextChapter,
+            enabled = !isBusy,
+            cornerRadius = 11.dp,
+            shadowOffset = 2.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.3.dp,
+            containerColor = trayBg,
+            borderColor = borderCol,
+            shadowColor = shadowCol,
+            modifier = Modifier
+                .height(36.dp)
+                .testTag("wde_toolbar_next_chapter")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Ch. sau",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryInk,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Chương sau",
+                    tint = primaryInk,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // Tự sang chương toggle
+        NeoBrutalistPressBox(
+            onClick = onToggleAutoNext,
+            isPill = true,
+            shadowOffset = 2.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.3.dp,
+            containerColor = if (autoNextEnabled) IosOrange else trayBg,
+            borderColor = borderCol,
+            shadowColor = shadowCol,
+            modifier = Modifier
+                .weight(1f)
+                .height(36.dp)
+                .testTag("wde_toolbar_auto_next_toggle")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FastForward,
+                    contentDescription = "Tự sang chương",
+                    tint = if (autoNextEnabled) NeoInkLight else primaryInk,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (autoNextEnabled) "Tự sang: BẬT" else "Tự sang ch.",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (autoNextEnabled) NeoInkLight else primaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Gom & Lưu quick button
+        NeoBrutalistPressBox(
+            onClick = onCollectOrSaveClick,
+            enabled = !isBusy,
+            isPill = true,
+            shadowOffset = 2.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.3.dp,
+            containerColor = if (hasCollectedChapters) IosGreen else IosBlue,
+            borderColor = borderCol,
+            shadowColor = shadowCol,
+            modifier = Modifier
+                .height(36.dp)
+                .testTag("wde_toolbar_collect_save_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = if (hasCollectedChapters) Icons.Rounded.Save else Icons.Rounded.Download,
+                    contentDescription = if (hasCollectedChapters) "Lưu sách" else "Gom và Lưu",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (hasCollectedChapters) "Lưu" else "Gom",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }

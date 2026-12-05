@@ -1,5 +1,7 @@
 package com.example.wde
 
+import com.example.ui.components.BookCoverTemplate
+
 /**
  * Trạng thái vòng đời của tiến trình quét truyện Web -> EPUB (WDE).
  */
@@ -7,13 +9,114 @@ enum class WdeScrapePhase {
     IDLE,
     RUNNING,
     PAUSED_OBSTACLE,
+    READY_TO_SAVE,
     BUILDING_EPUB,
     COMPLETED,
     ERROR
 }
 
 /**
- * Một chương truyện đã được trích xuất và làm sạch từ trang web.
+ * Loại trang web truyện được tự động nhận diện theo thời gian thực.
+ */
+enum class WdeDetectedPageType {
+    UNKNOWN,
+    TOC,
+    CHAPTER
+}
+
+/**
+ * Một liên kết chương được nhận diện từ trang Mục lục hoặc thanh điều hướng.
+ */
+data class WdeChapterLink(
+    val index: Int,
+    val title: String,
+    val url: String
+)
+
+/**
+ * Thông tin truyện & danh sách chương tự động phát hiện theo thời gian thực trên WebView.
+ */
+data class WdeDetectedStory(
+    val pageType: WdeDetectedPageType = WdeDetectedPageType.UNKNOWN,
+    val pageUrl: String = "",
+    val bookTitle: String = "",
+    val author: String = "",
+    val genre: String = "",
+    val coverUrl: String = "",
+    val tocUrl: String = "",
+    val chapters: List<WdeChapterLink> = emptyList(),
+    val currentChapterTitle: String = "",
+    val nextChapterUrl: String = "",
+    val prevChapterUrl: String = "",
+    val hasNextButton: Boolean = false,
+    val hasPrevButton: Boolean = false
+) {
+    val isDetected: Boolean
+        get() = pageType != WdeDetectedPageType.UNKNOWN && bookTitle.isNotBlank()
+
+    val summaryBadgeText: String
+        get() = when {
+            chapters.isNotEmpty() -> "${chapters.size} chương"
+            pageType == WdeDetectedPageType.CHAPTER && currentChapterTitle.isNotBlank() -> currentChapterTitle.take(28)
+            pageType == WdeDetectedPageType.CHAPTER -> "Trang đọc chương"
+            else -> "Mục lục"
+        }
+}
+
+/**
+ * Chế độ chọn phạm vi gom chương nhanh từ web.
+ */
+enum class WdeCollectRangeMode {
+    ALL,
+    CUSTOM_RANGE,
+    NEXT_50,
+    NEXT_100
+}
+
+/**
+ * Cấu hình phạm vi gom chương gốc (không qua CleanBook).
+ */
+data class WdeCollectRangeConfig(
+    val mode: WdeCollectRangeMode = WdeCollectRangeMode.ALL,
+    val fromChapter: Int = 1,
+    val toChapter: Int = 50
+) {
+    companion object {
+        /**
+         * Cắt danh sách liên kết chương theo phạm vi người dùng chọn (1-based inclusive).
+         */
+        fun sliceChapterLinks(
+            links: List<WdeChapterLink>,
+            config: WdeCollectRangeConfig,
+            startOffsetIndex: Int = 0
+        ): List<WdeChapterLink> {
+            if (links.isEmpty()) return emptyList()
+            val safeStart = startOffsetIndex.coerceIn(0, links.lastIndex)
+            return when (config.mode) {
+                WdeCollectRangeMode.ALL -> links
+                WdeCollectRangeMode.CUSTOM_RANGE -> {
+                    val startIdx = (config.fromChapter - 1).coerceIn(0, links.lastIndex)
+                    val endIdx = (config.toChapter - 1).coerceIn(startIdx, links.lastIndex)
+                    links.subList(startIdx, endIdx + 1)
+                }
+                WdeCollectRangeMode.NEXT_50 -> links.drop(safeStart).take(50)
+                WdeCollectRangeMode.NEXT_100 -> links.drop(safeStart).take(100)
+            }
+        }
+    }
+}
+
+/**
+ * Lựa chọn nguồn ảnh bìa khi lưu truyện vào Thư viện (PHẦN 1 + PHẦN 4).
+ */
+sealed interface WdeCoverChoice {
+    data object WebOriginal : WdeCoverChoice
+    data class BuiltInTemplate(val template: BookCoverTemplate) : WdeCoverChoice
+    data object DeviceGallery : WdeCoverChoice
+}
+
+/**
+ * Một chương truyện đã được trích xuất từ trang web.
  */
 data class WdeScrapedChapter(
     val index: Int,
@@ -82,7 +185,10 @@ data class WdeSessionState(
     val loadProgress: Int = 0,
     val bookTitle: String = "",
     val bookAuthor: String = "Sưu tầm Web",
+    val bookGenre: String = "",
+    val bookCoverUrl: String = "",
     val scrapedChapterCount: Int = 0,
+    val collectTotalTarget: Int = 0,
     val scrapedChaptersPreview: List<WdeScrapedChapterSummary> = emptyList(),
     val lastChapterTitle: String = "",
     val statusMessage: String = "",
@@ -93,7 +199,10 @@ data class WdeSessionState(
     val errorMessage: String? = null,
     val recentBooks: List<WdeRecentBookRecord> = emptyList(),
     val webReaderEnabled: Boolean = false,
-    val savedNextTargetForHost: WdeCustomNextTarget? = null
+    val savedNextTargetForHost: WdeCustomNextTarget? = null,
+    val detectedStory: WdeDetectedStory? = null,
+    val autoNextChapterEnabled: Boolean = false,
+    val autoNextStatusNotice: String? = null
 ) {
     val isActiveJob: Boolean
         get() = phase == WdeScrapePhase.RUNNING ||

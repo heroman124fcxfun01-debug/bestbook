@@ -359,4 +359,145 @@ class UnifiedDeepCleanUnitTest {
             cleanRes.suspiciousSentences.isEmpty()
         )
     }
+
+    @Test
+    fun layer1_fourPassOverlappingScannerFixes1To4WordSplitsAndProtectsForeignPhrases() {
+        val configLayer1Only = UnifiedDeepCleanConfig(
+            enableSemanticLayer2 = false,
+            detectSuspiciousSentences = false
+        )
+
+        // Pass 1 + Pass 2: "hã y" -> "hãy", "n ày" -> "này"
+        val res2 = engine.cleanParagraph("Anh hã y xem cuốn sách n ày đi.", configLayer1Only)
+        assertEquals("Anh hãy xem cuốn sách này đi.", res2.cleanedText)
+
+        // Pass 3: 3-word boundary shift "khó co à" -> "khóc òa"
+        val res3 = engine.cleanParagraph("Cô bé bật khó co à giữa đêm.", configLayer1Only)
+        assertEquals("Cô bé bật khóc òa giữa đêm.", res3.cleanedText)
+
+        // Pass 4: 4-word multi-syllable split compound ("th ường xu yên", "bất kh ả thi")
+        val res4 = engine.cleanParagraph("Việc này th ường xu yên xảy ra nhưng không bất kh ả thi đâu.", configLayer1Only)
+        assertEquals("Việc này thường xuyên xảy ra nhưng không bất khả thi đâu.", res4.cleanedText)
+
+        // Guardrail: Foreign/Japanese Romaji phrase MUST stay completely intact and NOT be flagged by Layer 2
+        val foreignSentence = "Cô bé mỉm cười nói: Arigatou gozaimasu onee-chan!"
+        val resForeign = engine.cleanParagraph(
+            foreignSentence,
+            UnifiedDeepCleanConfig(enableSemanticLayer2 = true, detectSuspiciousSentences = true)
+        )
+        assertEquals(foreignSentence, resForeign.cleanedText)
+        assertTrue(
+            "Foreign phrase should not be flagged as suspicious, got ${resForeign.suspiciousSentences}",
+            resForeign.suspiciousSentences.isEmpty()
+        )
+    }
+
+    @Test
+    fun spellingMode_tracksGroupedAutoContextualAndUserMemorySources() {
+        val userRule = ErrorMemoryRule(
+            wrongText = "dầy",
+            correctText = "dày",
+            category = ErrorMemoryCategory.TONE_TYPO
+        )
+        val raw = "Môt nãm trước cuốn sách dầy khôgn bị gẫy ở chổ cũ và anh đã sử lý ổn thỏa."
+        val res = engine.cleanParagraph(
+            rawText = raw,
+            config = UnifiedDeepCleanConfig(
+                errorMemoryRules = listOf(userRule),
+                enableVietnameseProofread = true,
+                enableSemanticLayer2 = true
+            )
+        )
+
+        assertTrue("Expected 'Một' in: ${res.cleanedText}", res.cleanedText.contains("Một"))
+        assertTrue("Expected 'năm' in: ${res.cleanedText}", res.cleanedText.contains("năm"))
+        assertTrue("Expected 'dày' in: ${res.cleanedText}", res.cleanedText.contains("dày"))
+        assertTrue("Expected 'không' in: ${res.cleanedText}", res.cleanedText.contains("không"))
+        assertTrue("Expected 'gãy' in: ${res.cleanedText}", res.cleanedText.contains("gãy"))
+        assertTrue("Expected 'chỗ' in: ${res.cleanedText}", res.cleanedText.contains("chỗ"))
+        assertTrue("Expected 'xử lý' in: ${res.cleanedText}", res.cleanedText.contains("xử lý"))
+
+        val byPair = res.appliedSpellingChanges.associateBy { "${it.wrongText}->${it.rightText}" }
+        assertEquals(
+            com.example.pipeline.SpellingFixSource.USER_MEMORY,
+            byPair["dầy->dày"]?.source
+        )
+        assertEquals(
+            com.example.pipeline.SpellingFixSource.AUTO_FIX,
+            byPair["khôgn->không"]?.source
+        )
+        assertEquals(
+            com.example.pipeline.SpellingFixSource.CONTEXTUAL_VERIFIED,
+            byPair["sử lý->xử lý"]?.source
+        )
+    }
+
+    @Test
+    fun suspiciousSection_groupsBySuspectTokenAndGeneratesAutoSuggestions() {
+        val configDetect = UnifiedDeepCleanConfig(
+            enableSemanticLayer2 = true,
+            detectSuspiciousSentences = true
+        )
+        val viterbi = SentenceSemanticViterbiEngine()
+        val gluedL2 = viterbi.refineAndScoreParagraph("Hắn khôngbiếtlàm gì cả.", detectSuspicious = true)
+        assertTrue(gluedL2.suspiciousSentences.isNotEmpty())
+        val firstGlued = gluedL2.suspiciousSentences.first()
+        assertEquals("không biết làm", firstGlued.suggestedToken)
+        assertEquals("Hắn không biết làm gì cả", firstGlued.suggestedSentence)
+
+        val typoEndToEnd = engine.cleanParagraph("Hắn không thể tin đượcc chuyện đó.", configDetect)
+        assertTrue(
+            "Expected suspicious sentence for 'đượcc', cleaned='${typoEndToEnd.cleanedText}'",
+            typoEndToEnd.suspiciousSentences.isNotEmpty()
+        )
+        val firstTypo = typoEndToEnd.suspiciousSentences.first()
+        assertEquals("được", firstTypo.suggestedToken)
+        assertEquals("Hắn không thể tin được chuyện đó", firstTypo.suggestedSentence)
+
+        val entries = listOf(
+            com.example.pipeline.SuspiciousSentenceEntry(
+                id = "1",
+                chapterFileName = "c1.xhtml",
+                chapterTitle = "Chương 1",
+                paragraphIndex = 0,
+                sentenceText = "Cậu ứ đi đi.",
+                paragraphText = "Cậu ứ đi đi.",
+                semanticScore = 0.5f,
+                suspectTokens = listOf("ứ"),
+                suggestedToken = "cứ",
+                suggestedSentence = "Cậu cứ đi đi."
+            ),
+            com.example.pipeline.SuspiciousSentenceEntry(
+                id = "2",
+                chapterFileName = "c2.xhtml",
+                chapterTitle = "Chương 2",
+                paragraphIndex = 1,
+                sentenceText = "Nó ứ ngồi im đó.",
+                paragraphText = "Nó ứ ngồi im đó.",
+                semanticScore = 0.52f,
+                suspectTokens = listOf("ứ"),
+                suggestedToken = "cứ",
+                suggestedSentence = "Nó cứ ngồi im đó."
+            ),
+            com.example.pipeline.SuspiciousSentenceEntry(
+                id = "3",
+                chapterFileName = "c3.xhtml",
+                chapterTitle = "Chương 3",
+                paragraphIndex = 2,
+                sentenceText = "Hắn khôngbiết đường.",
+                paragraphText = "Hắn khôngbiết đường.",
+                semanticScore = 0.45f,
+                suspectTokens = listOf("khôngbiết"),
+                suggestedToken = "không biết",
+                suggestedSentence = "Hắn không biết đường."
+            )
+        )
+        val groups = com.example.ui.components.groupSuspiciousEntriesByToken(entries)
+        assertEquals(2, groups.size)
+        assertEquals("ứ", groups[0].displayToken)
+        assertEquals(2, groups[0].totalCount)
+        assertEquals("cứ", groups[0].dominantSuggestedToken)
+        assertEquals("khôngbiết", groups[1].displayToken)
+        assertEquals(1, groups[1].totalCount)
+    }
 }

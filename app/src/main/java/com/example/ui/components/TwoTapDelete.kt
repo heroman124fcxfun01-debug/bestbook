@@ -71,6 +71,7 @@ fun TwoTapDeleteIconButton(
     key: Any? = Unit,
     icon: ImageVector = Icons.Rounded.DeleteOutline,
     iconSize: Dp = 16.dp,
+    buttonSize: Dp = 28.dp,
     tint: Color = IosRed,
     armedLabel: String = "Xóa?",
     borderColor: Color = neoInkBorderColor()
@@ -85,8 +86,8 @@ fun TwoTapDeleteIconButton(
     Box(
         modifier = modifier
             .animateContentSize()
-            .heightIn(min = 28.dp)
-            .widthIn(min = 28.dp)
+            .heightIn(min = buttonSize)
+            .widthIn(min = buttonSize)
             .clip(if (isArmed) RoundedCornerShape(50) else CircleShape)
             .background(bgColor)
             .then(

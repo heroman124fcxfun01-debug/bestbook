@@ -10,14 +10,17 @@ data class DetectedSuspiciousSentence(
     val sentenceText: String,
     val semanticScore: Float,
     val suspectTokens: List<String>,
-    val reason: String
+    val reason: String,
+    val suggestedToken: String? = null,
+    val suggestedSentence: String? = null
 )
 
 data class SentenceSemanticResult(
     val cleanedText: String,
     val semanticFixCount: Int,
     val averageSemanticScore: Float,
-    val suspiciousSentences: List<DetectedSuspiciousSentence>
+    val suspiciousSentences: List<DetectedSuspiciousSentence>,
+    val appliedChanges: List<AppliedSpellingChange> = emptyList()
 )
 
 /**
@@ -87,13 +90,15 @@ class SentenceSemanticViterbiEngine(
         var scoreSum = 0f
         var scoredCount = 0
         val suspiciousList = mutableListOf<DetectedSuspiciousSentence>()
+        val appliedChanges = mutableListOf<AppliedSpellingChange>()
 
         for (span in sentenceSpans) {
             val rawSentence = span.sentence
-            val (refinedSentence, fixes) = refineSentenceWithViterbi(rawSentence, protectedLowerSet)
+            val (refinedSentence, fixes, sentenceChanges) = refineSentenceWithViterbi(rawSentence, protectedLowerSet)
             rebuilt.append(refinedSentence)
             rebuilt.append(span.trailingDelimiter)
             totalFixes += fixes
+            appliedChanges.addAll(sentenceChanges)
 
             if (detectSuspicious) {
                 val eval = evaluateSentenceSemantics(refinedSentence, protectedLowerSet)
@@ -106,7 +111,9 @@ class SentenceSemanticViterbiEngine(
                                 sentenceText = refinedSentence.trim(),
                                 semanticScore = eval.semanticScore,
                                 suspectTokens = eval.suspectTokens,
-                                reason = eval.reason
+                                reason = eval.reason,
+                                suggestedToken = eval.suggestedToken,
+                                suggestedSentence = eval.suggestedSentence
                             )
                         )
                     }
@@ -119,7 +126,8 @@ class SentenceSemanticViterbiEngine(
             cleanedText = rebuilt.toString(),
             semanticFixCount = totalFixes,
             averageSemanticScore = avgScore,
-            suspiciousSentences = suspiciousList
+            suspiciousSentences = suspiciousList,
+            appliedChanges = appliedChanges
         )
     }
 
@@ -130,10 +138,10 @@ class SentenceSemanticViterbiEngine(
     private fun refineSentenceWithViterbi(
         sentence: String,
         protectedLowerSet: Set<String>
-    ): Pair<String, Int> {
-        if (sentence.isBlank()) return sentence to 0
+    ): Triple<String, Int, List<AppliedSpellingChange>> {
+        if (sentence.isBlank()) return Triple(sentence, 0, emptyList())
         val parts = tokenizeSentence(sentence)
-        if (parts.isEmpty()) return sentence to 0
+        if (parts.isEmpty()) return Triple(sentence, 0, emptyList())
 
         // Group contiguous word tokens separated strictly by single/simple horizontal spaces
         // (no punctuation between them) so Viterbi evaluates full clauses holistically.
@@ -141,6 +149,7 @@ class SentenceSemanticViterbiEngine(
         var idx = 0
         var fixes = 0
         var wordSeenInSentence = false
+        val clauseChanges = mutableListOf<AppliedSpellingChange>()
 
         while (idx < parts.size) {
             val part = parts[idx]
@@ -170,7 +179,7 @@ class SentenceSemanticViterbiEngine(
             }
 
             if (clauseWords.size >= 2) {
-                val (rebuiltClause, clauseFixes) = runClauseViterbi(
+                val (rebuiltClause, clauseFixes, applied) = runClauseViterbi(
                     words = clauseWords,
                     spaces = clauseSpaces,
                     clauseStartsSentence = clauseIsSentenceStart,
@@ -178,12 +187,13 @@ class SentenceSemanticViterbiEngine(
                 )
                 out.append(rebuiltClause)
                 fixes += clauseFixes
+                clauseChanges.addAll(applied)
             } else {
                 out.append(clauseWords[0])
             }
         }
 
-        return out.toString() to fixes
+        return Triple(out.toString(), fixes, clauseChanges)
     }
 
     private data class SyllableEdge(
@@ -211,11 +221,12 @@ class SentenceSemanticViterbiEngine(
         spaces: List<String>,
         clauseStartsSentence: Boolean,
         protectedLowerSet: Set<String>
-    ): Pair<String, Int> {
+    ): Triple<String, Int, List<AppliedSpellingChange>> {
         val n = words.size
         val lowers = Array(n) { normalizeLower(words[it]) }
+        val foreignRunFlags = OverlappingLayer1Scanner.detectForeignPhraseRunFlags(words, enDict, viDict)
         val protectedFlags = BooleanArray(n) { i ->
-            isProtectedToken(
+            foreignRunFlags[i] || isProtectedToken(
                 surface = words[i],
                 lower = lowers[i],
                 isSentenceInitial = clauseStartsSentence && i == 0,
@@ -290,7 +301,7 @@ class SentenceSemanticViterbiEngine(
 
         // Fast path: if no merge candidates exist anywhere in this clause, return verbatim!
         if (!hasAnyMergeCandidate) {
-            return joinClause(words, spaces) to 0
+            return Triple(joinClause(words, spaces), 0, emptyList())
         }
 
         // 2. Run baseline Viterbi DP WITHOUT merges (unmerged reference score)
@@ -300,13 +311,14 @@ class SentenceSemanticViterbiEngine(
         val (bestScore, bestBack) = solveViterbi(n, edgesFrom, allowMerges = true)
 
         if (bestScore <= unmergedScore + MIN_TOTAL_SENTENCE_GAIN) {
-            return joinClause(words, spaces) to 0
+            return Triple(joinClause(words, spaces), 0, emptyList())
         }
 
         // 4. Reconstruct winning lexical groups and apply conservative safety verification
         val chosenGroups = reconstructGroups(n, bestBack)
         val finalEdges = ArrayList<SyllableEdge>(n)
         var mergeFixes = 0
+        val recordedChanges = mutableListOf<AppliedSpellingChange>()
 
         for (group in chosenGroups) {
             val hasMergeInGroup = group.edges.any { it.isMerged }
@@ -337,7 +349,20 @@ class SentenceSemanticViterbiEngine(
             if (groupApproved) {
                 for (edge in group.edges) {
                     finalEdges.add(edge)
-                    if (edge.isMerged) mergeFixes++
+                    if (edge.isMerged) {
+                        mergeFixes++
+                        val rawSpan = words.subList(edge.startIdx, edge.endIdx).joinToString(" ").lowercase(VI_LOCALE)
+                        if (rawSpan != edge.lower) {
+                            recordedChanges.add(
+                                AppliedSpellingChange(
+                                    wrongText = rawSpan,
+                                    rightText = edge.lower,
+                                    source = SpellingFixSource.CONTEXTUAL_VERIFIED,
+                                    count = 1
+                                )
+                            )
+                        }
+                    }
                 }
             } else {
                 // Fall back to original unmerged tokens for this group
@@ -350,7 +375,7 @@ class SentenceSemanticViterbiEngine(
         }
 
         if (mergeFixes == 0) {
-            return joinClause(words, spaces) to 0
+            return Triple(joinClause(words, spaces), 0, emptyList())
         }
 
         // Rebuild clause string preserving original inter-token spaces
@@ -362,7 +387,7 @@ class SentenceSemanticViterbiEngine(
             }
             sb.append(edge.surface)
         }
-        return sb.toString() to mergeFixes
+        return Triple(sb.toString(), mergeFixes, recordedChanges)
     }
 
     private fun buildMergedSyllableCandidate(
@@ -546,7 +571,9 @@ class SentenceSemanticViterbiEngine(
         val semanticScore: Float,
         val isSuspicious: Boolean,
         val suspectTokens: List<String>,
-        val reason: String
+        val reason: String,
+        val suggestedToken: String? = null,
+        val suggestedSentence: String? = null
     )
 
     private fun evaluateSentenceSemantics(
@@ -564,9 +591,16 @@ class SentenceSemanticViterbiEngine(
         }
         if (wordEntries.size < 2) return null
 
+        val foreignRunFlags = OverlappingLayer1Scanner.detectForeignPhraseRunFlags(
+            wordEntries.map { it.first },
+            enDict,
+            viDict
+        )
+
         val gluedTokens = linkedSetOf<String>()
         val unknownTokens = linkedSetOf<String>()
         val brokenFragments = linkedSetOf<String>()
+        val suspectIndexMap = LinkedHashMap<String, Int>()
 
         var validCount = 0
         var rareCount = 0
@@ -575,8 +609,8 @@ class SentenceSemanticViterbiEngine(
             val (surface, lower) = pair
             val isSentenceInit = idx == 0
 
-            // Skip numbers, URLs, acronyms, mid-sentence proper nouns, and valid English words
-            if (isProtectedTokenForScoring(surface, lower, isSentenceInit, protectedLowerSet)) {
+            // Skip numbers, URLs, acronyms, mid-sentence proper nouns, and valid English / foreign-loan runs
+            if (foreignRunFlags[idx] || isProtectedTokenForScoring(surface, lower, isSentenceInit, protectedLowerSet)) {
                 validCount++
                 continue
             }
@@ -595,6 +629,7 @@ class SentenceSemanticViterbiEngine(
                         validCount++
                     } else {
                         brokenFragments.add(surface)
+                        suspectIndexMap.putIfAbsent(surface, idx)
                     }
                 } else {
                     validCount++
@@ -606,12 +641,15 @@ class SentenceSemanticViterbiEngine(
                 when {
                     lower.length <= 2 && lower.none { it in VIETNAMESE_VOWELS } -> {
                         brokenFragments.add(surface)
+                        suspectIndexMap.putIfAbsent(surface, idx)
                     }
                     isLikelyGluedVietnameseWord(lower) -> {
                         gluedTokens.add(surface)
+                        suspectIndexMap.putIfAbsent(surface, idx)
                     }
                     else -> {
                         unknownTokens.add(surface)
+                        suspectIndexMap.putIfAbsent(surface, idx)
                     }
                 }
             }
@@ -666,12 +704,203 @@ class SentenceSemanticViterbiEngine(
                 "Điểm ngữ nghĩa câu thấp (${(clampedScore * 100f).roundToInt()}%)"
         }
 
+        // Compute automatic suggestion for the primary suspect token (used in grouped "Câu cần kiểm tra")
+        var suggestedToken: String? = null
+        var suggestedSentence: String? = null
+        if (isSuspicious && allSuspects.isNotEmpty()) {
+            val primarySuspect = allSuspects.first()
+            val primaryIdx = suspectIndexMap[primarySuspect] ?: -1
+            val leftCtx = if (primaryIdx > 0) wordEntries[primaryIdx - 1].second else null
+            val rightCtx = if (primaryIdx >= 0 && primaryIdx + 1 < wordEntries.size) wordEntries[primaryIdx + 1].second else null
+            val sug = suggestFixForSuspectToken(primarySuspect, leftCtx, rightCtx)
+            if (sug != null && !sug.equals(primarySuspect, ignoreCase = false)) {
+                suggestedToken = sug
+                val trimmedSentence = sentence.trim()
+                val replacedSentence = replaceFirstWholeToken(trimmedSentence, primarySuspect, sug)
+                if (replacedSentence != trimmedSentence) {
+                    suggestedSentence = replacedSentence
+                }
+            }
+        }
+
         return SentenceEvaluation(
             semanticScore = clampedScore,
             isSuspicious = isSuspicious,
             suspectTokens = allSuspects,
-            reason = reason
+            reason = reason,
+            suggestedToken = suggestedToken,
+            suggestedSentence = suggestedSentence
         )
+    }
+
+    /**
+     * Generates a contextual auto-suggestion for a suspect token flagged by Layer 2:
+     * 1. Glued Vietnamese word split (`khôngbiết` -> `không biết`, `đầutóc` -> `đầu tóc`).
+     * 2. Common Telex / adjacent-letter transposition (`khôgn` -> `không`).
+     * 3. Single-edit Vietnamese syllable correction scored by neighbor compound weights (`ứ` + `đi` -> `cứ`).
+     */
+    private fun suggestFixForSuspectToken(
+        surface: String,
+        leftLower: String?,
+        rightLower: String?
+    ): String? {
+        val lower = normalizeLower(surface)
+        if (lower.isEmpty()) return null
+
+        // 1. Try splitting glued Vietnamese words (2-way or 3-way)
+        if (lower.length >= 5 && isLikelyGluedVietnameseWord(lower)) {
+            val split = findBestGluedSplit(lower, leftLower, rightLower)
+            if (split != null) return preserveLeadingCasing(surface, split)
+        }
+
+        // 2. Adjacent character swap (e.g. "khôgn" -> "không", "ngưòi" -> "người")
+        if (lower.length in 2..7) {
+            var bestSwap: String? = null
+            var bestSwapScore = -1.0
+            val chars = lower.toCharArray()
+            for (k in 0 until chars.lastIndex) {
+                val tmp = chars[k]
+                chars[k] = chars[k + 1]
+                chars[k + 1] = tmp
+                val cand = String(chars)
+                if (isValidVietnameseSyllable(cand)) {
+                    val s = scoreCandidateInContext(cand, leftLower, rightLower)
+                    if (s > bestSwapScore) {
+                        bestSwapScore = s
+                        bestSwap = cand
+                    }
+                }
+                // restore
+                chars[k + 1] = chars[k]
+                chars[k] = tmp
+            }
+            if (bestSwap != null && bestSwapScore >= 20.0) {
+                return preserveLeadingCasing(surface, bestSwap)
+            }
+        }
+
+        // 3. Single-char insertion / substitution for short fragments or typos (e.g., "ứ" -> "cứ" / "tứ" / "sứ")
+        if (lower.length in 1..6 && viDict.isLoaded) {
+            var bestCand: String? = null
+            var bestScore = -1.0
+            val candidates = LinkedHashSet<String>()
+
+            // Prefix consonant insertion (e.g. "ứ" -> "cứ", "tứ", "sứ", "đứ"...)
+            for (prefix in COMMON_VI_ONSETS) {
+                val c = prefix + lower
+                if (c.length <= 7 && isValidVietnameseSyllable(c)) candidates.add(c)
+            }
+            // Suffix coda insertion (e.g. "mô" -> "một", "thờ" -> "thời")
+            for (suffix in COMMON_VI_CODAS) {
+                val c = lower + suffix
+                if (c.length <= 7 && isValidVietnameseSyllable(c)) candidates.add(c)
+            }
+            // Single-character deletion (accidental extra keystroke, e.g. "khôngg" -> "không")
+            if (lower.length >= 3) {
+                for (delIdx in lower.indices) {
+                    val c = lower.removeRange(delIdx, delIdx + 1)
+                    if (isValidVietnameseSyllable(c)) candidates.add(c)
+                }
+            }
+
+            for (cand in candidates) {
+                if (cand == lower) continue
+                val score = scoreCandidateInContext(cand, leftLower, rightLower)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCand = cand
+                }
+            }
+
+            // Require contextual compound anchor or high frequency for 1-letter suspects so suggestions stay sensible
+            val minThreshold = if (lower.length <= 2) 75.0 else 45.0
+            if (bestCand != null && bestScore >= minThreshold) {
+                return preserveLeadingCasing(surface, bestCand)
+            }
+        }
+
+        return null
+    }
+
+    private fun findBestGluedSplit(
+        lower: String,
+        leftLower: String?,
+        rightLower: String?
+    ): String? {
+        var bestSplit: String? = null
+        var bestScore = -1.0
+
+        // 2-way split
+        for (splitAt in 2..(lower.length - 2)) {
+            val a = lower.substring(0, splitAt)
+            val b = lower.substring(splitAt)
+            if (isValidVietnameseSyllable(a) && isValidVietnameseSyllable(b)) {
+                val w2 = compoundDict.get2GramWeight(a, b)
+                val wL = if (leftLower != null) compoundDict.get2GramWeight(leftLower, a) else 0
+                val wR = if (rightLower != null) compoundDict.get2GramWeight(b, rightLower) else 0
+                val freq = (viDict.getSyllableScoreNormalized(a) + viDict.getSyllableScoreNormalized(b)) / 30.0
+                val s = (w2 * 2.0) + (wL * 0.6) + (wR * 0.6) + freq
+                if (s > bestScore) {
+                    bestScore = s
+                    bestSplit = "$a $b"
+                }
+            }
+        }
+
+        // 3-way split for longer glued sequences (e.g. "khôngbiếtlàm" -> "không biết làm")
+        if (lower.length >= 8) {
+            for (aIdx in 2..(lower.length - 4)) {
+                val p1 = lower.substring(0, aIdx)
+                if (!isValidVietnameseSyllable(p1)) continue
+                for (bIdx in (aIdx + 2)..(lower.length - 2)) {
+                    val p2 = lower.substring(aIdx, bIdx)
+                    val p3 = lower.substring(bIdx)
+                    if (isValidVietnameseSyllable(p2) && isValidVietnameseSyllable(p3)) {
+                        val w3 = compoundDict.get3GramWeight(p1, p2, p3)
+                        val w12 = compoundDict.get2GramWeight(p1, p2)
+                        val w23 = compoundDict.get2GramWeight(p2, p3)
+                        val freq = (viDict.getSyllableScoreNormalized(p1) +
+                            viDict.getSyllableScoreNormalized(p2) +
+                            viDict.getSyllableScoreNormalized(p3)) / 40.0
+                        val s = (w3 * 2.4) + (w12 * 1.4) + (w23 * 1.4) + freq + 15.0
+                        if (s > bestScore) {
+                            bestScore = s
+                            bestSplit = "$p1 $p2 $p3"
+                        }
+                    }
+                }
+            }
+        }
+
+        return bestSplit
+    }
+
+    private fun scoreCandidateInContext(
+        cand: String,
+        leftLower: String?,
+        rightLower: String?
+    ): Double {
+        val wL = if (leftLower != null) compoundDict.get2GramWeight(leftLower, cand) else 0
+        val wR = if (rightLower != null) compoundDict.get2GramWeight(cand, rightLower) else 0
+        val wTri = if (leftLower != null && rightLower != null) {
+            compoundDict.get3GramWeight(leftLower, cand, rightLower)
+        } else 0
+        val freq = if (viDict.isLoaded) viDict.getSyllableScoreNormalized(cand) / 18.0 else 20.0
+        return (wTri * 1.8) + (wL * 1.25) + (wR * 1.25) + freq
+    }
+
+    private fun preserveLeadingCasing(original: String, suggestion: String): String {
+        if (original.isEmpty() || suggestion.isEmpty()) return suggestion
+        return when {
+            original.length >= 2 && original.all { !it.isLetter() || it.isUpperCase() } -> suggestion.uppercase(VI_LOCALE)
+            original[0].isUpperCase() -> suggestion.replaceFirstChar { it.titlecase(VI_LOCALE) }
+            else -> suggestion
+        }
+    }
+
+    private fun replaceFirstWholeToken(sentence: String, target: String, replacement: String): String {
+        val regex = Regex("""(?<![\p{L}\p{N}])${Regex.escape(target)}(?![\p{L}\p{N}])""")
+        return regex.replaceFirst(sentence, Regex.escapeReplacement(replacement))
     }
 
     /**
@@ -832,8 +1061,21 @@ class SentenceSemanticViterbiEngine(
             val isWordChar = sentence[i].isLetterOrDigit()
             val start = i
             i++
-            while (i < len && sentence[i].isLetterOrDigit() == isWordChar) {
-                i++
+            if (isWordChar) {
+                while (i < len) {
+                    val ch = sentence[i]
+                    if (ch.isLetterOrDigit()) {
+                        i++
+                    } else if (ch == '-' && i + 1 < len && sentence[i + 1].isLetterOrDigit()) {
+                        i++
+                    } else {
+                        break
+                    }
+                }
+            } else {
+                while (i < len && !sentence[i].isLetterOrDigit()) {
+                    i++
+                }
             }
             parts.add(RawPart(sentence.substring(start, i), isWordChar))
         }
@@ -921,6 +1163,12 @@ class SentenceSemanticViterbiEngine(
             "mà", "thì", "nếu", "vì", "nên", "khi", "lúc", "như", "rất", "quá", "lắm", "cũng",
             "vẫn", "chưa", "rồi", "bị", "được", "này", "đó", "kia", "ấy", "một", "các", "những"
         )
+
+        private val COMMON_VI_ONSETS = listOf(
+            "c", "t", "n", "m", "b", "đ", "d", "l", "h", "v", "s", "x", "r", "g", "k", "p", "q",
+            "th", "nh", "ch", "tr", "kh", "ng", "ph", "gi", "qu", "gh", "ngh"
+        )
+        private val COMMON_VI_CODAS = listOf("n", "t", "c", "m", "p", "i", "y", "u", "o", "ng", "nh", "ch")
 
         private val FALLBACK_ENGLISH_WORDS = setOf(
             "android", "python", "kotlin", "java", "cleanbook", "bookflux", "ebook", "epub",

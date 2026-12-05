@@ -1,6 +1,7 @@
 package com.example.audio.vieneu
 
 import android.content.Context
+import com.example.pipeline.VietnameseCompoundDictionary
 import java.text.Normalizer
 import java.util.Locale
 
@@ -89,7 +90,11 @@ object VieNeuTextNormalizer {
     // Public Entry Point
     // -------------------------------------------------------------------------
 
-    fun normalize(rawText: String, context: Context? = null): String {
+    fun normalize(
+        rawText: String,
+        context: Context? = null,
+        continuationClause: Boolean = false
+    ): String {
         if (context != null) ensureBrandsLoaded(context)
         if (rawText.isBlank()) return ""
 
@@ -108,7 +113,7 @@ object VieNeuTextNormalizer {
         t = expandAbbreviations(t)
         t = expandMathAndSymbols(t)
         t = expandDecimalAndIntegerNumbers(t)
-        t = cleanupWhitespaceAndPunctuation(t)
+        t = cleanupWhitespaceAndPunctuation(t, continuationClause = continuationClause)
         return t
     }
 
@@ -149,10 +154,12 @@ object VieNeuTextNormalizer {
 
     data class SmartSubChunk(
         val text: String,
-        val pauseAfterMs: Int
+        val pauseAfterMs: Int,
+        val isForcedContinuation: Boolean = false
     )
 
-    const val MAX_NATURAL_SENTENCE_WORDS = 30
+    const val MAX_NATURAL_SENTENCE_WORDS = 32
+    const val FORCED_SPLIT_PAUSE_MS = 0
     const val CLAUSE_PAUSE_MS = 120
     const val SENTENCE_PAUSE_MS = 300
 
@@ -162,6 +169,7 @@ object VieNeuTextNormalizer {
     private val RE_INITIAL_DOT = Regex("\\b([A-ZĐ])\\.(?=[A-ZĐ])")
     private val RE_NATURAL_SENTENCE_SPLIT = Regex("(?<=[.!?…][\"”'»)]?)\\s+")
     private val RE_COMMA_LIKE_SPLIT = Regex("(?<=[,;:])\\s+")
+    private val RE_SOFT_LINE_BREAK = Regex("(?<=[\\p{L}\\p{N},;:])[ \\t]*\\r?\\n[ \\t]*(?=\\p{Ll})")
 
     /**
      * Tách đoạn văn thành các câu tự nhiên trọn vẹn kết thúc bằng `.`, `?`, `!`, `...`/`…` hoặc `\n`.
@@ -193,6 +201,7 @@ object VieNeuTextNormalizer {
         val cleaned = Normalizer.normalize(rawText, Normalizer.Form.NFC)
             .replace('\u00A0', ' ')
             .replace('\u200B', ' ')
+            .let { RE_SOFT_LINE_BREAK.replace(it, " ") }
             .trim()
         if (cleaned.isEmpty()) return emptyList()
 
@@ -226,10 +235,19 @@ object VieNeuTextNormalizer {
                     val trimmedPart = part.trim()
                     if (countWords(trimmedPart) > 0) {
                         val isLastPart = partIdx == parts.lastIndex
+                        val endsWithNaturalPausePunc = trimmedPart.trimEnd('"', '”', '\'', '»', ')')
+                            .lastOrNull() in setOf(',', ';', ':', '.', '!', '?', '…')
+                        val isForcedContinuation = !isLastPart && !endsWithNaturalPausePunc
+                        val pauseMs = when {
+                            isLastPart -> endPause
+                            isForcedContinuation -> FORCED_SPLIT_PAUSE_MS
+                            else -> CLAUSE_PAUSE_MS
+                        }
                         result.add(
                             SmartSubChunk(
                                 text = trimmedPart,
-                                pauseAfterMs = if (isLastPart) endPause else CLAUSE_PAUSE_MS
+                                pauseAfterMs = pauseMs,
+                                isForcedContinuation = isForcedContinuation
                             )
                         )
                     }
@@ -387,18 +405,101 @@ object VieNeuTextNormalizer {
         val result = mutableListOf<String>()
         var idx = 0
         while (idx < tokens.size) {
-            val end = minOf(idx + maxWords, tokens.size)
-            val remaining = tokens.size - end
+            val nominalEnd = minOf(idx + maxWords, tokens.size)
+            if (nominalEnd >= tokens.size) {
+                result.add(tokens.subList(idx, tokens.size).joinToString(" "))
+                break
+            }
+            val remaining = tokens.size - nominalEnd
             // Avoid leaving a tiny orphan tail (< 8 words) by balancing the last two chunks
-            val actualEnd = if (remaining in 1..7 && end - idx > 16) {
+            val targetEnd = if (remaining in 1..7 && nominalEnd - idx > 16) {
                 idx + (tokens.size - idx + 1) / 2
             } else {
-                end
+                nominalEnd
             }
+            val actualEnd = findSafeVietnameseSplitIndex(tokens, idx, targetEnd)
             result.add(tokens.subList(idx, actualEnd).joinToString(" "))
             idx = actualEnd
         }
         return result
+    }
+
+    /**
+     * Picks the most natural split index around [targetEnd] inside a long comma-less Vietnamese clause:
+     * - Strongly avoids splitting inside any 2- or 3-syllable Vietnamese compound word (e.g. "vấn | đề",
+     *   "hôm | qua", "thời | gian", "tự | nhiên") via [VietnameseCompoundDictionary].
+     * - Avoids cutting right after tight leading function words / numbers / classifiers ("một | ...",
+     *   "những | ...", "của | ...", "đang | ...").
+     * - Prefers splitting right before natural clause conjunctions ("nhưng", "mà", "nên", "vì", "khi", "và"...).
+     */
+    internal fun findSafeVietnameseSplitIndex(
+        tokens: List<String>,
+        startIdx: Int,
+        targetEnd: Int
+    ): Int {
+        val minSplit = maxOf(startIdx + 6, targetEnd - 6).coerceAtMost(tokens.size - 1)
+        val maxSplit = minOf(tokens.size - 1, targetEnd + 3).coerceAtLeast(minSplit)
+        if (minSplit >= maxSplit) return targetEnd.coerceIn(startIdx + 1, tokens.size - 1)
+
+        val lowerWords = Array(tokens.size) { i ->
+            cleanTokenForCompoundLookup(tokens[i])
+        }
+
+        var bestSplit = targetEnd.coerceIn(minSplit, maxSplit)
+        var bestScore = Int.MIN_VALUE
+
+        for (split in minSplit..maxSplit) {
+            val leftWord = lowerWords[split - 1]
+            val rightWord = lowerWords[split]
+            var score = -kotlin.math.abs(split - targetEnd) * 3
+
+            // Never cut inside a 2-syllable Vietnamese compound word (e.g. "vấn đề", "hôm qua", "một cách")
+            if (leftWord.isNotEmpty() && rightWord.isNotEmpty()) {
+                val bigramWeight = VietnameseCompoundDictionary.getCompoundWeight("$leftWord $rightWord")
+                if (bigramWeight > 0) {
+                    score -= 1000 + bigramWeight * 4
+                }
+                // Also protect 3-syllable compounds spanning the boundary
+                if (split >= 2 && lowerWords[split - 2].isNotEmpty()) {
+                    val triLeft = VietnameseCompoundDictionary.getCompoundWeight(
+                        "${lowerWords[split - 2]} $leftWord $rightWord"
+                    )
+                    if (triLeft > 0) score -= 900 + triLeft * 3
+                }
+                if (split + 1 < tokens.size && lowerWords[split + 1].isNotEmpty()) {
+                    val triRight = VietnameseCompoundDictionary.getCompoundWeight(
+                        "$leftWord $rightWord ${lowerWords[split + 1]}"
+                    )
+                    if (triRight > 0) score -= 900 + triRight * 3
+                }
+            }
+
+            // Avoid splitting right after a number, classifier, preposition, or tight modifier
+            if (leftWord in NON_TRAILING_SPLIT_WORDS || leftWord.all { it.isDigit() }) {
+                score -= 220
+            }
+            // Avoid leaving a bare trailing punctuationless single-letter or starting with a tight post-modifier
+            if (rightWord in NON_LEADING_SPLIT_WORDS) {
+                score -= 180
+            }
+
+            // Prefer splitting right before a natural clause boundary word
+            if (rightWord in NATURAL_CLAUSE_START_WORDS) {
+                score += 65
+            }
+
+            if (score > bestScore) {
+                bestScore = score
+                bestSplit = split
+            }
+        }
+        return bestSplit
+    }
+
+    private fun cleanTokenForCompoundLookup(rawToken: String): String {
+        return Normalizer.normalize(rawToken, Normalizer.Form.NFC)
+            .lowercase(Locale.ROOT)
+            .trim { !it.isLetterOrDigit() }
     }
 
     /**
@@ -929,7 +1030,10 @@ object VieNeuTextNormalizer {
         return out.joinToString(" ")
     }
 
-    private fun cleanupWhitespaceAndPunctuation(text: String): String {
+    private fun cleanupWhitespaceAndPunctuation(
+        text: String,
+        continuationClause: Boolean = false
+    ): String {
         // Preserve explicit bilingual `<en>...</en>`, `__start_en__...__end_en__`, and `<|emotion_k|>` tags
         val preservedTags = mutableListOf<String>()
         val tagRegex = Regex("(?i)</?en>|__start_en__|__end_en__|<\\|emotion_[1-9]\\|>")
@@ -951,12 +1055,34 @@ object VieNeuTextNormalizer {
             t = t.replace("\uE000TAG${idx}\uE001", original)
         }
         t = t.replace(Regex("\\s+"), " ").trim()
-        // Giữ lại dấu kết câu tối thiểu để bộ dự đoán độ dài ngắt hơi tự nhiên
+        // Giữ lại dấu kết thúc phù hợp: vế nối tiếp giữa câu dùng dấu phẩy nhẹ (không hạ giọng kết câu),
+        // còn câu hoàn chỉnh giữ dấu chấm `.` để EOS dừng sạch.
         if (t.isNotEmpty() && t.last() !in setOf('.', '!', '?', ',')) {
-            t = "$t."
+            t = if (continuationClause) "$t," else "$t."
         }
         return t
     }
+
+    private val NON_TRAILING_SPLIT_WORDS = setOf(
+        "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười", "trăm", "nghìn", "vạn", "triệu",
+        "những", "các", "mỗi", "mọi", "cả", "toàn", "vài", "nhiều", "ít", "mấy", "chút",
+        "cái", "con", "chiếc", "bức", "tấm", "người", "kẻ", "đứa", "sự", "việc", "cuộc", "nỗi", "niềm",
+        "có", "không", "chưa", "chẳng", "đã", "đang", "sẽ", "vẫn", "cũng", "chỉ", "mới", "lại", "còn",
+        "rất", "quá", "hơi", "khá", "càng", "thật", "vô", "cực", "siêu",
+        "của", "cho", "với", "về", "từ", "trong", "ngoài", "trên", "dưới", "giữa", "bên", "tại", "ở",
+        "bằng", "theo", "như", "bởi", "do", "vì", "nếu", "tuy", "dù", "khi", "lúc", "nhưng", "mà", "nên", "và", "hoặc", "hay", "là"
+    )
+
+    private val NON_LEADING_SPLIT_WORDS = setOf(
+        "này", "đó", "ấy", "kia", "đây", "đấy", "nào", "đâu", "sao", "gì",
+        "lắm", "quá", "nữa", "thêm", "luôn", "ngay", "nhé", "nhỉ", "chứ", "ạ", "à", "ơi", "vậy", "thế",
+        "ra", "vào", "lên", "xuống", "đi", "lại", "qua", "xong", "mất", "được"
+    )
+
+    private val NATURAL_CLAUSE_START_WORDS = setOf(
+        "nhưng", "mà", "nên", "vì", "bởi", "tuy", "dù", "nếu", "khi", "sau", "trước",
+        "rồi", "và", "hoặc", "hay", "còn", "liền", "bỗng", "chợt", "khiến", "để", "rằng", "từ", "trong", "ngoài", "trên", "dưới"
+    )
 
     // -------------------------------------------------------------------------
     // Lookup Tables & Compiled Regexes

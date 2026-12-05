@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.example.pipeline.VietnameseCompoundDictionary
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -171,6 +172,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             try {
                 onSynthesizingChanged(true)
                 val readyTurbo = ensureTurboEngineReady()
+                VietnameseCompoundDictionary.ensureLoaded(appContext)
                 if (!isActive || cancelFlag.get()) return@launch
 
                 val sampleRate = TURBO_SAMPLE_RATE
@@ -245,15 +247,17 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                     naturalUtterances.forEachIndexed { subIdx, subChunk ->
                                         if (!isActive || cancelFlag.get()) return@launch
 
-                                        // Thermal-aware pacing: once >= 2 chunks are safely queued ahead of the speaker,
-                                        // let the CPU briefly cool down between synthesis passes without risking any stall.
-                                        val queuedNow = bufferedChunks.get()
-                                        if (queuedNow >= 3) {
-                                            delay(THERMAL_COOLDOWN_HIGH_MS)
-                                        } else if (queuedNow >= 2) {
-                                            delay(THERMAL_COOLDOWN_MODERATE_MS)
+                                        // Thermal-aware pacing: apply brief cooldown ONLY at sentence boundaries (subIdx == 0)
+                                        // when >= 2 chunks are safely queued ahead, NEVER mid-sentence between sub-chunks.
+                                        if (subIdx == 0) {
+                                            val queuedNow = bufferedChunks.get()
+                                            if (queuedNow >= 3) {
+                                                delay(THERMAL_COOLDOWN_HIGH_MS)
+                                            } else if (queuedNow >= 2) {
+                                                delay(THERMAL_COOLDOWN_MODERATE_MS)
+                                            }
+                                            if (!isActive || cancelFlag.get()) return@launch
                                         }
-                                        if (!isActive || cancelFlag.get()) return@launch
 
                                         val seed = 42L + (item.paragraphIndex * 131L) + (planned.leadSentenceIndex * 17L) + subIdx
                                         val pcm = readyTurbo.synthesizeTextChunkPcm16(
@@ -423,10 +427,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                             if (isActive && !cancelFlag.get()) {
                                 val silence = when {
                                     chunk.isLastChunkOfParagraph -> paragraphSilenceBuffer
+                                    chunk.pauseAfterMs <= VieNeuTextNormalizer.FORCED_SPLIT_PAUSE_MS -> null
                                     chunk.pauseAfterMs >= VieNeuTextNormalizer.SENTENCE_PAUSE_MS -> sentenceSilenceBuffer
                                     else -> clauseSilenceBuffer
                                 }
-                                if (silence.isNotEmpty()) {
+                                if (silence != null && silence.isNotEmpty()) {
                                     writePcmChunked(track, silence) { !isActive || cancelFlag.get() }
                                     totalWrittenFrames += silence.size.toLong()
                                 }
@@ -528,6 +533,7 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             try {
                 onSynthesizingChanged(true)
                 val readyTurbo = ensureTurboEngineReady()
+                VietnameseCompoundDictionary.ensureLoaded(appContext)
                 if (!isActive || cancelFlag.get()) return@launch
 
                 val turboVoice = VieNeuTurboVoiceRepository.loadVoiceData(appContext, voiceName)
@@ -620,12 +626,12 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                             }
                             writePcmChunked(track, chunk.pcm16) { !isActive || cancelFlag.get() }
                             if (isActive && !cancelFlag.get()) {
-                                val silence = if (chunk.pauseAfterMs >= VieNeuTextNormalizer.SENTENCE_PAUSE_MS) {
-                                    sentenceSilenceBuffer
-                                } else {
-                                    clauseSilenceBuffer
+                                val silence = when {
+                                    chunk.pauseAfterMs <= VieNeuTextNormalizer.FORCED_SPLIT_PAUSE_MS -> null
+                                    chunk.pauseAfterMs >= VieNeuTextNormalizer.SENTENCE_PAUSE_MS -> sentenceSilenceBuffer
+                                    else -> clauseSilenceBuffer
                                 }
-                                if (silence.isNotEmpty()) {
+                                if (silence != null && silence.isNotEmpty()) {
                                     writePcmChunked(track, silence) { !isActive || cancelFlag.get() }
                                 }
                             }
@@ -735,7 +741,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         val out = ArrayList<UtteranceSubChunk>(naturalSpoken.size)
         naturalSpoken.forEachIndexed { idx, part ->
             val displayClause = naturalDisplay.getOrNull(idx)?.text?.takeIf { it.isNotBlank() } ?: part.text
-            val normalized = VieNeuTextNormalizer.normalize(part.text, appContext)
+            val normalized = VieNeuTextNormalizer.normalize(
+                rawText = part.text,
+                context = appContext,
+                continuationClause = part.isForcedContinuation
+            )
             if (normalized.isBlank()) return@forEachIndexed
             if (VieNeuTextNormalizer.countWords(normalized) > TURBO_MAX_CHUNK_WORDS) {
                 val refined = VieNeuTextNormalizer.splitIntoNaturalSentences(
@@ -745,10 +755,15 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                 )
                 if (refined.isNotEmpty()) {
                     refined.forEach { r ->
+                        val refinedText = if (r.isForcedContinuation) {
+                            ensureContinuationPunctuation(r.text)
+                        } else {
+                            r.text
+                        }
                         out.add(
                             UtteranceSubChunk(
                                 displayText = displayClause,
-                                spokenText = r.text,
+                                spokenText = refinedText,
                                 pauseAfterMs = r.pauseAfterMs
                             )
                         )
@@ -778,7 +793,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
 
         val finalUtterances = ArrayList<VieNeuTextNormalizer.SmartSubChunk>(natural.size)
         for (part in natural) {
-            val normalized = VieNeuTextNormalizer.normalize(part.text, appContext)
+            val normalized = VieNeuTextNormalizer.normalize(
+                rawText = part.text,
+                context = appContext,
+                continuationClause = part.isForcedContinuation
+            )
             if (normalized.isBlank()) continue
             if (VieNeuTextNormalizer.countWords(normalized) > TURBO_MAX_CHUNK_WORDS) {
                 val refined = VieNeuTextNormalizer.splitIntoNaturalSentences(
@@ -787,18 +806,32 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                     finalPauseMs = part.pauseAfterMs
                 )
                 if (refined.isNotEmpty()) {
-                    finalUtterances.addAll(refined)
+                    refined.forEach { r ->
+                        val refinedText = if (r.isForcedContinuation) {
+                            ensureContinuationPunctuation(r.text)
+                        } else {
+                            r.text
+                        }
+                        finalUtterances.add(r.copy(text = refinedText))
+                    }
                     continue
                 }
             }
             finalUtterances.add(
                 VieNeuTextNormalizer.SmartSubChunk(
                     text = normalized,
-                    pauseAfterMs = part.pauseAfterMs
+                    pauseAfterMs = part.pauseAfterMs,
+                    isForcedContinuation = part.isForcedContinuation
                 )
             )
         }
         return finalUtterances
+    }
+
+    private fun ensureContinuationPunctuation(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return trimmed
+        return if (trimmed.last() in setOf('.', '!', '?', ',')) trimmed else "$trimmed,"
     }
 
     @Synchronized
@@ -883,10 +916,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         internal const val CHAPTER_PREFETCH_CAPACITY = 4
         private const val PREVIEW_PREFETCH_CAPACITY = 3
 
-        // Optimal Turbo chunk sizing: matches official `min_chars=20` short-chunk guard & keeps attention fast
-        internal const val TURBO_MAX_CHUNK_WORDS = 18
+        // Optimal Turbo chunk sizing: keeps full continuous sentences intact (<= 32 words) so mid-sentence
+        // pauses never break natural Vietnamese flow while still capping AR attention latency.
+        internal const val TURBO_MAX_CHUNK_WORDS = 32
         internal const val MIN_TURBO_CHUNK_CHARS = 20
-        internal const val MAX_MERGED_CHUNK_CHARS = 120
+        internal const val MAX_MERGED_CHUNK_CHARS = 170
 
         // Pre-roll threshold: if opening chunk is < 2.2s audio, prefetch chunk #2 before starting AudioTrack
         private const val PRE_ROLL_SHORT_CHUNK_SAMPLES = (TURBO_SAMPLE_RATE * 22) / 10

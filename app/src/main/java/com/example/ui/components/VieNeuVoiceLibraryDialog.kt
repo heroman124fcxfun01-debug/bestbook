@@ -253,7 +253,7 @@ fun VieNeuVoiceLibraryContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 14.dp, vertical = 14.dp)
             .testTag("vieneu_voice_library_dialog"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -265,38 +265,45 @@ fun VieNeuVoiceLibraryContent(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(29.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(IosBlue.copy(alpha = 0.16f))
-                        .border(1.4.dp, borderCol, RoundedCornerShape(10.dp)),
+                        .border(1.3.dp, borderCol, RoundedCornerShape(9.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         tint = IosBlue,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(14.5.dp)
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp)
+                ) {
                     Text(
-                        text = "Thư viện giọng VieNeu",
-                        fontSize = 15.sp,
+                        text = "Thư viện giọng",
+                        fontSize = 14.5.sp,
+                        lineHeight = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = primaryInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${filteredVoices.size}/${voices.size} giọng • AI 24 kHz Offline",
-                        fontSize = 10.5.sp,
+                        text = "${filteredVoices.size}/${voices.size} giọng • AI",
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
                         color = secondaryInk,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -308,10 +315,10 @@ fun VieNeuVoiceLibraryContent(
                 // Nút lọc bật/tắt thanh bộ lọc
                 NeoBrutalistPressBox(
                     onClick = { showFilterBar = !showFilterBar },
-                    cornerRadius = 10.dp,
-                    shadowOffset = 2.dp,
-                    pressDepth = 1.5.dp,
-                    borderWidth = 1.4.dp,
+                    cornerRadius = 9.dp,
+                    shadowOffset = 1.8.dp,
+                    pressDepth = 1.4.dp,
+                    borderWidth = 1.3.dp,
                     containerColor = if (showFilterBar || activeFilter != VieNeuVoiceFilter.ALL) {
                         IosBlue
                     } else {
@@ -320,36 +327,36 @@ fun VieNeuVoiceLibraryContent(
                     borderColor = borderCol,
                     shadowColor = shadowCol,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(29.dp)
                         .testTag("vieneu_library_filter_toggle")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.FilterList,
                         contentDescription = "Bộ lọc giọng VieNeu",
                         tint = if (showFilterBar || activeFilter != VieNeuVoiceFilter.ALL) Color.White else primaryInk,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(14.5.dp)
                     )
                 }
 
                 // Nút đóng
                 NeoBrutalistPressBox(
                     onClick = onClose,
-                    cornerRadius = 10.dp,
-                    shadowOffset = 2.dp,
-                    pressDepth = 1.5.dp,
-                    borderWidth = 1.4.dp,
+                    cornerRadius = 9.dp,
+                    shadowOffset = 1.8.dp,
+                    pressDepth = 1.4.dp,
+                    borderWidth = 1.3.dp,
                     containerColor = itemBg,
                     borderColor = borderCol,
                     shadowColor = shadowCol,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(29.dp)
                         .testTag("vieneu_library_close_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Đóng thư viện giọng",
                         tint = primaryInk,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(14.5.dp)
                     )
                 }
             }
@@ -359,26 +366,27 @@ fun VieNeuVoiceLibraryContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 42.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .heightIn(min = 38.dp)
+                .clip(RoundedCornerShape(11.dp))
                 .background(itemBg)
-                .border(1.4.dp, borderCol, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .border(1.3.dp, borderCol, RoundedCornerShape(11.dp))
+                .padding(horizontal = 10.dp, vertical = 7.dp)
                 .testTag("vieneu_library_search_box"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Search,
                 contentDescription = "Tìm kiếm giọng đọc",
                 tint = IosBlue,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(14.dp)
             )
             Box(modifier = Modifier.weight(1f)) {
                 if (searchQuery.isEmpty()) {
                     Text(
-                        text = "Tìm theo tên giọng, vùng miền, phong cách...",
+                        text = "Tìm tên giọng, vùng miền, phong cách...",
                         fontSize = 12.sp,
+                        lineHeight = 15.sp,
                         color = secondaryInk.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -389,7 +397,8 @@ fun VieNeuVoiceLibraryContent(
                     onValueChange = { searchQuery = it },
                     singleLine = true,
                     textStyle = TextStyle(
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = primaryInk
                     ),
@@ -402,7 +411,7 @@ fun VieNeuVoiceLibraryContent(
             if (searchQuery.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .background(borderCol.copy(alpha = 0.14f))
                         .clickable { searchQuery = "" }
@@ -413,7 +422,7 @@ fun VieNeuVoiceLibraryContent(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Xóa từ khóa tìm kiếm",
                         tint = primaryInk,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(12.dp)
                     )
                 }
             }
@@ -439,7 +448,7 @@ fun VieNeuVoiceLibraryContent(
                     NeoBrutalistPressBox(
                         onClick = { activeFilter = filter },
                         isPill = true,
-                        shadowOffset = 2.dp,
+                        shadowOffset = 1.8.dp,
                         pressDepth = 1.2.dp,
                         borderWidth = 1.2.dp,
                         containerColor = if (isSelected) IosBlue else itemBg,
@@ -450,11 +459,12 @@ fun VieNeuVoiceLibraryContent(
                         Text(
                             text = label,
                             fontSize = 11.sp,
+                            lineHeight = 13.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isSelected) Color.White else primaryInk,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -474,7 +484,7 @@ fun VieNeuVoiceLibraryContent(
             ) {
                 Text(
                     text = "Không tìm thấy giọng VieNeu phù hợp.",
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = secondaryInk
                 )
@@ -484,9 +494,9 @@ fun VieNeuVoiceLibraryContent(
                         activeFilter = VieNeuVoiceFilter.ALL
                     },
                     isPill = true,
-                    shadowOffset = 2.dp,
-                    pressDepth = 1.5.dp,
-                    borderWidth = 1.3.dp,
+                    shadowOffset = 1.8.dp,
+                    pressDepth = 1.4.dp,
+                    borderWidth = 1.2.dp,
                     containerColor = IosBlue,
                     borderColor = borderCol,
                     shadowColor = shadowCol,
@@ -494,10 +504,10 @@ fun VieNeuVoiceLibraryContent(
                 ) {
                     Text(
                         text = "Hiển thị tất cả giọng",
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -550,7 +560,8 @@ fun VieNeuVoiceLibraryContent(
                                 ) {
                                     Text(
                                         text = voice.name,
-                                        fontSize = 13.sp,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 17.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = if (selected) IosBlue else primaryInk,
                                         maxLines = 1,
@@ -564,32 +575,39 @@ fun VieNeuVoiceLibraryContent(
                                     }
                                     Text(
                                         text = voice.shortTag,
-                                        fontSize = 9.sp,
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 12.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .clip(RoundedCornerShape(5.dp))
                                             .background(tagColor)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
                                     )
                                     if (voice.isCustom && voice.preferredSteps != null) {
                                         Text(
                                             text = "${voice.preferredSteps}b",
-                                            fontSize = 9.sp,
+                                            fontSize = 9.5.sp,
+                                            lineHeight = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = primaryInk,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
+                                                .clip(RoundedCornerShape(5.dp))
                                                 .background(borderCol.copy(alpha = 0.12f))
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
                                         )
                                     }
                                 }
                                 Text(
                                     text = voice.description.ifBlank { "Giọng tiếng Việt tự nhiên" },
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.5.sp,
                                     color = secondaryInk,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -602,20 +620,20 @@ fun VieNeuVoiceLibraryContent(
                                     NeoBrutalistPressBox(
                                         onClick = { onPreviewVoice(voice) },
                                         isCircle = true,
-                                        shadowOffset = 1.8.dp,
-                                        pressDepth = 1.2.dp,
-                                        borderWidth = 1.2.dp,
+                                        shadowOffset = 1.5.dp,
+                                        pressDepth = 1.1.dp,
+                                        borderWidth = 1.15.dp,
                                         containerColor = if (isPreviewingThis) IosRed else neoPaperSurfaceColor(),
                                         borderColor = borderCol,
                                         shadowColor = shadowCol,
                                         modifier = Modifier
-                                            .size(30.dp)
+                                            .size(25.dp)
                                             .testTag("vieneu_library_preview_${voice.name}")
                                     ) {
                                         if (isPreviewingThis && isSynthesizingAi) {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(13.dp),
-                                                strokeWidth = 1.8.dp,
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.6.dp,
                                                 color = Color.White
                                             )
                                         } else {
@@ -623,7 +641,7 @@ fun VieNeuVoiceLibraryContent(
                                                 imageVector = if (isPreviewingThis) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                                                 contentDescription = if (isPreviewingThis) "Dừng nghe thử ${voice.name}" else "Nghe thử ${voice.name}",
                                                 tint = if (isPreviewingThis) Color.White else IosBlue,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(13.5.dp)
                                             )
                                         }
                                     }
@@ -634,18 +652,28 @@ fun VieNeuVoiceLibraryContent(
                                         onConfirmedDelete = { onDeleteCustomVoice(voice.name) },
                                         contentDescription = "Xóa giọng tự tạo ${voice.name}",
                                         key = voice.name,
+                                        iconSize = 13.5.dp,
+                                        buttonSize = 25.dp,
                                         borderColor = borderCol,
                                         modifier = Modifier.testTag("vieneu_delete_custom_voice_${voice.name}")
                                     )
                                 }
 
                                 if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Đang chọn",
-                                        tint = IosBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(IosBlue.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Đang chọn",
+                                            tint = IosBlue,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

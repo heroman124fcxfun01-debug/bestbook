@@ -137,11 +137,16 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     }
 }
 
-enum class ReaderFontWeight(val storageKey: String, val label: String) {
-    LIGHT("light", "Mảnh"),
-    REGULAR("regular", "Thường"),
-    MEDIUM("medium", "Đậm vừa"),
-    BOLD("bold", "Đậm");
+enum class ReaderFontWeight(
+    val storageKey: String,
+    val label: String,
+    val numericWeight: Int
+) {
+    LIGHT("light", "Mảnh", 300),
+    REGULAR("regular", "Thường", 400),
+    MEDIUM("medium", "Vừa", 500),
+    SEMI_BOLD("semibold", "Hơi đậm", 600),
+    BOLD("bold", "Đậm", 700);
 
     companion object {
         fun fromKey(key: String?): ReaderFontWeight {
@@ -334,8 +339,11 @@ data class ReaderPreferences(
     val scrollDirection: ReaderScrollDirection = ReaderScrollDirection.VERTICAL,
     val horizontalPageEffect: HorizontalPageEffect = HorizontalPageEffect.PAGE_CURL,
     val pageTurnSpeed: Float = LibraryManager.DEFAULT_PAGE_TURN_SPEED,
-    val pageMarginDp: Float = 22f,
-    val lineHeightMultiplier: Float = 1.56f,
+    val pageMarginDp: Float = LibraryManager.DEFAULT_PAGE_MARGIN_DP,
+    val topMarginDp: Float = LibraryManager.DEFAULT_TOP_MARGIN_DP,
+    val bottomMarginDp: Float = LibraryManager.DEFAULT_BOTTOM_MARGIN_DP,
+    val lineHeightMultiplier: Float = LibraryManager.DEFAULT_LINE_HEIGHT_MULT,
+    val paragraphSpacingDp: Float = LibraryManager.DEFAULT_PARAGRAPH_SPACING_DP,
     val letterSpacingSp: Float = 0.0f,
     val speechRate: Float = 1.0f,
     val voiceProfile: ReaderVoiceProfile = ReaderVoiceProfile.FEMALE_1,
@@ -2076,8 +2084,14 @@ class LibraryManager(
                 .coerceIn(MIN_PAGE_TURN_SPEED, MAX_PAGE_TURN_SPEED),
             pageMarginDp = p.getFloat(KEY_PAGE_MARGIN_DP, DEFAULT_PAGE_MARGIN_DP)
                 .coerceIn(MIN_PAGE_MARGIN_DP, MAX_PAGE_MARGIN_DP),
+            topMarginDp = p.getFloat(KEY_TOP_MARGIN_DP, DEFAULT_TOP_MARGIN_DP)
+                .coerceIn(MIN_TOP_MARGIN_DP, MAX_TOP_MARGIN_DP),
+            bottomMarginDp = p.getFloat(KEY_BOTTOM_MARGIN_DP, DEFAULT_BOTTOM_MARGIN_DP)
+                .coerceIn(MIN_BOTTOM_MARGIN_DP, MAX_BOTTOM_MARGIN_DP),
             lineHeightMultiplier = p.getFloat(KEY_LINE_HEIGHT_MULT, DEFAULT_LINE_HEIGHT_MULT)
                 .coerceIn(MIN_LINE_HEIGHT_MULT, MAX_LINE_HEIGHT_MULT),
+            paragraphSpacingDp = p.getFloat(KEY_PARAGRAPH_SPACING_DP, DEFAULT_PARAGRAPH_SPACING_DP)
+                .coerceIn(MIN_PARAGRAPH_SPACING_DP, MAX_PARAGRAPH_SPACING_DP),
             letterSpacingSp = p.getFloat(KEY_LETTER_SPACING_SP, DEFAULT_LETTER_SPACING_SP)
                 .coerceIn(MIN_LETTER_SPACING_SP, MAX_LETTER_SPACING_SP),
             speechRate = p.getFloat(KEY_SPEECH_RATE, 1.0f).coerceIn(MIN_ADVANCED_RATE, MAX_ADVANCED_RATE),
@@ -2132,8 +2146,20 @@ class LibraryManager(
                 readerPrefs.pageMarginDp.coerceIn(MIN_PAGE_MARGIN_DP, MAX_PAGE_MARGIN_DP)
             )
             ?.putFloat(
+                KEY_TOP_MARGIN_DP,
+                readerPrefs.topMarginDp.coerceIn(MIN_TOP_MARGIN_DP, MAX_TOP_MARGIN_DP)
+            )
+            ?.putFloat(
+                KEY_BOTTOM_MARGIN_DP,
+                readerPrefs.bottomMarginDp.coerceIn(MIN_BOTTOM_MARGIN_DP, MAX_BOTTOM_MARGIN_DP)
+            )
+            ?.putFloat(
                 KEY_LINE_HEIGHT_MULT,
                 readerPrefs.lineHeightMultiplier.coerceIn(MIN_LINE_HEIGHT_MULT, MAX_LINE_HEIGHT_MULT)
+            )
+            ?.putFloat(
+                KEY_PARAGRAPH_SPACING_DP,
+                readerPrefs.paragraphSpacingDp.coerceIn(MIN_PARAGRAPH_SPACING_DP, MAX_PARAGRAPH_SPACING_DP)
             )
             ?.putFloat(
                 KEY_LETTER_SPACING_SP,
@@ -2558,7 +2584,10 @@ class LibraryManager(
         private const val KEY_HORIZONTAL_PAGE_EFFECT = "reader_horizontal_page_effect"
         private const val KEY_PAGE_TURN_SPEED = "reader_page_turn_speed"
         private const val KEY_PAGE_MARGIN_DP = "reader_page_margin_dp"
+        const val KEY_TOP_MARGIN_DP = "reader_top_margin_dp"
+        const val KEY_BOTTOM_MARGIN_DP = "reader_bottom_margin_dp"
         private const val KEY_LINE_HEIGHT_MULT = "reader_line_height_mult"
+        const val KEY_PARAGRAPH_SPACING_DP = "reader_paragraph_spacing_dp"
         private const val KEY_LETTER_SPACING_SP = "reader_letter_spacing_sp"
         private const val KEY_SPEECH_RATE = "reader_speech_rate"
         private const val KEY_VOICE_PROFILE = "reader_voice_profile"
@@ -2607,9 +2636,24 @@ class LibraryManager(
         const val MAX_PAGE_MARGIN_DP = 44f
         const val DEFAULT_PAGE_MARGIN_DP = 22f
 
+        const val MIN_TOP_MARGIN_DP = 8f
+        const val MAX_TOP_MARGIN_DP = 64f
+        const val DEFAULT_TOP_MARGIN_DP = 20f
+        const val STEP_TOP_MARGIN_DP = 4f
+
+        const val MIN_BOTTOM_MARGIN_DP = 12f
+        const val MAX_BOTTOM_MARGIN_DP = 72f
+        const val DEFAULT_BOTTOM_MARGIN_DP = 24f
+        const val STEP_BOTTOM_MARGIN_DP = 4f
+
         const val MIN_LINE_HEIGHT_MULT = 1.2f
         const val MAX_LINE_HEIGHT_MULT = 2.4f
-        const val DEFAULT_LINE_HEIGHT_MULT = 1.56f
+        const val DEFAULT_LINE_HEIGHT_MULT = 1.45f
+
+        const val MIN_PARAGRAPH_SPACING_DP = 0f
+        const val MAX_PARAGRAPH_SPACING_DP = 32f
+        const val DEFAULT_PARAGRAPH_SPACING_DP = 10f
+        const val STEP_PARAGRAPH_SPACING_DP = 2f
 
         const val MIN_LETTER_SPACING_SP = 0.0f
         const val MAX_LETTER_SPACING_SP = 3.0f

@@ -42,10 +42,17 @@ data class ImportMemoryResult(
     val totalRulesCount: Int
 )
 
+data class AppliedMemoryMatch(
+    val wrongText: String,
+    val correctText: String,
+    val count: Int
+)
+
 data class ApplyMemoryResult(
     val cleanedText: String,
     val vocabFixCount: Int,
-    val junkDeletionCount: Int
+    val junkDeletionCount: Int,
+    val appliedMatches: List<AppliedMemoryMatch> = emptyList()
 ) {
     val totalFixes: Int
         get() = vocabFixCount + junkDeletionCount
@@ -112,6 +119,34 @@ class ErrorMemoryManager(context: Context) {
             totalRulesCount = merged.allRules.size,
             addedByCategory = byCategory
         )
+    }
+
+    /**
+     * Persists user-confirmed `(wrongText -> correctText)` spelling selections from CleanBook's
+     * "Chế độ sửa chính tả" directly into the persistent Error Memory Library so future books
+     * automatically apply them with the label `"tự sửa • theo lựa chọn trước của bạn"`.
+     */
+    @Synchronized
+    fun saveConfirmedSpellingRules(pairs: List<Pair<String, String>>): Int {
+        if (pairs.isEmpty()) return 0
+        val existing = getRules()
+        val incoming = pairs.mapNotNull { (rawWrong, rawRight) ->
+            val wrong = rawWrong.trim()
+            val right = rawRight.trim()
+            if (wrong.length <= 1 || right.length <= 1 || wrong == right) return@mapNotNull null
+            val category = classifyReplacement(wrong, right) ?: ErrorMemoryCategory.TONE_TYPO
+            ErrorMemoryRule(
+                wrongText = wrong,
+                correctText = right,
+                category = category
+            )
+        }
+        if (incoming.isEmpty()) return 0
+        val merged = mergeUniqueRules(existing, incoming)
+        if (merged.addedRules.isNotEmpty()) {
+            saveRules(merged.allRules)
+        }
+        return merged.addedRules.size
     }
 
     /**
@@ -346,22 +381,31 @@ class ErrorMemoryManager(context: Context) {
                 .filter { it.category != ErrorMemoryCategory.JUNK_DELETION && it.correctText.isNotEmpty() }
                 .sortedByDescending { it.wrongText.length }
 
+            val matchedList = mutableListOf<AppliedMemoryMatch>()
             for (rule in replaceRules) {
                 val target = rule.wrongText
                 if (target.length <= 1 || target == rule.correctText) continue
-                if (!working.contains(target)) continue
+                if (!working.contains(target, ignoreCase = true)) continue
 
-                val (replaced, hits) = replaceWholePhraseSafe(working, target, rule.correctText)
+                val (replaced, hits) = replaceWholePhraseSafeCaseInsensitive(working, target, rule.correctText)
                 if (hits > 0) {
                     working = replaced
                     vocabCount += hits
+                    matchedList.add(
+                        AppliedMemoryMatch(
+                            wrongText = rule.wrongText,
+                            correctText = rule.correctText,
+                            count = hits
+                        )
+                    )
                 }
             }
 
             return ApplyMemoryResult(
                 cleanedText = working,
                 vocabFixCount = vocabCount,
-                junkDeletionCount = junkCount
+                junkDeletionCount = junkCount,
+                appliedMatches = matchedList
             )
         }
 
@@ -730,6 +774,52 @@ class ErrorMemoryManager(context: Context) {
                     idx = source.indexOf(target, startIndex = end)
                 } else {
                     idx = source.indexOf(target, startIndex = idx + 1)
+                }
+            }
+
+            if (count == 0) return source to 0
+            sb.append(source, lastEnd, source.length)
+            return sb.toString() to count
+        }
+
+        private fun replaceWholePhraseSafeCaseInsensitive(
+            source: String,
+            target: String,
+            replacement: String
+        ): Pair<String, Int> {
+            // Fast path: preserve exact-case behavior first if target is Title-Case proper noun
+            val targetHasUpper = target.any { it.isUpperCase() }
+            if (targetHasUpper) {
+                return replaceWholePhraseSafe(source, target, replacement)
+            }
+            var idx = source.indexOf(target, ignoreCase = true)
+            if (idx < 0) return source to 0
+
+            val sb = StringBuilder(source.length)
+            var lastEnd = 0
+            var count = 0
+
+            while (idx >= 0) {
+                val end = idx + target.length
+                val prevChar = if (idx > 0) source[idx - 1] else null
+                val nextChar = if (end < source.length) source[end] else null
+                val startBoundaryOk = !target.first().isLetterOrDigit() || prevChar == null || !prevChar.isLetterOrDigit()
+                val endBoundaryOk = !target.last().isLetterOrDigit() || nextChar == null || !nextChar.isLetterOrDigit()
+
+                if (startBoundaryOk && endBoundaryOk) {
+                    val matched = source.substring(idx, end)
+                    val casedReplacement = when {
+                        matched.length >= 2 && matched == matched.uppercase() -> replacement.uppercase()
+                        matched.firstOrNull()?.isUpperCase() == true -> replacement.replaceFirstChar { it.uppercaseChar() }
+                        else -> replacement
+                    }
+                    sb.append(source, lastEnd, idx)
+                    sb.append(casedReplacement)
+                    count++
+                    lastEnd = end
+                    idx = source.indexOf(target, startIndex = end, ignoreCase = true)
+                } else {
+                    idx = source.indexOf(target, startIndex = idx + 1, ignoreCase = true)
                 }
             }
 

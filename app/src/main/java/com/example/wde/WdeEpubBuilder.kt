@@ -13,8 +13,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Đóng gói danh sách các chương truyện đã quét sạch thành tệp EPUB chuẩn (EPUB 2/3 hybrid)
- * kèm Mục lục đầy đủ (toc.ncx + nav.xhtml), CSS trình bày sách in và siêu dữ liệu UTF-8.
+ * Đóng gói danh sách các chương truyện thành tệp EPUB chuẩn (EPUB 2/3 hybrid)
+ * kèm Mục lục đầy đủ (toc.ncx + nav.xhtml), ảnh bìa (tùy chọn), thể loại và CSS trình bày sách in.
  */
 object WdeEpubBuilder {
 
@@ -22,13 +22,17 @@ object WdeEpubBuilder {
         outputFile: File,
         bookTitle: String,
         author: String,
-        chapters: List<WdeScrapedChapter>
+        chapters: List<WdeScrapedChapter>,
+        genre: String = "",
+        coverImageBytes: ByteArray? = null
     ): File {
         require(chapters.isNotEmpty()) { "Không có chương nào để đóng gói thành EPUB." }
         outputFile.parentFile?.mkdirs()
 
         val safeTitle = bookTitle.trim().ifBlank { "Truyện Web EPUB" }
         val safeAuthor = author.trim().ifBlank { "Sưu tầm Web" }
+        val safeGenre = genre.trim()
+        val hasCover = coverImageBytes != null && coverImageBytes.isNotEmpty()
         val bookUuid = "urn:uuid:${UUID.randomUUID()}"
         val isoTimestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -74,6 +78,11 @@ p {
 """
             )
 
+            // 3b. Optional embedded cover image (OEBPS/Images/cover.jpg)
+            if (hasCover && coverImageBytes != null) {
+                writeDeflatedBytes(zos, "OEBPS/Images/cover.jpg", coverImageBytes)
+            }
+
             // 4. Individual chapter XHTML files in exact scraped order
             val chapterItems = chapters.mapIndexed { idx, chap ->
                 val num = idx + 1
@@ -107,6 +116,8 @@ p {
                     bookUuid = bookUuid,
                     title = safeTitle,
                     author = safeAuthor,
+                    genre = safeGenre,
+                    hasCover = hasCover,
                     modifiedIso = isoTimestamp,
                     chapterItems = chapterItems
                 )
@@ -192,7 +203,7 @@ p {
   <navMap>
 """
         )
-        chapterItems.forEachIndexed { idx, (id, href, title) ->
+        chapterItems.forEachIndexed { idx, (_, href, title) ->
             val order = idx + 1
             sb.append(
                 """    <navPoint id="navPoint-$order" playOrder="$order">
@@ -210,15 +221,22 @@ p {
         bookUuid: String,
         title: String,
         author: String,
+        genre: String,
+        hasCover: Boolean,
         modifiedIso: String,
         chapterItems: List<Triple<String, String, String>>
     ): String {
         val manifest = StringBuilder(1024)
         val spine = StringBuilder(512)
+        if (hasCover) {
+            manifest.append("    <item id=\"cover-image\" href=\"Images/cover.jpg\" media-type=\"image/jpeg\" properties=\"cover-image\"/>\n")
+        }
         for ((id, href, _) in chapterItems) {
             manifest.append("    <item id=\"$id\" href=\"$href\" media-type=\"application/xhtml+xml\"/>\n")
             spine.append("    <itemref idref=\"$id\"/>\n")
         }
+        val genreTag = if (genre.isNotBlank()) "    <dc:subject>${escapeXml(genre)}</dc:subject>\n" else ""
+        val coverMeta = if (hasCover) "    <meta name=\"cover\" content=\"cover-image\"/>\n" else ""
         return """<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -226,7 +244,7 @@ p {
     <dc:title>${escapeXml(title)}</dc:title>
     <dc:creator>${escapeXml(author)}</dc:creator>
     <dc:language>vi</dc:language>
-    <meta property="dcterms:modified">$modifiedIso</meta>
+$genreTag$coverMeta    <meta property="dcterms:modified">$modifiedIso</meta>
   </metadata>
   <manifest>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
@@ -253,9 +271,13 @@ $spine  </spine>
     }
 
     private fun writeDeflatedText(zos: ZipOutputStream, name: String, content: String) {
+        writeDeflatedBytes(zos, name, content.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun writeDeflatedBytes(zos: ZipOutputStream, name: String, bytes: ByteArray) {
         val entry = ZipEntry(name).apply { method = ZipEntry.DEFLATED }
         zos.putNextEntry(entry)
-        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.write(bytes)
         zos.closeEntry()
     }
 
@@ -269,7 +291,6 @@ $spine  </spine>
                 '"' -> sb.append("&quot;")
                 '\'' -> sb.append("&apos;")
                 else -> {
-                    // Strip invalid XML 1.0 control chars
                     val code = ch.code
                     if (code == 0x9 || code == 0xA || code == 0xD || code >= 0x20) {
                         sb.append(ch)

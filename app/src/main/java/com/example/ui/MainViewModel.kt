@@ -961,6 +961,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * PHẦN 3 — Chế độ sửa chính tả: Bật/tắt áp dụng một nhóm cặp lỗi `(sai -> đúng)`.
+     */
+    fun toggleGroupedSpellingFix(fixId: String) {
+        ProcessingStateHolder.toggleGroupedSpellingSelected(fixId)
+    }
+
+    /**
+     * PHẦN 3 — Chế độ sửa chính tả: Nút "Tích tất cả" bật/tắt hàng loạt toàn bộ nhóm sửa chính tả.
+     */
+    fun setAllGroupedSpellingFixes(selected: Boolean) {
+        ProcessingStateHolder.setAllGroupedSpellingSelected(selected)
+    }
+
+    /**
+     * PHẦN 3 — Chế độ sửa chính tả: Ghi nhớ toàn bộ cặp lỗi người dùng đã tích chọn vào
+     * Thư viện ghi nhớ lỗi ([ErrorMemoryManager]) để các cuốn sách sau tự áp dụng.
+     */
+    fun memorizeSelectedSpellingFixes() {
+        val selectedPairs = processingSnapshot.value.groupedSpellingFixes
+            .filter { it.selected }
+            .map { it.wrongText to it.rightText }
+        if (selectedPairs.isEmpty()) {
+            _statusToastMessage.value = "Chưa có mục sửa chính tả nào được tích chọn"
+            return
+        }
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                errorMemoryManager.saveConfirmedSpellingRules(selectedPairs)
+            }
+            _errorMemoryRuleCount.value = withContext(Dispatchers.IO) { errorMemoryManager.getRuleCount() }
+            _statusToastMessage.value = if (added > 0) {
+                "Đã ghi nhớ $added quy tắc chính tả mới cho các cuốn sách sau"
+            } else {
+                "Đã đồng bộ ${selectedPairs.size} quy tắc chính tả vào Thư viện ghi nhớ lỗi"
+            }
+        }
+    }
+
+    /**
+     * PHẦN 3 — Câu cần kiểm tra: Tích/bỏ tích đề xuất sửa tự động của một câu.
+     */
+    fun toggleSuspiciousSuggestion(entryId: String) {
+        ProcessingStateHolder.toggleSuspiciousSuggestionAccepted(entryId)
+    }
+
+    /**
+     * PHẦN 3 — Câu cần kiểm tra: Tích/bỏ tích đề xuất sửa tự động của cả nhóm từ nghi lỗi.
+     */
+    fun setGroupSuspiciousSuggestions(entryIds: Set<String>, accepted: Boolean) {
+        ProcessingStateHolder.setGroupSuspiciousSuggestionsAccepted(entryIds, accepted)
+    }
+
+    /**
+     * PHẦN 3 — Câu cần kiểm tra: Nút "Tích tất cả đề xuất" ở thanh tiêu đề.
+     */
+    fun setAllSuspiciousSuggestions(accepted: Boolean) {
+        ProcessingStateHolder.setAllSuspiciousSuggestionsAccepted(accepted)
+    }
+
+    /**
+     * PHẦN 3 — Câu cần kiểm tra: Áp dụng hàng loạt các đề xuất đã tích chọn trực tiếp vào chương XHTML tạm.
+     */
+    fun applyCheckedSuspiciousSuggestions() {
+        val snapshot = processingSnapshot.value
+        val workspace = snapshot.workspace ?: return
+        val selectedEntries = snapshot.suspiciousSentences.filter {
+            !it.resolved && it.suggestionAccepted && !it.suggestedSentence.isNullOrBlank()
+        }
+        if (selectedEntries.isEmpty()) return
+
+        viewModelScope.launch {
+            val updated = EpubCleanPipeline(appContext).applyAcceptedSuspiciousSuggestions(
+                workspace = workspace,
+                entries = selectedEntries
+            )
+            if (updated.isNotEmpty()) {
+                ProcessingStateHolder.markSuspiciousEntriesResolved(updated)
+                // Also memorize confirmed single-token suggestions when appropriate
+                val learnedPairs = selectedEntries
+                    .filter { it.id in updated && it.suspectTokens.isNotEmpty() && !it.suggestedToken.isNullOrBlank() }
+                    .map { it.suspectTokens.first() to it.suggestedToken!! }
+                    .distinct()
+                if (learnedPairs.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        errorMemoryManager.saveConfirmedSpellingRules(learnedPairs)
+                    }
+                    _errorMemoryRuleCount.value = withContext(Dispatchers.IO) { errorMemoryManager.getRuleCount() }
+                }
+                _statusToastMessage.value = "Đã áp dụng ${updated.size} đề xuất sửa vào sách"
+            }
+        }
+    }
+
+    /**
      * PHẦN 3 (Lớp 2): Sửa trực tiếp một câu trong mục "Câu cần kiểm tra" và ghi thẳng vào chương XHTML tạm.
      */
     fun editSuspiciousSentence(
@@ -1045,10 +1139,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _saveUiState.value = SaveUiState.Saving
             try {
                 val pipeline = EpubCleanPipeline(appContext)
+                // Auto-persist confirmed spelling selections into ErrorMemoryManager so future books
+                // remember them and label them "tự sửa • theo lựa chọn trước của bạn"
+                val confirmedSpellingPairs = snapshot.groupedSpellingFixes
+                    .filter { it.selected }
+                    .map { it.wrongText to it.rightText }
+                if (confirmedSpellingPairs.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        errorMemoryManager.saveConfirmedSpellingRules(confirmedSpellingPairs)
+                    }
+                    _errorMemoryRuleCount.value = withContext(Dispatchers.IO) { errorMemoryManager.getRuleCount() }
+                }
+
                 val finalTempEpub = pipeline.rebuildEpubWithSelectedDiffs(
                     workspace = workspace,
                     diffs = snapshot.diffs,
-                    regenerateToc = snapshot.regenerateToc
+                    regenerateToc = snapshot.regenerateToc,
+                    groupedSpellingFixes = snapshot.groupedSpellingFixes,
+                    suspiciousSentences = snapshot.suspiciousSentences
                 )
 
                 val result = withContext(Dispatchers.IO) {

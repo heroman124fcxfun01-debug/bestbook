@@ -38,6 +38,7 @@ data class UnifiedDeepCleanResult(
     val semanticLayer2Fixes: Int = 0,
     val averageSemanticScore: Float = 1.0f,
     val suspiciousSentences: List<DetectedSuspiciousSentence> = emptyList(),
+    val appliedSpellingChanges: List<AppliedSpellingChange> = emptyList(),
     val reasons: List<String> = emptyList()
 ) {
     val totalFixes: Int
@@ -87,7 +88,7 @@ class UnifiedDeepCleanEngine(
     private val compoundDict: VietnameseCompoundDictionary = VietnameseCompoundDictionary,
     private val proofreader: OnDeviceVietnameseProofreader = OnDeviceVietnameseProofreader()
 ) {
-    private val textCleaner = TextCleaner(viDict)
+    private val textCleaner = TextCleaner(viDict, enDict, compoundDict)
     private val englishWordFixer = EnglishWordFixer(enDict, viDict)
     private val semanticViterbiEngine = SentenceSemanticViterbiEngine(viDict, compoundDict, enDict)
 
@@ -98,6 +99,7 @@ class UnifiedDeepCleanEngine(
         if (rawText.isEmpty()) return UnifiedDeepCleanResult(cleanedText = "")
 
         val reasons = linkedSetOf<String>()
+        val collectedSpellingChanges = mutableListOf<AppliedSpellingChange>()
         var working = rawText
 
         // Step 1 (Layer 1): Unicode NFC + invisible chars (\u00A0, \u200B...) + excess whitespace collapse
@@ -140,6 +142,16 @@ class UnifiedDeepCleanEngine(
                 memVocabHits += memRes.vocabFixCount
                 memJunkHits += memRes.junkDeletionCount
                 reasons.add("Thư viện ghi nhớ lỗi")
+                for (m in memRes.appliedMatches) {
+                    collectedSpellingChanges.add(
+                        AppliedSpellingChange(
+                            wrongText = m.wrongText,
+                            rightText = m.correctText,
+                            source = SpellingFixSource.USER_MEMORY,
+                            count = m.count
+                        )
+                    )
+                }
                 if (working.isBlank()) {
                     return UnifiedDeepCleanResult(
                         cleanedText = "",
@@ -147,6 +159,7 @@ class UnifiedDeepCleanEngine(
                         customReplaceFixes = customHits,
                         errorMemoryVocabFixes = memVocabHits,
                         errorMemoryJunkDeletions = memJunkHits,
+                        appliedSpellingChanges = collectedSpellingChanges,
                         reasons = reasons.toList()
                     )
                 }
@@ -185,7 +198,8 @@ class UnifiedDeepCleanEngine(
             val fix = proofreader.proofreadParagraph(working, config.bookContext)
             if (fix != null && fix.correctedText != working) {
                 working = fix.correctedText
-                proofreadFixes = 1
+                proofreadFixes = fix.appliedChanges.sumOf { it.count }.coerceAtLeast(1)
+                collectedSpellingChanges.addAll(fix.appliedChanges)
                 reasons.add(fix.reason)
             }
         }
@@ -216,6 +230,7 @@ class UnifiedDeepCleanEngine(
             if (layer2Res.semanticFixCount > 0 && layer2Res.cleanedText != working) {
                 working = layer2Res.cleanedText
                 semanticFixes = layer2Res.semanticFixCount
+                collectedSpellingChanges.addAll(layer2Res.appliedChanges)
                 reasons.add("Ngữ cảnh câu (Lớp 2)")
             }
         }
@@ -237,6 +252,16 @@ class UnifiedDeepCleanEngine(
                     memVocabHits += memRes2.vocabFixCount
                     memJunkHits += memRes2.junkDeletionCount
                     reasons.add("Thư viện ghi nhớ lỗi")
+                    for (m in memRes2.appliedMatches) {
+                        collectedSpellingChanges.add(
+                            AppliedSpellingChange(
+                                wrongText = m.wrongText,
+                                rightText = m.correctText,
+                                source = SpellingFixSource.USER_MEMORY,
+                                count = m.count
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -255,6 +280,7 @@ class UnifiedDeepCleanEngine(
             semanticLayer2Fixes = semanticFixes,
             averageSemanticScore = avgSemanticScore,
             suspiciousSentences = suspiciousList,
+            appliedSpellingChanges = collectedSpellingChanges,
             reasons = reasons.toList()
         )
     }

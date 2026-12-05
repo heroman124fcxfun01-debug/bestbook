@@ -127,6 +127,29 @@ data class DiffEntry(
     val accepted: Boolean = true
 )
 
+enum class SpellingFixSource(val displayLabel: String) {
+    AUTO_FIX("tự sửa"),
+    USER_MEMORY("tự sửa • theo lựa chọn trước của bạn"),
+    CONTEXTUAL_VERIFIED("tự sửa theo ngữ cảnh • đã soát")
+}
+
+data class AppliedSpellingChange(
+    val wrongText: String,
+    val rightText: String,
+    val source: SpellingFixSource,
+    val count: Int = 1
+)
+
+data class GroupedSpellingFix(
+    val id: String,
+    val wrongText: String,
+    val rightText: String,
+    val occurrenceCount: Int,
+    val source: SpellingFixSource,
+    val selected: Boolean = true,
+    val affectedChapterFiles: List<String> = emptyList()
+)
+
 /**
  * Low-probability / suspicious sentence detected by Layer 2 Semantic Scoring
  * for quick user review ("Câu cần kiểm tra") after CleanBook finishes scanning.
@@ -141,6 +164,9 @@ data class SuspiciousSentenceEntry(
     val semanticScore: Float,
     val suspectTokens: List<String> = emptyList(),
     val reason: String = "",
+    val suggestedToken: String? = null,
+    val suggestedSentence: String? = null,
+    val suggestionAccepted: Boolean = false,
     val resolved: Boolean = false
 )
 
@@ -249,6 +275,7 @@ data class ProcessingSnapshot(
     val stats: RealtimeStats = RealtimeStats(),
     val bookContext: BookContext? = null,
     val diffs: List<DiffEntry> = emptyList(),
+    val groupedSpellingFixes: List<GroupedSpellingFix> = emptyList(),
     val suspiciousSentences: List<SuspiciousSentenceEntry> = emptyList(),
     val workspace: PreparedWorkspace? = null,
     val metadata: EpubMetadata? = null,

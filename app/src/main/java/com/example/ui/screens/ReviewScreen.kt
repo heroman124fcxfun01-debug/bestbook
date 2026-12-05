@@ -73,6 +73,8 @@ import com.example.pipeline.SuspiciousSentenceEntry
 import com.example.pipeline.TocInspectionResult
 import com.example.ui.SaveUiState
 import com.example.ui.components.EditSuspiciousSentenceDialog
+import com.example.ui.components.GroupedSpellingFixRowCard
+import com.example.ui.components.GroupedSpellingModeHeader
 import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.Ios3DSurfacePillButton
 import com.example.ui.components.IosCard
@@ -84,7 +86,9 @@ import com.example.ui.components.IosSectionHeader
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.QuickReplaceFromSuspiciousDialog
 import com.example.ui.components.SaveDialog
-import com.example.ui.components.SuspiciousSentenceCard
+import com.example.ui.components.SuspiciousSectionHeader
+import com.example.ui.components.SuspiciousTokenGroupCard
+import com.example.ui.components.groupSuspiciousEntriesByToken
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
 import com.example.ui.components.neoInkBorderColor
@@ -95,6 +99,13 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoEmeraldShadow
 
+private enum class CleanBookReviewTab {
+    ALL,
+    SPELLING_MODE,
+    SUSPICIOUS,
+    DIFFS
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewScreen(
@@ -104,6 +115,13 @@ fun ReviewScreen(
     onToggleRegenerateToc: (Boolean) -> Unit,
     onToggleDiff: (String) -> Unit,
     onSetAllDiffs: (Boolean) -> Unit,
+    onToggleGroupedSpelling: (String) -> Unit = {},
+    onSetAllGroupedSpelling: (Boolean) -> Unit = {},
+    onMemorizeSelectedSpelling: () -> Unit = {},
+    onToggleSuspiciousSuggestion: (String) -> Unit = {},
+    onSetGroupSuspiciousSuggestions: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onSetAllSuspiciousSuggestions: (Boolean) -> Unit = {},
+    onApplyCheckedSuspiciousSuggestions: () -> Unit = {},
     onEditSuspiciousSentence: (SuspiciousSentenceEntry, String) -> Unit = { _, _ -> },
     onAddQuickReplaceFromSuspicious: (SuspiciousSentenceEntry, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onEditMetadataClick: () -> Unit,
@@ -121,15 +139,31 @@ fun ReviewScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var showContinueEditDialog by remember { mutableStateOf(false) }
     var expandProperNouns by remember { mutableStateOf(false) }
-    var expandSuspiciousSection by remember { mutableStateOf(true) }
+    var activeReviewTab by remember { mutableStateOf(CleanBookReviewTab.ALL) }
     var editingSuspiciousEntry by remember { mutableStateOf<SuspiciousSentenceEntry?>(null) }
     var quickReplaceSuspiciousEntry by remember { mutableStateOf<SuspiciousSentenceEntry?>(null) }
 
     val acceptedCount = remember(snapshot.diffs) { snapshot.diffs.count { it.accepted } }
     val allSelected = snapshot.diffs.isNotEmpty() && acceptedCount == snapshot.diffs.size
+    val groupedSpelling = snapshot.groupedSpellingFixes
+    val selectedSpellingCount = remember(groupedSpelling) { groupedSpelling.count { it.selected } }
+    val totalSpellingOccurrences = remember(groupedSpelling) { groupedSpelling.sumOf { it.occurrenceCount } }
+    val allSpellingSelected = groupedSpelling.isNotEmpty() && selectedSpellingCount == groupedSpelling.size
+
+    val suspiciousGroups = remember(snapshot.suspiciousSentences) {
+        groupSuspiciousEntriesByToken(snapshot.suspiciousSentences)
+    }
     val unresolvedSuspiciousCount = remember(snapshot.suspiciousSentences) {
         snapshot.suspiciousSentences.count { !it.resolved }
     }
+    val suggestibleSuspiciousCount = remember(snapshot.suspiciousSentences) {
+        snapshot.suspiciousSentences.count { !it.resolved && !it.suggestedSentence.isNullOrBlank() }
+    }
+    val acceptedSuspiciousSuggestionCount = remember(snapshot.suspiciousSentences) {
+        snapshot.suspiciousSentences.count { !it.resolved && it.suggestionAccepted && !it.suggestedSentence.isNullOrBlank() }
+    }
+    val allSuspiciousSuggestionsAccepted = suggestibleSuspiciousCount > 0 &&
+        acceptedSuspiciousSuggestionCount == suggestibleSuspiciousCount
 
     Box(
         modifier = Modifier
@@ -414,131 +448,193 @@ fun ReviewScreen(
                     }
                 }
 
-                // 2.5. Layer 2 Quick-Review Section: "Câu cần kiểm tra"
-                if (snapshot.suspiciousSentences.isNotEmpty()) {
-                    item(key = "suspicious_header") {
-                        IosSectionHeader(
-                            title = "${stringResource(R.string.review_section_suspicious)} ($unresolvedSuspiciousCount/${snapshot.suspiciousSentences.size})",
-                            trailing = {
-                                NeoBrutalistPressBox(
-                                    onClick = { expandSuspiciousSection = !expandSuspiciousSection },
-                                    isPill = true,
-                                    shadowOffset = 2.dp,
-                                    pressDepth = 1.5.dp,
-                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    borderColor = neoInkBorderColor(),
-                                    shadowColor = neoHardShadowColor(),
-                                    modifier = Modifier.testTag("toggle_suspicious_section_btn")
-                                ) {
-                                    Text(
-                                        text = if (expandSuspiciousSection) "Thu gọn" else "Mở xem",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.tertiary,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
+                // 2.2. Neo-brutalist Mode Filter Bar (Tất cả | Sửa chính tả | Cần kiểm tra | Đối chiếu)
+                if (groupedSpelling.isNotEmpty() || suspiciousGroups.isNotEmpty()) {
+                    item(key = "review_mode_filter_bar") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ReviewModeFilterPill(
+                                label = "Tất cả",
+                                selected = activeReviewTab == CleanBookReviewTab.ALL,
+                                onClick = { activeReviewTab = CleanBookReviewTab.ALL },
+                                modifier = Modifier.testTag("review_tab_all")
+                            )
+                            if (groupedSpelling.isNotEmpty()) {
+                                ReviewModeFilterPill(
+                                    label = "Sửa chính tả (${groupedSpelling.size})",
+                                    selected = activeReviewTab == CleanBookReviewTab.SPELLING_MODE,
+                                    onClick = { activeReviewTab = CleanBookReviewTab.SPELLING_MODE },
+                                    modifier = Modifier.testTag("review_tab_spelling_mode")
+                                )
                             }
-                        )
-                    }
-
-                    if (expandSuspiciousSection) {
-                        items(
-                            items = snapshot.suspiciousSentences,
-                            key = { it.id }
-                        ) { entry ->
-                            SuspiciousSentenceCard(
-                                entry = entry,
-                                onEditClick = { editingSuspiciousEntry = entry },
-                                onAddQuickReplaceClick = { quickReplaceSuspiciousEntry = entry }
+                            if (suspiciousGroups.isNotEmpty()) {
+                                ReviewModeFilterPill(
+                                    label = "Cần kiểm tra (${suspiciousGroups.size})",
+                                    selected = activeReviewTab == CleanBookReviewTab.SUSPICIOUS,
+                                    onClick = { activeReviewTab = CleanBookReviewTab.SUSPICIOUS },
+                                    modifier = Modifier.testTag("review_tab_suspicious")
+                                )
+                            }
+                            ReviewModeFilterPill(
+                                label = "Đối chiếu (${snapshot.diffs.size})",
+                                selected = activeReviewTab == CleanBookReviewTab.DIFFS,
+                                onClick = { activeReviewTab = CleanBookReviewTab.DIFFS },
+                                modifier = Modifier.testTag("review_tab_diffs")
                             )
                         }
                     }
                 }
 
-                // 3. Diffs Section Header
-                item(key = "diffs_header") {
-                    IosSectionHeader(
-                        title = "${stringResource(R.string.review_section_diffs)} (${snapshot.diffs.size})",
-                        trailing = if (snapshot.diffs.isNotEmpty()) {
-                            {
-                                NeoBrutalistPressBox(
-                                    onClick = { onSetAllDiffs(!allSelected) },
-                                    isPill = true,
-                                    shadowOffset = 3.dp,
-                                    pressDepth = 2.dp,
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    borderColor = neoInkBorderColor(),
-                                    shadowColor = neoHardShadowColor()
-                                ) {
-                                    Text(
-                                        text = if (allSelected) {
-                                            stringResource(R.string.review_deselect_all)
-                                        } else {
-                                            stringResource(R.string.review_select_all)
-                                        },
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                        } else null
-                    )
+                // 2.4. PHẦN 3: CHẾ ĐỘ SỬA CHÍNH TẢ (Gom nhóm từ lỗi -> từ đúng + số lần + nguồn + tích đỏ)
+                val showSpellingSection = groupedSpelling.isNotEmpty() &&
+                    (activeReviewTab == CleanBookReviewTab.ALL || activeReviewTab == CleanBookReviewTab.SPELLING_MODE)
+                if (showSpellingSection) {
+                    item(key = "grouped_spelling_header") {
+                        GroupedSpellingModeHeader(
+                            selectedCount = selectedSpellingCount,
+                            totalCount = groupedSpelling.size,
+                            totalOccurrences = totalSpellingOccurrences,
+                            allSelected = allSpellingSelected,
+                            onToggleSelectAll = { onSetAllGroupedSpelling(!allSpellingSelected) },
+                            onMemorizeSelected = onMemorizeSelectedSpelling
+                        )
+                    }
+
+                    items(
+                        items = groupedSpelling,
+                        key = { it.id }
+                    ) { fix ->
+                        GroupedSpellingFixRowCard(
+                            fix = fix,
+                            onToggle = { onToggleGroupedSpelling(fix.id) }
+                        )
+                    }
                 }
 
-                if (snapshot.diffs.isEmpty()) {
-                    item(key = "no_diffs") {
-                        IosCard(contentPadding = PaddingValues(18.dp)) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                                    contentAlignment = Alignment.Center
+                // 2.5. Layer 2 Quick-Review Section: "CÂU CẦN KIỂM TRA" (Gom nhóm theo từ nghi lỗi + Dropdown + Tích đề xuất)
+                val showSuspiciousSection = suspiciousGroups.isNotEmpty() &&
+                    (activeReviewTab == CleanBookReviewTab.ALL || activeReviewTab == CleanBookReviewTab.SUSPICIOUS)
+                if (showSuspiciousSection) {
+                    item(key = "suspicious_header") {
+                        SuspiciousSectionHeader(
+                            unresolvedCount = unresolvedSuspiciousCount,
+                            totalCount = snapshot.suspiciousSentences.size,
+                            groupCount = suspiciousGroups.size,
+                            suggestibleCount = suggestibleSuspiciousCount,
+                            acceptedSuggestionCount = acceptedSuspiciousSuggestionCount,
+                            allSuggestionsAccepted = allSuspiciousSuggestionsAccepted,
+                            onToggleSelectAllSuggestions = {
+                                onSetAllSuspiciousSuggestions(!allSuspiciousSuggestionsAccepted)
+                            },
+                            onApplyCheckedSuggestions = onApplyCheckedSuspiciousSuggestions
+                        )
+                    }
+
+                    items(
+                        items = suspiciousGroups,
+                        key = { "sus_grp_${it.tokenKey}" }
+                    ) { group ->
+                        SuspiciousTokenGroupCard(
+                            group = group,
+                            initiallyExpanded = suspiciousGroups.size == 1,
+                            onToggleGroupSuggestions = { accept ->
+                                val ids = group.suggestibleEntries.map { it.id }.toSet()
+                                onSetGroupSuspiciousSuggestions(ids, accept)
+                            },
+                            onToggleEntrySuggestion = onToggleSuspiciousSuggestion,
+                            onEditEntryClick = { entry -> editingSuspiciousEntry = entry },
+                            onAddQuickReplaceClick = { entry -> quickReplaceSuspiciousEntry = entry }
+                        )
+                    }
+                }
+
+                // 3. Diffs Section Header
+                val showDiffsSection = activeReviewTab == CleanBookReviewTab.ALL || activeReviewTab == CleanBookReviewTab.DIFFS
+                if (showDiffsSection) {
+                    item(key = "diffs_header") {
+                        IosSectionHeader(
+                            title = "${stringResource(R.string.review_section_diffs)} (${snapshot.diffs.size})",
+                            trailing = if (snapshot.diffs.isNotEmpty()) {
+                                {
+                                    NeoBrutalistPressBox(
+                                        onClick = { onSetAllDiffs(!allSelected) },
+                                        isPill = true,
+                                        shadowOffset = 3.dp,
+                                        pressDepth = 2.dp,
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        borderColor = neoInkBorderColor(),
+                                        shadowColor = neoHardShadowColor()
+                                    ) {
+                                        Text(
+                                            text = if (allSelected) {
+                                                stringResource(R.string.review_deselect_all)
+                                            } else {
+                                                stringResource(R.string.review_select_all)
+                                            },
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            } else null
+                        )
+                    }
+
+                    if (snapshot.diffs.isEmpty()) {
+                        item(key = "no_diffs") {
+                            IosCard(contentPadding = PaddingValues(18.dp)) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(24.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = stringResource(R.string.review_no_ai_changes_title),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.review_no_ai_changes_desc),
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = stringResource(R.string.review_no_ai_changes_title),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = stringResource(R.string.review_no_ai_changes_desc),
-                                    fontSize = 11.sp,
-                                    lineHeight = 15.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
-                    }
-                } else {
-                    items(
-                        items = snapshot.diffs,
-                        key = { it.id }
-                    ) { diff ->
-                        DiffComparisonCard(
-                            diff = diff,
-                            onToggle = { onToggleDiff(diff.id) }
-                        )
+                    } else {
+                        items(
+                            items = snapshot.diffs,
+                            key = { it.id }
+                        ) { diff ->
+                            DiffComparisonCard(
+                                diff = diff,
+                                onToggle = { onToggleDiff(diff.id) }
+                            )
+                        }
                     }
                 }
 
@@ -667,6 +763,38 @@ fun ReviewScreen(
                 )
             },
             onDone = onFinishToHome
+        )
+    }
+}
+
+@Composable
+private fun ReviewModeFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
+    NeoBrutalistPressBox(
+        onClick = onClick,
+        isPill = true,
+        shadowOffset = if (selected) 2.5.dp else 1.5.dp,
+        pressDepth = 1.5.dp,
+        containerColor = if (selected) MaterialTheme.colorScheme.primary else neoPaperSurfaceColor(),
+        borderColor = inkBorder,
+        shadowColor = hardShadow,
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
         )
     }
 }

@@ -2055,6 +2055,57 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         libraryManager.saveReaderPreferences(updated)
     }
 
+    fun setTopMarginDp(valueDp: Float) {
+        val snapped = LibraryManager.snapFloatStep(
+            value = valueDp,
+            min = LibraryManager.MIN_TOP_MARGIN_DP,
+            max = LibraryManager.MAX_TOP_MARGIN_DP,
+            step = LibraryManager.STEP_TOP_MARGIN_DP
+        )
+        if (_readerPrefs.value.topMarginDp == snapped) return
+        val updated = _readerPrefs.value.copy(topMarginDp = snapped)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun adjustTopMarginDp(deltaDp: Float) {
+        setTopMarginDp(_readerPrefs.value.topMarginDp + deltaDp)
+    }
+
+    fun setBottomMarginDp(valueDp: Float) {
+        val snapped = LibraryManager.snapFloatStep(
+            value = valueDp,
+            min = LibraryManager.MIN_BOTTOM_MARGIN_DP,
+            max = LibraryManager.MAX_BOTTOM_MARGIN_DP,
+            step = LibraryManager.STEP_BOTTOM_MARGIN_DP
+        )
+        if (_readerPrefs.value.bottomMarginDp == snapped) return
+        val updated = _readerPrefs.value.copy(bottomMarginDp = snapped)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun adjustBottomMarginDp(deltaDp: Float) {
+        setBottomMarginDp(_readerPrefs.value.bottomMarginDp + deltaDp)
+    }
+
+    fun setParagraphSpacingDp(valueDp: Float) {
+        val snapped = LibraryManager.snapFloatStep(
+            value = valueDp,
+            min = LibraryManager.MIN_PARAGRAPH_SPACING_DP,
+            max = LibraryManager.MAX_PARAGRAPH_SPACING_DP,
+            step = LibraryManager.STEP_PARAGRAPH_SPACING_DP
+        )
+        if (_readerPrefs.value.paragraphSpacingDp == snapped) return
+        val updated = _readerPrefs.value.copy(paragraphSpacingDp = snapped)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun adjustParagraphSpacingDp(deltaDp: Float) {
+        setParagraphSpacingDp(_readerPrefs.value.paragraphSpacingDp + deltaDp)
+    }
+
     fun adjustLineHeightMultiplier(delta: Float) {
         val raw = _readerPrefs.value.lineHeightMultiplier + delta
         val rounded = (raw * 10f).roundToInt() / 10f

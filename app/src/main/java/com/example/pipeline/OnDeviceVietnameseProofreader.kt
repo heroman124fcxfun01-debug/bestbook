@@ -4,7 +4,8 @@ import java.text.Normalizer
 
 data class OnDeviceCorrection(
     val correctedText: String,
-    val reason: String
+    val reason: String,
+    val appliedChanges: List<AppliedSpellingChange> = emptyList()
 )
 
 /**
@@ -91,6 +92,82 @@ class OnDeviceVietnameseProofreader {
         Regex("""(?iu)(?<![\p{L}])đax(?![\p{L}])""") to "đã",
         Regex("""(?iu)(?<![\p{L}])sẽ(?![\p{L}])""") to "sẽ"
     )
+
+    // Unambiguous single-word Telex/keyboard/regional Vietnamese spelling typos
+    private val commonSingleWordTypos: List<Pair<String, String>> = listOf(
+        "khôgn" to "không",
+        "khôg" to "không",
+        "khongg" to "không",
+        "môt" to "một",
+        "nãm" to "năm",
+        "dầy" to "dày",
+        "gẫy" to "gãy",
+        "chổ" to "chỗ",
+        "dẫy" to "dãy",
+        "nhẩy" to "nhảy",
+        "chẩy" to "chảy",
+        "ngẫy" to "ngãy",
+        "sẫy" to "sảy",
+        "nguời" to "người",
+        "ngưòi" to "người",
+        "ngừoi" to "người",
+        "đưọc" to "được",
+        "đựoc" to "được",
+        "đưoc" to "được",
+        "trưóc" to "trước",
+        "trươc" to "trước",
+        "nưóc" to "nước",
+        "nươc" to "nước",
+        "bưóc" to "bước",
+        "thưóc" to "thước",
+        "chưóc" to "chước",
+        "đưòng" to "đường",
+        "trưòng" to "trường",
+        "thưòng" to "thường",
+        "dưòng" to "dường",
+        "mưòi" to "mười",
+        "lưòi" to "lười",
+        "cưòi" to "cười",
+        "tưọng" to "tượng",
+        "lưọng" to "lượng",
+        "thưọng" to "thượng",
+        "hưóng" to "hướng",
+        "sưóng" to "sướng",
+        "nưóng" to "nướng",
+        "vưóng" to "vướng",
+        "tưỏng" to "tưởng",
+        "hưỏng" to "hưởng",
+        "ngưỏng" to "ngưởng",
+        "thưỏng" to "thưởng",
+        "chưỏng" to "chưởng",
+        "cưóp" to "cướp",
+        "bưóm" to "bướm",
+        "vưòn" to "vườn",
+        "sưón" to "sườn",
+        "lưót" to "lướt",
+        "ưót" to "ướt",
+        "chưong" to "chương",
+        "phưong" to "phương",
+        "cuả" to "của",
+        "nũa" to "nữa",
+        "biêt" to "biết",
+        "biét" to "biết",
+        "hiêu" to "hiểu",
+        "viêt" to "viết",
+        "chiêc" to "chiếc",
+        "tiêng" to "tiếng",
+        "miêng" to "miệng"
+    )
+
+    private val compiledSingleWordTypoRules: List<Triple<Regex, String, String>> by lazy {
+        commonSingleWordTypos.map { (wrong, right) ->
+            Triple(
+                Regex("""(?iu)(?<![\p{L}])${Regex.escape(wrong)}(?![\p{L}])"""),
+                wrong,
+                right
+            )
+        }
+    }
 
     // High-confidence unambiguous Vietnamese spelling & hỏi/ngã phrase dictionary
     private val phraseCorrections: List<PhraseRule> = listOf(
@@ -432,19 +509,57 @@ class OnDeviceVietnameseProofreader {
             }
         }
 
+        val appliedChangeCounts = LinkedHashMap<Triple<String, String, SpellingFixSource>, Int>()
+        fun recordChange(wrongRaw: String, rightRaw: String, source: SpellingFixSource) {
+            val w = wrongRaw.trim().lowercase()
+            val r = rightRaw.trim().lowercase()
+            if (w.isEmpty() || r.isEmpty() || w == r) return
+            val key = Triple(w, r, source)
+            appliedChangeCounts[key] = (appliedChangeCounts[key] ?: 0) + 1
+        }
+
         // 2. OCR typo repair
         for ((regex, replacement) in ocrRules) {
-            val next = regex.replace(working, replacement)
+            val next = regex.replace(working) { match ->
+                val resolved = if (replacement.contains("$1") && match.groupValues.size > 1) {
+                    replacement.replace("$1", match.groupValues[1])
+                } else {
+                    preserveCasing(match.value, replacement)
+                }
+                if (resolved != match.value) {
+                    recordChange(match.value, resolved, SpellingFixSource.AUTO_FIX)
+                }
+                resolved
+            }
             if (next != working) {
                 working = next
                 reasons.add("Sửa lỗi OCR")
             }
         }
 
+        // 2.5. Common unambiguous single-word Vietnamese typos (khôgn -> không, môt -> một, dầy -> dày, gẫy -> gãy, chổ -> chỗ...)
+        for ((regex, wrongKey, canonical) in compiledSingleWordTypoRules) {
+            val next = regex.replace(working) { match ->
+                val replaced = preserveCasing(match.value, canonical)
+                if (replaced != match.value) {
+                    recordChange(wrongKey, canonical, SpellingFixSource.AUTO_FIX)
+                }
+                replaced
+            }
+            if (next != working) {
+                working = next
+                reasons.add("Sửa lỗi chính tả")
+            }
+        }
+
         // 3. Modern Vietnamese tone placement normalization (hoà -> hòa, thuỷ -> thủy, khoẻ -> khỏe...)
         for ((regex, canonical) in tonePlacementRules) {
             val next = regex.replace(working) { match ->
-                preserveCasing(match.value, canonical)
+                val replaced = preserveCasing(match.value, canonical)
+                if (replaced != match.value) {
+                    recordChange(match.value, canonical, SpellingFixSource.AUTO_FIX)
+                }
+                replaced
             }
             if (next != working) {
                 working = next
@@ -452,10 +567,14 @@ class OnDeviceVietnameseProofreader {
             }
         }
 
-        // 4. High-confidence Vietnamese spelling & hỏi/ngã dictionary
+        // 4. High-confidence contextual Vietnamese spelling & hỏi/ngã phrase dictionary
         for ((regex, canonical, reason) in compiledPhraseRules) {
             val next = regex.replace(working) { match ->
-                preserveCasing(match.value, canonical)
+                val replaced = preserveCasing(match.value, canonical)
+                if (replaced != match.value) {
+                    recordChange(match.value, canonical, SpellingFixSource.CONTEXTUAL_VERIFIED)
+                }
+                replaced
             }
             if (next != working) {
                 working = next
@@ -481,9 +600,19 @@ class OnDeviceVietnameseProofreader {
         working = TextCleaningEngine.normalizeParagraphText(working)
         if (working == rawParagraph || working.isBlank()) return null
 
+        val appliedChanges = appliedChangeCounts.map { (key, count) ->
+            AppliedSpellingChange(
+                wrongText = key.first,
+                rightText = key.second,
+                source = key.third,
+                count = count
+            )
+        }
+
         return OnDeviceCorrection(
             correctedText = working,
-            reason = reasons.take(2).joinToString(" · ").ifBlank { "Hiệu đính chính tả" }
+            reason = reasons.take(2).joinToString(" · ").ifBlank { "Hiệu đính chính tả" },
+            appliedChanges = appliedChanges
         )
     }
 

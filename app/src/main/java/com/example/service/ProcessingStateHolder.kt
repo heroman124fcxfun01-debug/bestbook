@@ -64,6 +64,99 @@ object ProcessingStateHolder {
         }
     }
 
+    fun toggleGroupedSpellingSelected(fixId: String) {
+        _snapshot.update { current ->
+            current.copy(
+                groupedSpellingFixes = current.groupedSpellingFixes.map { item ->
+                    if (item.id == fixId) item.copy(selected = !item.selected) else item
+                }
+            )
+        }
+    }
+
+    fun setAllGroupedSpellingSelected(selected: Boolean) {
+        _snapshot.update { current ->
+            current.copy(
+                groupedSpellingFixes = current.groupedSpellingFixes.map { it.copy(selected = selected) }
+            )
+        }
+    }
+
+    fun toggleSuspiciousSuggestionAccepted(entryId: String) {
+        _snapshot.update { current ->
+            current.copy(
+                suspiciousSentences = current.suspiciousSentences.map { item ->
+                    if (item.id == entryId && !item.resolved && !item.suggestedSentence.isNullOrBlank()) {
+                        item.copy(suggestionAccepted = !item.suggestionAccepted)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+    }
+
+    fun setGroupSuspiciousSuggestionsAccepted(entryIds: Set<String>, accepted: Boolean) {
+        _snapshot.update { current ->
+            current.copy(
+                suspiciousSentences = current.suspiciousSentences.map { item ->
+                    if (item.id in entryIds && !item.resolved && !item.suggestedSentence.isNullOrBlank()) {
+                        item.copy(suggestionAccepted = accepted)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+    }
+
+    fun setAllSuspiciousSuggestionsAccepted(accepted: Boolean) {
+        _snapshot.update { current ->
+            current.copy(
+                suspiciousSentences = current.suspiciousSentences.map { item ->
+                    if (!item.resolved && !item.suggestedSentence.isNullOrBlank()) {
+                        item.copy(suggestionAccepted = accepted)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+    }
+
+    fun markSuspiciousEntriesResolved(resolvedUpdates: Map<String, Pair<String, String>>) {
+        if (resolvedUpdates.isEmpty()) return
+        _snapshot.update { current ->
+            val updatedByLoc = HashMap<Pair<String, Int>, String>()
+            val updatedSuspicious = current.suspiciousSentences.map { item ->
+                val upd = resolvedUpdates[item.id]
+                if (upd != null) {
+                    updatedByLoc[item.chapterFileName to item.paragraphIndex] = upd.second
+                    item.copy(
+                        sentenceText = upd.first,
+                        paragraphText = upd.second,
+                        suggestionAccepted = false,
+                        resolved = true
+                    )
+                } else {
+                    item
+                }
+            }
+            val updatedDiffs = if (updatedByLoc.isNotEmpty()) {
+                current.diffs.map { diff ->
+                    val newPara = updatedByLoc[diff.chapterFileName to diff.paragraphIndex]
+                    if (newPara != null) diff.copy(afterText = newPara, accepted = true) else diff
+                }
+            } else {
+                current.diffs
+            }
+            current.copy(
+                suspiciousSentences = updatedSuspicious,
+                diffs = updatedDiffs
+            )
+        }
+    }
+
     fun updateSuspiciousSentence(
         entryId: String,
         updatedSentenceText: String,
@@ -76,6 +169,7 @@ object ProcessingStateHolder {
                     item.copy(
                         sentenceText = updatedSentenceText,
                         paragraphText = updatedParagraphText,
+                        suggestionAccepted = false,
                         resolved = true
                     )
                 } else {

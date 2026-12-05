@@ -1039,7 +1039,13 @@ private fun EpubCleanNavHost(
                 onSetPageTurnSpeed = { speed -> libraryViewModel.setPageTurnSpeed(speed) },
                 onResetPageTurnSpeed = { libraryViewModel.resetPageTurnSpeed() },
                 onAdjustPageMargin = { delta -> libraryViewModel.adjustPageMargin(delta) },
+                onSetTopMargin = { value -> libraryViewModel.setTopMarginDp(value) },
+                onAdjustTopMargin = { delta -> libraryViewModel.adjustTopMarginDp(delta) },
+                onSetBottomMargin = { value -> libraryViewModel.setBottomMarginDp(value) },
+                onAdjustBottomMargin = { delta -> libraryViewModel.adjustBottomMarginDp(delta) },
                 onAdjustLineHeight = { delta -> libraryViewModel.adjustLineHeightMultiplier(delta) },
+                onSetParagraphSpacing = { value -> libraryViewModel.setParagraphSpacingDp(value) },
+                onAdjustParagraphSpacing = { delta -> libraryViewModel.adjustParagraphSpacingDp(delta) },
                 onAdjustLetterSpacing = { delta -> libraryViewModel.adjustLetterSpacing(delta) },
                 // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
                 onSelectSpeechRate = { rate -> libraryViewModel.selectSpeechRate(rate) },
@@ -1122,6 +1128,15 @@ private fun EpubCleanNavHost(
                 onToggleRegenerateToc = { enabled -> viewModel.setRegenerateToc(enabled) },
                 onToggleDiff = { diffId -> viewModel.toggleDiffAccepted(diffId) },
                 onSetAllDiffs = { accepted -> viewModel.setAllDiffsAccepted(accepted) },
+                onToggleGroupedSpelling = { fixId -> viewModel.toggleGroupedSpellingFix(fixId) },
+                onSetAllGroupedSpelling = { selected -> viewModel.setAllGroupedSpellingFixes(selected) },
+                onMemorizeSelectedSpelling = { viewModel.memorizeSelectedSpellingFixes() },
+                onToggleSuspiciousSuggestion = { entryId -> viewModel.toggleSuspiciousSuggestion(entryId) },
+                onSetGroupSuspiciousSuggestions = { ids, accept ->
+                    viewModel.setGroupSuspiciousSuggestions(ids, accept)
+                },
+                onSetAllSuspiciousSuggestions = { accept -> viewModel.setAllSuspiciousSuggestions(accept) },
+                onApplyCheckedSuspiciousSuggestions = { viewModel.applyCheckedSuspiciousSuggestions() },
                 onEditSuspiciousSentence = { entry, edited ->
                     viewModel.editSuspiciousSentence(entry, edited)
                 },

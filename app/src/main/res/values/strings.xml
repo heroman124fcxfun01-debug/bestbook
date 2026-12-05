@@ -59,6 +59,12 @@
     <string name="review_suspicious_resolved">Đã sửa</string>
     <string name="review_suspicious_edit_dialog_title">Sửa câu cần kiểm tra</string>
     <string name="review_suspicious_replace_dialog_title">Thêm vào Thư viện thay thế nhanh</string>
+    <string name="review_section_spelling_mode">CHẾ ĐỘ SỬA CHÍNH TẢ</string>
+    <string name="review_spelling_check_all">Tích tất cả</string>
+    <string name="review_spelling_uncheck_all">Bỏ tích tất cả</string>
+    <string name="review_spelling_memorize">Ghi nhớ</string>
+    <string name="review_suspicious_check_all_suggestions">Tích tất cả đề xuất</string>
+    <string name="review_suspicious_uncheck_all_suggestions">Bỏ tích đề xuất</string>
 
     <!-- iOS Action Sheet -->
     <string name="sheet_save_title">Lưu tệp EPUB đã làm sạch</string>

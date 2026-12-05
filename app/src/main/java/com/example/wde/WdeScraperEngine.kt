@@ -62,6 +62,7 @@ private const val PREFS_WDE = "wde_scraper_prefs_v1"
 private const val KEY_RECENT_BOOKS = "recent_books_json"
 private const val KEY_LAST_URL = "last_url"
 private const val KEY_CUSTOM_NEXT_TARGETS = "custom_next_targets_json"
+private const val KEY_AUTO_NEXT_CHAPTER = "auto_next_chapter_enabled"
 private const val MAX_CHAPTERS_SAFETY = 2000
 
 /**
@@ -124,6 +125,12 @@ object WdeScraperEngine {
     @Volatile
     private var lastBridgedChapterContent: String? = null
 
+    private var realtimeDetectJob: Job? = null
+    private var autoNextNoticeJob: Job? = null
+
+    @Volatile
+    private var lastAutoNextTriggerMs: Long = 0L
+
     private class WdeRestrictedTextBridge {
         @JavascriptInterface
         fun submitExtractedChapter(title: String?, content: String?) {
@@ -134,6 +141,44 @@ object WdeScraperEngine {
             }
             if (safeContent.isNotEmpty()) {
                 lastBridgedChapterContent = safeContent
+            }
+        }
+
+        @JavascriptInterface
+        fun onDomMutated(url: String?) {
+            engineScope.launch {
+                val wv = webView ?: return@launch
+                val safeUrl = url?.trim().orEmpty()
+                if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+                    val hostKey = normalizeHost(safeUrl)
+                    _state.update {
+                        if (it.currentUrl != safeUrl) {
+                            it.copy(
+                                currentUrl = safeUrl,
+                                currentHost = hostKey,
+                                savedNextTargetForHost = customNextTargetsByHost[hostKey],
+                                canGoBack = wv.canGoBack(),
+                                canGoForward = wv.canGoForward()
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                }
+                scheduleRealtimeStoryDetection(delayMs = 240L)
+            }
+        }
+
+        @JavascriptInterface
+        fun onAutoNextBottomReached(url: String?) {
+            val now = System.currentTimeMillis()
+            if (now - lastAutoNextTriggerMs < 2500L) return
+            lastAutoNextTriggerMs = now
+            engineScope.launch {
+                val ctx = appContext ?: return@launch
+                if (!_state.value.autoNextChapterEnabled) return@launch
+                if (_state.value.phase == WdeScrapePhase.RUNNING || _state.value.phase == WdeScrapePhase.BUILDING_EPUB) return@launch
+                goToNextChapter(ctx, fromAutoNext = true)
             }
         }
     }
@@ -414,11 +459,15 @@ object WdeScraperEngine {
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
-                    if (activeWebReaderConfig.enabled && view != null) {
-                        view.evaluateJavascript(
-                            WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig),
-                            null
-                        )
+                    if (view != null) {
+                        if (activeWebReaderConfig.enabled) {
+                            view.evaluateJavascript(
+                                WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig),
+                                null
+                            )
+                        }
+                        injectRealtimeObserverAndAutoNext(view)
+                        scheduleRealtimeStoryDetection(delayMs = 180L)
                     }
                 }
 
@@ -428,11 +477,15 @@ object WdeScraperEngine {
                     runCatching { CookieManager.getInstance().flush() }
                     val safeUrl = url.orEmpty()
                     val safeTitle = view?.title?.trim().orEmpty()
-                    if (activeWebReaderConfig.enabled && view != null) {
-                        view.evaluateJavascript(
-                            WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig),
-                            null
-                        )
+                    if (view != null) {
+                        if (activeWebReaderConfig.enabled) {
+                            view.evaluateJavascript(
+                                WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig),
+                                null
+                            )
+                        }
+                        injectRealtimeObserverAndAutoNext(view)
+                        scheduleRealtimeStoryDetection(delayMs = 150L)
                     }
                     val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
                     _state.update {
@@ -833,6 +886,675 @@ object WdeScraperEngine {
     }
 
     /**
+     * Bật/tắt chế độ "Tự sang chương" khi cuộn xuống cách đáy < 60px và dừng 1.5 giây.
+     */
+    fun setAutoNextChapterEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        ctx.getSharedPreferences(PREFS_WDE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_NEXT_CHAPTER, enabled)
+            .apply()
+        _state.update {
+            it.copy(
+                autoNextChapterEnabled = enabled,
+                autoNextStatusNotice = if (enabled) "Đã bật Tự sang chương (dừng cuối trang 1.5s)" else null
+            )
+        }
+        val wv = webView
+        if (wv != null) {
+            wv.post {
+                wv.evaluateJavascript(WdeRealtimeDetectorJs.INSTALL_REALTIME_OBSERVER_JS, null)
+                wv.evaluateJavascript(WdeRealtimeDetectorJs.setAutoNextEnabledJs(enabled), null)
+            }
+        }
+        if (enabled) {
+            autoNextNoticeJob?.cancel()
+            autoNextNoticeJob = engineScope.launch {
+                delay(2200L)
+                _state.update { it.copy(autoNextStatusNotice = null) }
+            }
+        }
+    }
+
+    /**
+     * Chuyển sang chương tiếp theo (nút Chương sau trên thanh công cụ hoặc từ chế độ Tự sang chương),
+     * bắt chính xác `a[rel="next"]`, `#next_chap`, `.btn-next`, "Chương sau", "Chương tiếp", "Next", "»"
+     * rồi tự động quét lại trang mới.
+     */
+    fun goToNextChapter(context: Context, fromAutoNext: Boolean = false) {
+        stepToolbarChapter(context = context, isNext = true, fromAutoNext = fromAutoNext)
+    }
+
+    /**
+     * Quay lại chương trước trên thanh công cụ trình duyệt rồi tự quét lại trang mới.
+     */
+    fun goToPrevChapter(context: Context) {
+        stepToolbarChapter(context = context, isNext = false, fromAutoNext = false)
+    }
+
+    private fun stepToolbarChapter(context: Context, isNext: Boolean, fromAutoNext: Boolean) {
+        ensureInitialized(context)
+        val wv = obtainWebView(context)
+        engineScope.launch {
+            val prevSeq = pageLoadSequence
+            val prevUrl = wv.url.orEmpty()
+            val prevProbeHash = evaluateJsSuspend(wv, WdeDomExtractorJs.CONTENT_HASH_PROBE_JS).hashCode()
+
+            if (fromAutoNext) {
+                _state.update { it.copy(autoNextStatusNotice = "Đang tự sang chương tiếp theo…") }
+            }
+
+            var navigated = false
+            var resolvedHref = ""
+
+            // 1. Nếu là Chương sau và người dùng đã chấm điểm sang trang cho tên miền này -> ưu tiên bấm trước
+            val savedTarget = if (isNext) customNextTargetsByHost[normalizeHost(prevUrl)] else null
+            if (savedTarget != null) {
+                val customRaw = evaluateJsSuspend(wv, WdeDomExtractorJs.buildClickCustomNextTargetJs(savedTarget))
+                val customObj = parseJsonObject(customRaw)
+                if (customObj?.optString("status") == "CLICKED") {
+                    resolvedHref = customObj.optString("href").trim()
+                    navigated = waitForNavigationOrDomChange(
+                        wv = wv,
+                        prevSeq = prevSeq,
+                        prevUrl = prevUrl,
+                        prevProbeHash = prevProbeHash,
+                        timeoutMs = 2_600L
+                    )
+                }
+            }
+
+            // 2. Bắt chính xác a[rel="next"], #next_chap, .btn-next, "Chương sau", "Chương tiếp", "Next", "»"
+            if (!navigated) {
+                val raw = evaluateJsSuspend(wv, WdeRealtimeDetectorJs.buildToolbarStepChapterJs(isNext))
+                val obj = parseJsonObject(raw)
+                val status = obj?.optString("status").orEmpty()
+                val href = obj?.optString("href").orEmpty().trim()
+                if (href.isNotEmpty()) resolvedHref = href
+
+                if (status == "CLICKED") {
+                    navigated = waitForNavigationOrDomChange(
+                        wv = wv,
+                        prevSeq = prevSeq,
+                        prevUrl = prevUrl,
+                        prevProbeHash = prevProbeHash,
+                        timeoutMs = if (resolvedHref.isNotEmpty()) 2_200L else 5_500L
+                    )
+                }
+            }
+
+            // 3. Dự phòng mở trực tiếp href kèm Referer (hoặc link đã nhận diện trong detectedStory)
+            if (!navigated) {
+                val fallbackHref = resolvedHref.ifBlank {
+                    val det = _state.value.detectedStory
+                    if (isNext) det?.nextChapterUrl.orEmpty() else det?.prevChapterUrl.orEmpty()
+                }
+                if (fallbackHref.startsWith("http://") || fallbackHref.startsWith("https://")) {
+                    val headers = if (prevUrl.startsWith("http")) mapOf("Referer" to prevUrl) else emptyMap()
+                    if (headers.isNotEmpty()) wv.loadUrl(fallbackHref, headers) else wv.loadUrl(fallbackHref)
+                    navigated = waitForNavigationOrDomChange(
+                        wv = wv,
+                        prevSeq = prevSeq,
+                        prevUrl = prevUrl,
+                        prevProbeHash = prevProbeHash,
+                        timeoutMs = 8_000L
+                    )
+                }
+            }
+
+            if (navigated) {
+                // Cuộn lên đầu chương mới & tự quét lại ngay
+                wv.evaluateJavascript("window.scrollTo(0, 0);", null)
+                injectRealtimeObserverAndAutoNext(wv)
+                scheduleRealtimeStoryDetection(delayMs = 260L)
+                if (fromAutoNext) {
+                    autoNextNoticeJob?.cancel()
+                    autoNextNoticeJob = engineScope.launch {
+                        delay(1600L)
+                        _state.update { it.copy(autoNextStatusNotice = null) }
+                    }
+                }
+            } else {
+                val msg = if (isNext) "Không tìm thấy nút Chương sau trên trang này." else "Không tìm thấy nút Chương trước."
+                _state.update { it.copy(autoNextStatusNotice = msg) }
+                autoNextNoticeJob?.cancel()
+                autoNextNoticeJob = engineScope.launch {
+                    delay(2200L)
+                    _state.update { it.copy(autoNextStatusNotice = null) }
+                }
+            }
+        }
+    }
+
+    private fun injectRealtimeObserverAndAutoNext(wv: WebView) {
+        val autoNext = _state.value.autoNextChapterEnabled
+        wv.evaluateJavascript(WdeRealtimeDetectorJs.INSTALL_REALTIME_OBSERVER_JS, null)
+        wv.evaluateJavascript(WdeRealtimeDetectorJs.setAutoNextEnabledJs(autoNext), null)
+    }
+
+    /**
+     * Quét nhận diện truyện & danh sách chương theo thời gian thực trên WebView hiện tại.
+     */
+    fun triggerManualRealtimeDetection() {
+        scheduleRealtimeStoryDetection(delayMs = 80L)
+    }
+
+    private fun scheduleRealtimeStoryDetection(delayMs: Long = 220L) {
+        realtimeDetectJob?.cancel()
+        realtimeDetectJob = engineScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            val wv = webView ?: return@launch
+            val rawJson = evaluateJsSuspend(wv, WdeRealtimeDetectorJs.DETECT_STORY_AND_CHAPTERS_JS)
+            val obj = parseJsonObject(rawJson) ?: return@launch
+            val typeStr = obj.optString("pageType", "UNKNOWN")
+            val pageType = when (typeStr) {
+                "TOC" -> WdeDetectedPageType.TOC
+                "CHAPTER" -> WdeDetectedPageType.CHAPTER
+                else -> WdeDetectedPageType.UNKNOWN
+            }
+            val pageUrl = obj.optString("pageUrl").trim().ifBlank { wv.url.orEmpty() }
+            if (pageType == WdeDetectedPageType.UNKNOWN) {
+                _state.update { it.copy(detectedStory = null) }
+                return@launch
+            }
+            val host = normalizeHost(pageUrl)
+            val cleanTitle = WdeContentCleaner.cleanBookTitle(obj.optString("bookTitle"), host)
+            val author = obj.optString("author").trim()
+            val genre = obj.optString("genre").trim()
+            val coverUrl = obj.optString("coverUrl").trim()
+            val tocUrl = obj.optString("tocUrl").trim()
+            val curChapTitle = obj.optString("currentChapterTitle").trim()
+            val nextUrl = obj.optString("nextChapterUrl").trim()
+            val prevUrl = obj.optString("prevChapterUrl").trim()
+            val hasNextBtn = obj.optBoolean("hasNextButton", nextUrl.isNotEmpty())
+            val hasPrevBtn = obj.optBoolean("hasPrevButton", prevUrl.isNotEmpty())
+
+            val chapArr = obj.optJSONArray("chapters")
+            val chapters = buildList {
+                if (chapArr != null) {
+                    for (i in 0 until chapArr.length()) {
+                        val c = chapArr.optJSONObject(i) ?: continue
+                        val u = c.optString("url").trim()
+                        val t = c.optString("title").trim()
+                        if (u.startsWith("http://") || u.startsWith("https://")) {
+                            add(WdeChapterLink(index = size + 1, title = t.ifBlank { "Chương ${size + 1}" }, url = u))
+                        }
+                    }
+                }
+            }
+
+            // Giữ lại thông tin tác giả/ảnh bìa/thể loại đã biết cùng tên miền nếu trang chương không ghi meta
+            val prevDet = _state.value.detectedStory
+            val sameBookHint = prevDet != null &&
+                normalizeHost(prevDet.pageUrl) == host &&
+                (prevDet.bookTitle.equals(cleanTitle, ignoreCase = true) ||
+                    (tocUrl.isNotBlank() && normalizeUrlKey(prevDet.tocUrl) == normalizeUrlKey(tocUrl)))
+
+            val merged = WdeDetectedStory(
+                pageType = pageType,
+                pageUrl = pageUrl,
+                bookTitle = cleanTitle,
+                author = author.ifBlank { if (sameBookHint) prevDet?.author.orEmpty() else "" },
+                genre = genre.ifBlank { if (sameBookHint) prevDet?.genre.orEmpty() else "" },
+                coverUrl = coverUrl.ifBlank { if (sameBookHint) prevDet?.coverUrl.orEmpty() else "" },
+                tocUrl = tocUrl.ifBlank { if (sameBookHint) prevDet?.tocUrl.orEmpty() else "" },
+                chapters = if (chapters.isNotEmpty()) chapters else if (sameBookHint) prevDet?.chapters.orEmpty() else emptyList(),
+                currentChapterTitle = curChapTitle,
+                nextChapterUrl = nextUrl,
+                prevChapterUrl = prevUrl,
+                hasNextButton = hasNextBtn,
+                hasPrevButton = hasPrevBtn
+            )
+
+            _state.update { st ->
+                st.copy(
+                    detectedStory = merged,
+                    bookTitle = if (st.phase == WdeScrapePhase.IDLE) merged.bookTitle else st.bookTitle,
+                    bookAuthor = if (st.phase == WdeScrapePhase.IDLE && merged.author.isNotBlank()) merged.author else st.bookAuthor,
+                    bookGenre = if (st.phase == WdeScrapePhase.IDLE && merged.genre.isNotBlank()) merged.genre else st.bookGenre,
+                    bookCoverUrl = if (st.phase == WdeScrapePhase.IDLE && merged.coverUrl.isNotBlank()) merged.coverUrl else st.bookCoverUrl
+                )
+            }
+        }
+    }
+
+    /**
+     * Tải ảnh bìa gốc từ URL web dùng chung User-Agent, Cookie và Referer của WebView để xem trước & lưu.
+     */
+    suspend fun fetchWebCoverBytes(coverUrl: String): ByteArray? {
+        if (coverUrl.isBlank()) return null
+        val ua = webView?.settings?.userAgentString
+            ?: "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        val referer = _state.value.detectedStory?.pageUrl?.ifBlank { _state.value.currentUrl }.orEmpty()
+        return WdeFastChapterFetcher.downloadCoverBytes(
+            coverUrl = coverUrl,
+            userAgent = ua,
+            referer = referer
+        )
+    }
+
+    /**
+     * Gom chương gốc tốc độ cao (KHÔNG qua CleanBook PHẦN 3):
+     * - Dùng chung User-Agent và Cookie của WebView.
+     * - Hỗ trợ phạm vi: Tất cả chương, Từ chương X đến Y, hoặc 50 / 100 chương tiếp.
+     * - Khi gom xong chuyển sang `WdeScrapePhase.READY_TO_SAVE` để mở bảng đặt Tên, Tác giả, Bìa & Lưu vào Thư viện.
+     */
+    fun startFastBatchCollect(
+        context: Context,
+        rangeConfig: WdeCollectRangeConfig
+    ) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        val wv = obtainWebView(ctx)
+        val ua = wv.settings.userAgentString
+            ?: "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        scrapeJob?.cancel()
+        collectedChapters.clear()
+        visitedUrls.clear()
+        seenContentFingerprints.clear()
+        lastAnalyzedUrlScraped = null
+        lastMainFrameError = null
+
+        val detected = _state.value.detectedStory
+        val curUrl = wv.url.orEmpty().ifBlank { _state.value.currentUrl }
+        val host = normalizeHost(curUrl)
+        val initTitle = detected?.bookTitle?.ifBlank { null }
+            ?: WdeContentCleaner.cleanBookTitle(wv.title.orEmpty(), host)
+        val initAuthor = detected?.author?.ifBlank { null }
+            ?: if (host.isNotBlank()) "Web • $host" else "Sưu tầm Web"
+        val initGenre = detected?.genre.orEmpty()
+        val initCoverUrl = detected?.coverUrl.orEmpty()
+
+        _state.update {
+            it.copy(
+                phase = WdeScrapePhase.RUNNING,
+                isRunningInBackground = false,
+                bookTitle = initTitle,
+                bookAuthor = initAuthor,
+                bookGenre = initGenre,
+                bookCoverUrl = initCoverUrl,
+                scrapedChapterCount = 0,
+                collectTotalTarget = 0,
+                scrapedChaptersPreview = emptyList(),
+                lastChapterTitle = "",
+                statusMessage = "Đang chuẩn bị gom chương gốc (không qua CleanBook)…",
+                obstacleReason = null,
+                completedBookId = null,
+                completedBookTitle = null,
+                completedChapterCount = 0,
+                errorMessage = null
+            )
+        }
+
+        WdeScraperForegroundService.updateProgress(
+            context = ctx,
+            bookTitle = initTitle,
+            detail = "Đang gom chương gốc tốc độ cao…",
+            chapterCount = 0
+        )
+
+        scrapeJob = engineScope.launch {
+            try {
+                var effectiveStory = detected
+                var tocLinks: List<WdeChapterLink> = effectiveStory?.chapters.orEmpty()
+
+                // Nếu đang ở trang Đọc chương mà chưa có danh sách link mục lục nhưng có tocUrl -> tải nhanh trang Mục lục để lấy metadata/list
+                if (tocLinks.isEmpty() && !effectiveStory?.tocUrl.isNullOrBlank() &&
+                    (rangeConfig.mode == WdeCollectRangeMode.ALL || rangeConfig.mode == WdeCollectRangeMode.CUSTOM_RANGE)
+                ) {
+                    _state.update { it.copy(statusMessage = "Đang đọc danh sách chương từ trang Mục lục…") }
+                    val tocRes = WdeFastChapterFetcher.fetchTocStoryFast(
+                        tocUrl = effectiveStory!!.tocUrl,
+                        userAgent = ua,
+                        referer = curUrl
+                    )
+                    tocRes.onSuccess { fetchedToc ->
+                        if (fetchedToc.chapters.isNotEmpty()) {
+                            tocLinks = fetchedToc.chapters
+                        }
+                        _state.update { st ->
+                            st.copy(
+                                bookTitle = fetchedToc.bookTitle.ifBlank { st.bookTitle },
+                                bookAuthor = fetchedToc.author.ifBlank { st.bookAuthor },
+                                bookGenre = fetchedToc.genre.ifBlank { st.bookGenre },
+                                bookCoverUrl = fetchedToc.coverUrl.ifBlank { st.bookCoverUrl }
+                            )
+                        }
+                    }
+                }
+
+                // Xác định chỉ mục bắt đầu nếu người dùng đang đứng ở giữa 1 chương và chọn 50/100 chương tiếp
+                val curNorm = normalizeUrlKey(curUrl)
+                val currentChapterIdxInToc = if (tocLinks.isNotEmpty()) {
+                    tocLinks.indexOfFirst { normalizeUrlKey(it.url) == curNorm }.coerceAtLeast(0)
+                } else {
+                    0
+                }
+
+                if (tocLinks.isNotEmpty()) {
+                    val targetLinks = WdeCollectRangeConfig.sliceChapterLinks(
+                        links = tocLinks,
+                        config = rangeConfig,
+                        startOffsetIndex = currentChapterIdxInToc
+                    ).take(MAX_CHAPTERS_SAFETY)
+
+                    _state.update {
+                        it.copy(
+                            collectTotalTarget = targetLinks.size,
+                            statusMessage = "Đang gom nhanh 0/${targetLinks.size} chương gốc…"
+                        )
+                    }
+
+                    var refererUrl = effectiveStory?.pageUrl?.ifBlank { curUrl } ?: curUrl
+                    var consecutiveHttpFailures = 0
+
+                    for ((idx, link) in targetLinks.withIndex()) {
+                        val chapNum = idx + 1
+                        val res = WdeFastChapterFetcher.fetchRawChapterFast(
+                            url = link.url,
+                            fallbackTitle = link.title,
+                            chapterIndex = chapNum,
+                            userAgent = ua,
+                            referer = refererUrl
+                        )
+                        val extracted = res.getOrNull()
+                        if (extracted != null && extracted.paragraphs.isNotEmpty()) {
+                            consecutiveHttpFailures = 0
+                            refererUrl = link.url
+                            appendCollectedChapter(
+                                ctx = ctx,
+                                sourceUrl = link.url,
+                                title = extracted.title.ifBlank { link.title },
+                                paragraphs = extracted.paragraphs,
+                                totalTarget = targetLinks.size
+                            )
+                        } else {
+                            consecutiveHttpFailures++
+                            val errMsg = res.exceptionOrNull()?.message.orEmpty()
+                            // Nếu trang web chặn HTTP (Cloudflare / JS-only) ngay từ đầu -> mở link đầu tiên trên WebView & chuyển sang quét WebView
+                            if (consecutiveHttpFailures >= 2 && collectedChapters.isEmpty()) {
+                                _state.update {
+                                    it.copy(statusMessage = "Trang yêu cầu chạy JS trình duyệt, đang chuyển sang gom qua WebView…")
+                                }
+                                wv.loadUrl(link.url)
+                                launchScrapeLoop(ctx, maxChapterLimit = targetLinks.size, openSaveDialogWhenDone = true)
+                                return@launch
+                            }
+                            if (errMsg == "CLOUDFLARE_CHALLENGE") {
+                                pauseForObstacle(ctx, "Trang web yêu cầu xác minh trình duyệt (Cloudflare). Vui lòng xác minh rồi bấm Tiếp tục hoặc Lưu lại.")
+                                return@launch
+                            }
+                        }
+                        delay(110L)
+                    }
+                } else {
+                    // Chế độ bám chuỗi nút "Chương sau" trực tiếp từ trang Đọc chương hiện tại
+                    val maxCount = when (rangeConfig.mode) {
+                        WdeCollectRangeMode.NEXT_50 -> 50
+                        WdeCollectRangeMode.NEXT_100 -> 100
+                        WdeCollectRangeMode.CUSTOM_RANGE -> (rangeConfig.toChapter - rangeConfig.fromChapter + 1).coerceIn(1, MAX_CHAPTERS_SAFETY)
+                        WdeCollectRangeMode.ALL -> MAX_CHAPTERS_SAFETY
+                    }
+                    _state.update {
+                        it.copy(
+                            collectTotalTarget = if (rangeConfig.mode == WdeCollectRangeMode.ALL) 0 else maxCount,
+                            statusMessage = "Đang trích xuất chương hiện tại & tải nhanh các chương tiếp…"
+                        )
+                    }
+
+                    // 1. Lấy chương đầu tiên ngay từ DOM hiện tại trên WebView
+                    val domRaw = evaluateJsSuspend(wv, WdeDomExtractorJs.ANALYZE_AND_EXTRACT_JS)
+                    val domObj = parseJsonObject(domRaw)
+                    var nextUrlToFetch = ""
+                    if (domObj != null && domObj.optBoolean("ok", false)) {
+                        val fallbackArr = domObj.optJSONArray("fallbackParagraphs")
+                        val fallbackList = buildList {
+                            if (fallbackArr != null) {
+                                for (i in 0 until fallbackArr.length()) {
+                                    val s = fallbackArr.optString(i).trim()
+                                    if (s.isNotEmpty()) add(s)
+                                }
+                            }
+                        }
+                        val firstChap = withContext(Dispatchers.Default) {
+                            WdeContentCleaner.cleanExtractedChapter(
+                                rawChapterTitle = domObj.optString("chapterTitle"),
+                                rawContentHtml = domObj.optString("contentHtml"),
+                                rawFallbackParagraphs = fallbackList,
+                                chapterIndex = 1
+                            )
+                        }
+                        if (firstChap.paragraphs.isNotEmpty()) {
+                            appendCollectedChapter(
+                                ctx = ctx,
+                                sourceUrl = curUrl,
+                                title = firstChap.title,
+                                paragraphs = firstChap.paragraphs,
+                                totalTarget = if (rangeConfig.mode == WdeCollectRangeMode.ALL) 0 else maxCount
+                            )
+                        }
+                        nextUrlToFetch = domObj.optString("nextHref").trim()
+                            .ifBlank { effectiveStory?.nextChapterUrl.orEmpty() }
+                    } else {
+                        nextUrlToFetch = curUrl
+                    }
+
+                    var refererUrl = curUrl
+                    var guardSteps = 0
+                    while (collectedChapters.size < maxCount && nextUrlToFetch.startsWith("http") && guardSteps < MAX_CHAPTERS_SAFETY) {
+                        guardSteps++
+                        val normNext = normalizeUrlKey(nextUrlToFetch)
+                        if (normNext in visitedUrls) break
+                        val res = WdeFastChapterFetcher.fetchRawChapterFast(
+                            url = nextUrlToFetch,
+                            fallbackTitle = "Chương ${collectedChapters.size + 1}",
+                            chapterIndex = collectedChapters.size + 1,
+                            userAgent = ua,
+                            referer = refererUrl
+                        )
+                        val extracted = res.getOrNull()
+                        if (extracted != null && extracted.paragraphs.isNotEmpty()) {
+                            appendCollectedChapter(
+                                ctx = ctx,
+                                sourceUrl = nextUrlToFetch,
+                                title = extracted.title,
+                                paragraphs = extracted.paragraphs,
+                                totalTarget = if (rangeConfig.mode == WdeCollectRangeMode.ALL) 0 else maxCount
+                            )
+                            refererUrl = nextUrlToFetch
+                            nextUrlToFetch = extracted.nextChapterUrl
+                        } else {
+                            // Nếu chương tiếp theo cần JS render -> bàn giao cho vòng quét WebView
+                            if (collectedChapters.size < maxCount && collectedChapters.size <= 1) {
+                                wv.loadUrl(nextUrlToFetch)
+                                launchScrapeLoop(ctx, maxChapterLimit = maxCount, openSaveDialogWhenDone = true)
+                                return@launch
+                            }
+                            break
+                        }
+                        delay(110L)
+                    }
+                }
+
+                WdeScraperForegroundService.stop(ctx)
+                if (collectedChapters.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            phase = WdeScrapePhase.ERROR,
+                            isRunningInBackground = false,
+                            errorMessage = "Không gom được nội dung chương nào từ trang này. Hãy mở đúng trang Mục lục hoặc trang Đọc chương rồi thử lại."
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            phase = WdeScrapePhase.READY_TO_SAVE,
+                            isRunningInBackground = false,
+                            statusMessage = "Đã gom xong ${collectedChapters.size} chương gốc — sẵn sàng đặt tên & chọn bìa."
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "Fast batch collect failed", t)
+                WdeScraperForegroundService.stop(ctx)
+                if (collectedChapters.isNotEmpty()) {
+                    _state.update {
+                        it.copy(
+                            phase = WdeScrapePhase.READY_TO_SAVE,
+                            isRunningInBackground = false,
+                            statusMessage = "Đã gom ${collectedChapters.size} chương — sẵn sàng lưu vào Thư viện."
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            phase = WdeScrapePhase.ERROR,
+                            isRunningInBackground = false,
+                            errorMessage = "Lỗi gom chương: ${t.localizedMessage ?: "Không xác định"}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun appendCollectedChapter(
+        ctx: Context,
+        sourceUrl: String,
+        title: String,
+        paragraphs: List<String>,
+        totalTarget: Int
+    ) {
+        val fp = buildContentFingerprint(paragraphs)
+        if (fp != 0 && fp in seenContentFingerprints) return
+        if (fp != 0) seenContentFingerprints.add(fp)
+        val norm = normalizeUrlKey(sourceUrl)
+        if (norm.isNotEmpty()) visitedUrls.add(norm)
+
+        val num = collectedChapters.size + 1
+        val cleanTitle = title.ifBlank { "Chương $num" }
+        collectedChapters.add(
+            WdeScrapedChapter(
+                index = num - 1,
+                sourceUrl = sourceUrl,
+                title = cleanTitle,
+                paragraphs = paragraphs
+            )
+        )
+        val count = collectedChapters.size
+        val progressLabel = if (totalTarget > 0) "Đã gom $count/$totalTarget chương • $cleanTitle" else "Đã gom $count chương • $cleanTitle"
+        _state.update {
+            it.copy(
+                scrapedChapterCount = count,
+                scrapedChaptersPreview = buildChapterSummaries(),
+                lastChapterTitle = cleanTitle,
+                statusMessage = progressLabel
+            )
+        }
+        WdeScraperForegroundService.updateProgress(
+            context = ctx,
+            bookTitle = _state.value.bookTitle,
+            detail = progressLabel,
+            chapterCount = count
+        )
+    }
+
+    /**
+     * Dừng quá trình gom/quét hiện tại và mở bảng đặt Tên sách, Tác giả, Thể loại & Chọn bìa (PHẦN 1 + PHẦN 4).
+     */
+    fun openSaveDialogForCollectedChapters(context: Context) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        scrapeJob?.cancel()
+        scrapeJob = null
+        WdeScraperForegroundService.stop(ctx)
+
+        if (collectedChapters.isEmpty()) {
+            _state.update {
+                it.copy(
+                    phase = WdeScrapePhase.IDLE,
+                    isRunningInBackground = false,
+                    statusMessage = "Chưa có chương nào để lưu.",
+                    obstacleReason = null,
+                    errorMessage = null
+                )
+            }
+            return
+        }
+
+        _state.update {
+            it.copy(
+                phase = WdeScrapePhase.READY_TO_SAVE,
+                isRunningInBackground = false,
+                obstacleReason = null,
+                errorMessage = null,
+                statusMessage = "Đã gom ${collectedChapters.size} chương — chọn bìa và lưu vào Thư viện."
+            )
+        }
+    }
+
+    /**
+     * Đóng bảng Lưu (giữ nguyên các chương đã gom trong bảng kết quả bên dưới để người dùng bấm Lưu lại sau).
+     */
+    fun dismissReadyToSaveDialog() {
+        _state.update { st ->
+            if (st.phase == WdeScrapePhase.READY_TO_SAVE) {
+                st.copy(phase = WdeScrapePhase.IDLE)
+            } else {
+                st
+            }
+        }
+    }
+
+    /**
+     * Đóng gói tệp EPUB chuẩn (PHẦN 4) kèm Tên sách, Tác giả, Thể loại & Ảnh bìa (từ Web / 5 mẫu PHẦN 1 / Thư viện ảnh)
+     * và lưu thẳng vào Thư viện sách (PHẦN 1) — tuyệt đối KHÔNG chạy CleanBook (PHẦN 3).
+     */
+    fun saveCollectedBookToLibrary(
+        context: Context,
+        title: String,
+        author: String,
+        genre: String,
+        coverChoice: WdeCoverChoice,
+        webCoverBytes: ByteArray? = null,
+        customCoverUri: Uri? = null
+    ) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        scrapeJob?.cancel()
+        scrapeJob = null
+
+        engineScope.launch {
+            val cleanTitle = title.trim().ifBlank { _state.value.bookTitle.ifBlank { "Truyện Web EPUB" } }
+            val cleanAuthor = author.trim().ifBlank { _state.value.bookAuthor.ifBlank { "Sưu tầm Web" } }
+            val cleanGenre = genre.trim()
+
+            _state.update {
+                it.copy(
+                    bookTitle = cleanTitle,
+                    bookAuthor = cleanAuthor,
+                    bookGenre = cleanGenre
+                )
+            }
+
+            finalizeAndPackageEpub(
+                ctx = ctx,
+                stoppedEarly = false,
+                overrideTitle = cleanTitle,
+                overrideAuthor = cleanAuthor,
+                overrideGenre = cleanGenre,
+                coverChoice = coverChoice,
+                webCoverBytes = webCoverBytes,
+                customCoverUri = customCoverUri
+            )
+        }
+    }
+
+    /**
      * Dừng quét ngay lập tức, tổng hợp toàn bộ các chương đã quét được thành tệp EPUB lưu vào Thư viện và thoát chế độ quét.
      */
     fun stopAndBuildEpub(context: Context) {
@@ -879,6 +1601,7 @@ object WdeScraperEngine {
                 phase = WdeScrapePhase.IDLE,
                 isRunningInBackground = false,
                 scrapedChapterCount = 0,
+                collectTotalTarget = 0,
                 scrapedChaptersPreview = emptyList(),
                 lastChapterTitle = "",
                 statusMessage = "",
@@ -904,12 +1627,17 @@ object WdeScraperEngine {
         }
     }
 
-    private fun launchScrapeLoop(ctx: Context) {
+    private fun launchScrapeLoop(
+        ctx: Context,
+        maxChapterLimit: Int = MAX_CHAPTERS_SAFETY,
+        openSaveDialogWhenDone: Boolean = false
+    ) {
         scrapeJob?.cancel()
         scrapeJob = engineScope.launch {
             val wv = obtainWebView(ctx)
+            val effectiveLimit = maxChapterLimit.coerceIn(1, MAX_CHAPTERS_SAFETY)
             try {
-                while (collectedChapters.size < MAX_CHAPTERS_SAFETY) {
+                while (collectedChapters.size < effectiveLimit) {
                     // 1. Đợi trang web tải xong & DOM ổn định
                     waitForPageSettled(maxWaitMs = 15_000L)
 
@@ -1257,8 +1985,19 @@ object WdeScraperEngine {
                     delay(700L)
                 }
 
-                // Kết thúc vòng lặp thành công -> đóng gói EPUB & lưu vào Thư viện
-                finalizeAndPackageEpub(ctx)
+                // Kết thúc vòng lặp thành công -> mở hộp thoại đặt tên/chọn bìa (nếu đang mở trình duyệt) hoặc đóng gói EPUB
+                if (openSaveDialogWhenDone || !_state.value.isRunningInBackground) {
+                    WdeScraperForegroundService.stop(ctx)
+                    _state.update {
+                        it.copy(
+                            phase = WdeScrapePhase.READY_TO_SAVE,
+                            isRunningInBackground = false,
+                            statusMessage = "Đã gom xong ${collectedChapters.size} chương — đặt tên & chọn bìa để lưu vào Thư viện."
+                        )
+                    }
+                } else {
+                    finalizeAndPackageEpub(ctx)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -1289,7 +2028,16 @@ object WdeScraperEngine {
         )
     }
 
-    private suspend fun finalizeAndPackageEpub(ctx: Context, stoppedEarly: Boolean = false) {
+    private suspend fun finalizeAndPackageEpub(
+        ctx: Context,
+        stoppedEarly: Boolean = false,
+        overrideTitle: String? = null,
+        overrideAuthor: String? = null,
+        overrideGenre: String? = null,
+        coverChoice: WdeCoverChoice? = null,
+        webCoverBytes: ByteArray? = null,
+        customCoverUri: Uri? = null
+    ) {
         val chaptersSnapshot = collectedChapters.toList()
         if (chaptersSnapshot.isEmpty()) {
             WdeScraperForegroundService.stop(ctx)
@@ -1305,13 +2053,14 @@ object WdeScraperEngine {
             return
         }
 
-        val currentTitle = _state.value.bookTitle.ifBlank { "Truyện Web EPUB" }
-        val currentAuthor = _state.value.bookAuthor.ifBlank { "Sưu tầm Web" }
+        val currentTitle = (overrideTitle ?: _state.value.bookTitle).trim().ifBlank { "Truyện Web EPUB" }
+        val currentAuthor = (overrideAuthor ?: _state.value.bookAuthor).trim().ifBlank { "Sưu tầm Web" }
+        val currentGenre = (overrideGenre ?: _state.value.bookGenre).trim()
 
         _state.update {
             it.copy(
                 phase = WdeScrapePhase.BUILDING_EPUB,
-                statusMessage = "Đang tổng hợp ${chaptersSnapshot.size} chương thành tệp EPUB…",
+                statusMessage = "Đang đóng gói ${chaptersSnapshot.size} chương thành tệp EPUB chuẩn…",
                 obstacleReason = null
             )
         }
@@ -1324,6 +2073,58 @@ object WdeScraperEngine {
 
         val result = withContext(Dispatchers.IO) {
             runCatching {
+                // Chuẩn bị ảnh bìa (từ Web gốc / 5 mẫu Canvas của PHẦN 1 / Thư viện máy)
+                var generatedBitmap: Bitmap? = null
+                var epubCoverBytes: ByteArray? = null
+
+                when (coverChoice) {
+                    is WdeCoverChoice.BuiltInTemplate -> {
+                        val bmp = com.example.ui.components.BookCoverGenerator.renderCoverBitmap(
+                            template = coverChoice.template,
+                            title = currentTitle,
+                            author = currentAuthor,
+                            genre = currentGenre,
+                            widthPx = 480,
+                            heightPx = 700
+                        )
+                        generatedBitmap = bmp
+                        val baos = java.io.ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+                        epubCoverBytes = baos.toByteArray()
+                    }
+                    is WdeCoverChoice.DeviceGallery -> {
+                        if (customCoverUri != null) {
+                            epubCoverBytes = runCatching {
+                                ctx.contentResolver.openInputStream(customCoverUri)?.use { it.readBytes() }
+                            }.getOrNull()
+                        }
+                    }
+                    is WdeCoverChoice.WebOriginal -> {
+                        val rawBytes = webCoverBytes ?: _state.value.bookCoverUrl.takeIf { it.isNotBlank() }?.let { url ->
+                            fetchWebCoverBytes(url)
+                        }
+                        if (rawBytes != null && rawBytes.isNotEmpty()) {
+                            epubCoverBytes = rawBytes
+                            generatedBitmap = runCatching {
+                                android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                            }.getOrNull()
+                        }
+                    }
+                    null -> {
+                        // Lưu nhanh không qua hộp thoại (ví dụ từ banner nền): ưu tiên ảnh web nếu có
+                        val url = _state.value.bookCoverUrl
+                        if (url.isNotBlank()) {
+                            val rawBytes = fetchWebCoverBytes(url)
+                            if (rawBytes != null && rawBytes.isNotEmpty()) {
+                                epubCoverBytes = rawBytes
+                                generatedBitmap = runCatching {
+                                    android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                                }.getOrNull()
+                            }
+                        }
+                    }
+                }
+
                 val epubDir = File(ctx.filesDir, "wde_epubs").apply { mkdirs() }
                 val safeSlug = currentTitle
                     .replace(Regex("""[^\p{L}\d]+"""), "_")
@@ -1332,13 +2133,17 @@ object WdeScraperEngine {
                     .ifBlank { "wde_book" }
                 val epubFile = File(epubDir, "${safeSlug}_${System.currentTimeMillis()}.epub")
 
+                // PHẦN 4: Đóng gói thành tệp .epub chuẩn (không qua CleanBook PHẦN 3)
                 WdeEpubBuilder.buildEpub(
                     outputFile = epubFile,
                     bookTitle = currentTitle,
                     author = currentAuthor,
-                    chapters = chaptersSnapshot
+                    chapters = chaptersSnapshot,
+                    genre = currentGenre,
+                    coverImageBytes = epubCoverBytes
                 )
 
+                // PHẦN 1 + PHẦN 4: Lưu thẳng vào Thư viện sách kèm Tên, Tác giả, Thể loại & Bìa
                 val libraryManager = LibraryManager(ctx)
                 val imported = libraryManager.importCleanedEpubFromFile(
                     context = ctx,
@@ -1346,7 +2151,17 @@ object WdeScraperEngine {
                     fallbackTitle = currentTitle
                 ).getOrThrow()
 
-                imported
+                val (_, updatedBook) = libraryManager.updateBookMetadataAndCover(
+                    context = ctx,
+                    bookId = imported.id,
+                    newTitle = currentTitle,
+                    newAuthor = currentAuthor,
+                    newGenre = currentGenre,
+                    generatedCoverBitmap = generatedBitmap,
+                    customCoverUri = if (coverChoice is WdeCoverChoice.DeviceGallery) customCoverUri else null
+                )
+
+                updatedBook ?: imported
             }
         }
 
@@ -1365,9 +2180,9 @@ object WdeScraperEngine {
             saveRecentBookRecord(ctx, record)
 
             val doneMsg = if (stoppedEarly) {
-                "Đã dừng & hoàn thành \"${book.title}\" (${chaptersSnapshot.size} chương) — đã thoát chế độ quét."
+                "Đã dừng & lưu \"${book.title}\" (${chaptersSnapshot.size} chương) vào Thư viện."
             } else {
-                "Hoàn tất! Đã lưu \"${book.title}\" (${chaptersSnapshot.size} chương) vào Thư viện."
+                "Đã lưu \"${book.title}\" (${chaptersSnapshot.size} chương) vào Thư viện sách."
             }
             _state.update {
                 it.copy(
@@ -1623,6 +2438,7 @@ object WdeScraperEngine {
         val recentJson = prefs.getString(KEY_RECENT_BOOKS, null).orEmpty()
         val recentList = parseRecentBooks(recentJson)
         val customTargetsJson = prefs.getString(KEY_CUSTOM_NEXT_TARGETS, null).orEmpty()
+        val autoNextEnabled = prefs.getBoolean(KEY_AUTO_NEXT_CHAPTER, false)
         customNextTargetsByHost.clear()
         customNextTargetsByHost.putAll(parseCustomNextTargets(customTargetsJson))
         val hostKey = normalizeHost(lastUrl)
@@ -1631,7 +2447,8 @@ object WdeScraperEngine {
                 currentUrl = lastUrl,
                 currentHost = hostKey,
                 savedNextTargetForHost = customNextTargetsByHost[hostKey],
-                recentBooks = recentList
+                recentBooks = recentList,
+                autoNextChapterEnabled = autoNextEnabled
             )
         }
     }

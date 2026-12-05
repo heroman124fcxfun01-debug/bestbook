@@ -21,10 +21,13 @@ data class TextCleanResult(
  *   to [VietnameseSyllableFixer].
  */
 class TextCleaner(
-    private val dict: OfflineVietnameseDict = OfflineVietnameseDict
+    private val dict: OfflineVietnameseDict = OfflineVietnameseDict,
+    private val enDict: EnglishDictionary = EnglishDictionary,
+    private val compoundDict: VietnameseCompoundDictionary = VietnameseCompoundDictionary
 ) {
 
     private val syllableFixer = VietnameseSyllableFixer(dict)
+    private val fourPassScanner = OverlappingLayer1Scanner(dict, enDict, compoundDict)
 
     private val invisibleIntraWordRegex = Regex("""[\u00AD\u200B\u200C\u200D\u2060\uFEFF]+""")
     private val specialWhitespaceRegex = Regex("""[\u00A0\u2000-\u200A\u202F\u205F\u3000\t\r\n]+""")
@@ -69,7 +72,9 @@ class TextCleaner(
     }
 
     /**
-     * Full offline paragraph cleaner: Step A (whitespace collapse) -> Viterbi DP [VietnameseSyllableFixer].
+     * Full offline paragraph cleaner:
+     * Step A (whitespace collapse) -> Overlapping 4-Pass Layer 1 (`1 -> 2 -> 3 -> 4` words) ->
+     * Viterbi DP [VietnameseSyllableFixer] -> Final 4-Pass safety sweep.
      */
     fun cleanParagraph(
         rawText: String,
@@ -86,13 +91,23 @@ class TextCleaner(
             )
         }
 
+        // First: run VietnameseSyllableFixer (contextual tone restoration like "đin h" -> "định"/"đinh"/"đình",
+        // sliding-space repair "cóm ột" -> "có một")
         val dpResult = syllableFixer.fixText(collapsed, protectedProperNouns)
+        // Second: run overlapping 4-pass Layer 1 scanner (1 -> 2 -> 3 -> 4 words) per sentence
+        // to catch split fragments, 3-word boundary shifts, and 4-word multi-syllable split compounds
+        val fourPass = fourPassScanner.scanParagraph(dpResult.cleanedText, protectedProperNouns)
+
+        val mergedReasons = linkedSetOf<String>()
+        mergedReasons.addAll(dpResult.reasons)
+        mergedReasons.addAll(fourPass.reasons)
+
         return TextCleanResult(
-            cleanedText = dpResult.cleanedText,
+            cleanedText = fourPass.cleanedText,
             spaceCollapseCount = spaceCount,
-            slidingSpaceFixes = dpResult.slidingSpaceFixes,
-            fakeSplitFixes = dpResult.mergeFixes,
-            reasons = dpResult.reasons
+            slidingSpaceFixes = dpResult.slidingSpaceFixes + fourPass.pass3BoundaryFixCount,
+            fakeSplitFixes = dpResult.mergeFixes + fourPass.pass2MergeCount + fourPass.pass4CompoundFixCount,
+            reasons = mergedReasons.toList()
         )
     }
 }

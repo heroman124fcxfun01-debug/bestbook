@@ -5,6 +5,8 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,24 +30,29 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import com.example.data.HorizontalPageEffect
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pure TAP-driven book page container (horizontal swipe/drag disabled completely):
- * - Left 30% tap  -> previous page / previous chapter
- * - Right 30% tap -> next page / next chapter
- * - Center 40% tap -> toggle reading chrome / toolbar
+ * Khung lật trang sách tách biệt giữa "Chế độ đọc" và "Chế độ nghe":
+ * - Chế độ đọc ([enableTapToTurn] = true, [enableHorizontalSwipe] = true):
+ *   Cho phép cả chạm 2 bên mép (trái 30% lùi | giữa 40% menu | phải 30% tiếp) lẫn vuốt ngang mượt mà.
+ * - Chế độ nghe ([enableTapToTurn] = false, [enableHorizontalSwipe] = true):
+ *   Khóa hoàn toàn chạm lật trang (chạm vào chữ chỉ nhảy giọng đọc, không lật trang nhầm),
+ *   vẫn giữ vuốt ngang mượt mà nếu người dùng muốn chủ động xem trang khác.
  *
- * Drives all 6 page-turn effects with user-configurable animation speed:
- * 1. [HorizontalPageEffect.PAGE_CURL] — 3D curled paper edge + realistic spine cast shadow
- * 2. [HorizontalPageEffect.SLIDE]     — Smooth horizontal push
- * 3. [HorizontalPageEffect.COVER]     — Overlapping slide with feathered edge drop shadow
- * 4. [HorizontalPageEffect.FLIP_3D]   — Center-spine 2-half 3D book fold
- * 5. [HorizontalPageEffect.FADE]      — Cross-dissolve in place
- * 6. [HorizontalPageEffect.NONE]      — Instant zero-motion page switch
+ * Hỗ trợ đủ 6 hiệu ứng lật trang với tốc độ tùy chỉnh:
+ * 1. [HorizontalPageEffect.PAGE_CURL] — Lật trang giấy 3D
+ * 2. [HorizontalPageEffect.SLIDE]     — Đẩy ngang
+ * 3. [HorizontalPageEffect.COVER]     — Chồng trang
+ * 4. [HorizontalPageEffect.FLIP_3D]   — Gập trang 3D
+ * 5. [HorizontalPageEffect.FADE]      — Mờ dần
+ * 6. [HorizontalPageEffect.NONE]      — Không hiệu ứng
  */
 @Composable
 fun <T> TapPageTurnContainer(
@@ -57,6 +64,8 @@ fun <T> TapPageTurnContainer(
     onTapPrevious: () -> Unit,
     onTapNext: () -> Unit,
     onTapCenter: () -> Unit,
+    enableTapToTurn: Boolean = true,
+    enableHorizontalSwipe: Boolean = true,
     modifier: Modifier = Modifier,
     pageContent: @Composable (T) -> Unit
 ) {
@@ -131,6 +140,9 @@ fun <T> TapPageTurnContainer(
     val latestOnTapPrevious by rememberUpdatedState(onTapPrevious)
     val latestOnTapNext by rememberUpdatedState(onTapNext)
     val latestOnTapCenter by rememberUpdatedState(onTapCenter)
+    val latestEnableTapToTurn by rememberUpdatedState(enableTapToTurn)
+    val latestEnableHorizontalSwipe by rememberUpdatedState(enableHorizontalSwipe)
+    val swipeThresholdPx = with(LocalDensity.current) { 46.dp.toPx() }
 
     val p = progress.value.coerceIn(0f, 1f)
 
@@ -138,9 +150,41 @@ fun <T> TapPageTurnContainer(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
+            .pointerInput(swipeThresholdPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Final
+                    )
+                    val startPos = down.position
+                    var triggered = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!triggered && latestEnableHorizontalSwipe) {
+                            val dx = change.position.x - startPos.x
+                            val dy = change.position.y - startPos.y
+                            if (abs(dx) >= swipeThresholdPx && abs(dx) > abs(dy) * 1.25f) {
+                                triggered = true
+                                if (dx < 0f) {
+                                    latestOnTapNext()
+                                } else {
+                                    latestOnTapPrevious()
+                                }
+                            }
+                        }
+                        if (!change.pressed) break
+                    }
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { offset ->
+                        if (!latestEnableTapToTurn) {
+                            // Chế độ nghe: khóa hoàn toàn chạm mép lật trang (chỉ bật/tắt thanh công cụ khi chạm vùng trống)
+                            latestOnTapCenter()
+                            return@detectTapGestures
+                        }
                         val width = size.width.coerceAtLeast(1).toFloat()
                         val fraction = offset.x / width
                         when {

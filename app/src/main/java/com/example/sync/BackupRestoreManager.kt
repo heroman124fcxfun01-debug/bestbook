@@ -225,13 +225,20 @@ class BackupRestoreManager(
                 zos.closeEntry()
             }
 
-            // 2. Đóng gói toàn bộ SharedPreferences cá nhân (font, giấy, EQ, giọng, từ điển thay thế nhanh...)
+            // 2. Đóng gói toàn bộ SharedPreferences cá nhân (font, lề trên/dưới/trái-phải, khoảng cách đoạn, giấy, EQ, giọng, từ điển...)
             onProgress(0.86f, "Đang đóng gói cài đặt & từ điển CleanBook...")
+            val activeReaderPrefs = runCatching { libraryManager.getReaderPreferences() }.getOrNull()
             for (prefName in USER_PREFS_NAMES) {
                 val prefs = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
-                val allEntries = prefs.all
-                if (allEntries.isNotEmpty()) {
-                    val jsonBytes = serializePrefsMapToJson(allEntries).toByteArray(Charsets.UTF_8)
+                val mergedEntries = LinkedHashMap<String, Any?>()
+                mergedEntries.putAll(prefs.all)
+                if (prefName == READER_PREFS_NAME && activeReaderPrefs != null) {
+                    mergedEntries.putIfAbsent(LibraryManager.KEY_TOP_MARGIN_DP, activeReaderPrefs.topMarginDp)
+                    mergedEntries.putIfAbsent(LibraryManager.KEY_BOTTOM_MARGIN_DP, activeReaderPrefs.bottomMarginDp)
+                    mergedEntries.putIfAbsent(LibraryManager.KEY_PARAGRAPH_SPACING_DP, activeReaderPrefs.paragraphSpacingDp)
+                }
+                if (mergedEntries.isNotEmpty()) {
+                    val jsonBytes = serializePrefsMapToJson(mergedEntries).toByteArray(Charsets.UTF_8)
                     zos.putNextEntry(ZipEntry("$ZIP_PREFS_PREFIX$prefName.json"))
                     zos.write(jsonBytes)
                     zos.closeEntry()
@@ -582,8 +589,10 @@ class BackupRestoreManager(
             "wav", "mp3", "m4a", "ogg", "flac", "aac", "opus"
         )
 
+        private const val READER_PREFS_NAME = "epub_clean_book_reader_prefs"
+
         private val USER_PREFS_NAMES = listOf(
-            "epub_clean_book_reader_prefs",
+            READER_PREFS_NAME,
             "epub_clean_ai_settings",
             "epub_clean_custom_replace_prefs",
             "epub_clean_error_memory_prefs",

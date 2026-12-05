@@ -35,6 +35,63 @@ class EpubCleanPipeline(
         val suspiciousSentences = mutableListOf<SuspiciousSentenceEntry>()
         val seenSuspiciousKeys = HashSet<String>()
 
+        class SpellingGroupAcc(
+            val wrongText: String,
+            val rightText: String,
+            var count: Int = 0,
+            var source: SpellingFixSource = SpellingFixSource.AUTO_FIX,
+            val chapters: LinkedHashSet<String> = linkedSetOf()
+        )
+        val spellingGroupMap = LinkedHashMap<String, SpellingGroupAcc>()
+        fun recordGroupedSpelling(
+            wrong: String,
+            right: String,
+            source: SpellingFixSource,
+            count: Int,
+            chapterFileName: String
+        ) {
+            if (count <= 0) return
+            val w = wrong.trim().lowercase()
+            val r = right.trim().lowercase()
+            if (w.isEmpty() || r.isEmpty() || w == r) return
+            val key = "$w->$r"
+            val existing = spellingGroupMap[key]
+            if (existing == null) {
+                spellingGroupMap[key] = SpellingGroupAcc(
+                    wrongText = w,
+                    rightText = r,
+                    count = count,
+                    source = source,
+                    chapters = linkedSetOf(chapterFileName)
+                )
+            } else {
+                existing.count += count
+                existing.chapters.add(chapterFileName)
+                // Priority: USER_MEMORY > CONTEXTUAL_VERIFIED > AUTO_FIX
+                if (source == SpellingFixSource.USER_MEMORY ||
+                    (source == SpellingFixSource.CONTEXTUAL_VERIFIED && existing.source == SpellingFixSource.AUTO_FIX)
+                ) {
+                    existing.source = source
+                }
+            }
+        }
+
+        fun buildGroupedSpellingFixes(): List<GroupedSpellingFix> {
+            return spellingGroupMap.values
+                .sortedByDescending { it.count }
+                .mapIndexed { index, acc ->
+                    GroupedSpellingFix(
+                        id = "spell_${index}_${acc.wrongText}_${acc.rightText}",
+                        wrongText = acc.wrongText,
+                        rightText = acc.rightText,
+                        occurrenceCount = acc.count,
+                        source = acc.source,
+                        selected = true,
+                        affectedChapterFiles = acc.chapters.toList()
+                    )
+                }
+        }
+
         fun emit(
             step: PipelineStep,
             progress: Float,
@@ -48,6 +105,11 @@ class EpubCleanPipeline(
             } else {
                 suspiciousSentences.toList()
             }
+            val groupedSpelling = if (phase == ProcessingPhase.COMPLETED) {
+                buildGroupedSpellingFixes()
+            } else {
+                emptyList()
+            }
             val snap = ProcessingSnapshot(
                 phase = phase,
                 sourceFile = source,
@@ -58,6 +120,7 @@ class EpubCleanPipeline(
                 stats = stats.copy(suspiciousSentenceCount = sortedSuspicious.size),
                 bookContext = bookContext,
                 diffs = diffs.toList(),
+                groupedSpellingFixes = groupedSpelling,
                 suspiciousSentences = sortedSuspicious,
                 workspace = workspace,
                 metadata = metadata ?: workspace?.metadata,
@@ -334,6 +397,15 @@ class EpubCleanPipeline(
                         if (memRes.totalFixes > 0) {
                             chapterJunkRemoved += memRes.junkDeletionCount
                             chapterLearnedVocabFixes += memRes.vocabFixCount
+                            for (m in memRes.appliedMatches) {
+                                recordGroupedSpelling(
+                                    wrong = m.wrongText,
+                                    right = m.correctText,
+                                    source = SpellingFixSource.USER_MEMORY,
+                                    count = m.count,
+                                    chapterFileName = chapter.fileName
+                                )
+                            }
                             if (memRes.cleanedText.isBlank()) {
                                 el.remove()
                             } else if (memRes.cleanedText != beforeMem) {
@@ -490,6 +562,17 @@ class EpubCleanPipeline(
                     if (beforeUnified.isBlank()) return@forEachIndexed
 
                     val cleanRes = unifiedEngine.cleanParagraph(beforeUnified, unifiedParagraphConfig)
+                    if (cleanRes.appliedSpellingChanges.isNotEmpty()) {
+                        for (chg in cleanRes.appliedSpellingChanges) {
+                            recordGroupedSpelling(
+                                wrong = chg.wrongText,
+                                right = chg.rightText,
+                                source = chg.source,
+                                count = chg.count,
+                                chapterFileName = chapter.fileName
+                            )
+                        }
+                    }
                     if (cleanRes.cleanedText != beforeUnified) {
                         chapterModified = true
                         chapterWsFixes += cleanRes.totalWhitespaceAndSyllableFixes
@@ -548,6 +631,9 @@ class EpubCleanPipeline(
                                         semanticScore = detected.semanticScore,
                                         suspectTokens = detected.suspectTokens,
                                         reason = detected.reason,
+                                        suggestedToken = detected.suggestedToken,
+                                        suggestedSentence = detected.suggestedSentence,
+                                        suggestionAccepted = false,
                                         resolved = false
                                     )
                                 )
@@ -561,6 +647,17 @@ class EpubCleanPipeline(
                     val before = EpubXhtmlTextExtractor.extractElementText(el)
                     if (el.select("img").isEmpty() && before.isNotBlank()) {
                         val cleanRes = unifiedEngine.cleanParagraph(before, unifiedParagraphConfig)
+                        if (cleanRes.appliedSpellingChanges.isNotEmpty()) {
+                            for (chg in cleanRes.appliedSpellingChanges) {
+                                recordGroupedSpelling(
+                                    wrong = chg.wrongText,
+                                    right = chg.rightText,
+                                    source = chg.source,
+                                    count = chg.count,
+                                    chapterFileName = chapter.fileName
+                                )
+                            }
+                        }
                         if (cleanRes.cleanedText != before && cleanRes.cleanedText.isNotBlank()) {
                             EpubXhtmlTextExtractor.applyTextPreservingInlineHtml(el, cleanRes.cleanedText)
                             chapterModified = true
@@ -630,17 +727,82 @@ class EpubCleanPipeline(
     }
 
     /**
-     * Re-applies user's accept/reject diff selections and TOC regeneration toggle on Review screen,
+     * Re-applies user's accept/reject diff selections, unchecked grouped spelling reverts,
+     * accepted suspicious-sentence suggestions, and TOC regeneration toggle on Review screen,
      * then repacks the EPUB cleanly.
      */
     suspend fun rebuildEpubWithSelectedDiffs(
         workspace: PreparedWorkspace,
         diffs: List<DiffEntry>,
-        regenerateToc: Boolean = workspace.tocInspection?.shouldRegenerateByDefault ?: true
+        regenerateToc: Boolean = workspace.tocInspection?.shouldRegenerateByDefault ?: true,
+        groupedSpellingFixes: List<GroupedSpellingFix> = emptyList(),
+        suspiciousSentences: List<SuspiciousSentenceEntry> = emptyList()
     ): File = withContext(Dispatchers.IO) {
+        val chapterByFile = workspace.chapters.associateBy { it.fileName }
+
+        // 1. Revert any unchecked GroupedSpellingFix safely (only on paragraphs where original text contained wrongText)
+        val uncheckedSpelling = groupedSpellingFixes.filter { !it.selected }
+        if (uncheckedSpelling.isNotEmpty()) {
+            val originalDir = workspace.originalTextDirPath?.let { File(it) }
+            val byChapter = LinkedHashMap<String, MutableList<GroupedSpellingFix>>()
+            for (fix in uncheckedSpelling) {
+                val targets = fix.affectedChapterFiles.ifEmpty { workspace.chapters.map { it.fileName } }
+                for (chapFile in targets) {
+                    byChapter.getOrPut(chapFile) { mutableListOf() }.add(fix)
+                }
+            }
+            for ((fileName, fixesForChapter) in byChapter) {
+                val chapter = chapterByFile[fileName] ?: continue
+                val stagedFile = File(chapter.filePath)
+                if (!stagedFile.exists()) continue
+                val origFile = originalDir?.let { File(it, fileName) }?.takeIf { it.exists() }
+                val origParagraphs = if (origFile != null) {
+                    TextCleaningEngine.extractEditableParagraphs(parseXhtml(origFile))
+                        .map { EpubXhtmlTextExtractor.extractElementText(it) }
+                } else {
+                    emptyList()
+                }
+
+                val doc = parseXhtml(stagedFile)
+                val editable = TextCleaningEngine.extractEditableParagraphs(doc)
+                var modified = false
+
+                editable.forEachIndexed { pIdx, el ->
+                    var currentText = EpubXhtmlTextExtractor.extractElementText(el)
+                    val origText = origParagraphs.getOrNull(pIdx)
+                    var changed = false
+                    for (fix in fixesForChapter) {
+                        val origHadWrong = origText == null || origText.contains(fix.wrongText, ignoreCase = true)
+                        if (origHadWrong && currentText.contains(fix.rightText, ignoreCase = true)) {
+                            val reverted = replaceWholeTokenPreservingCase(currentText, fix.rightText, fix.wrongText)
+                            if (reverted != currentText) {
+                                currentText = reverted
+                                changed = true
+                            }
+                        }
+                    }
+                    if (changed) {
+                        EpubXhtmlTextExtractor.applyTextPreservingInlineHtml(el, currentText)
+                        modified = true
+                    }
+                }
+                if (modified) {
+                    saveXhtml(stagedFile, chapter.title, doc)
+                }
+            }
+        }
+
+        // 2. Apply any checked (accepted) auto-suggestions from "Câu cần kiểm tra"
+        val pendingSuggestions = suspiciousSentences.filter {
+            !it.resolved && it.suggestionAccepted && !it.suggestedSentence.isNullOrBlank()
+        }
+        if (pendingSuggestions.isNotEmpty()) {
+            applyAcceptedSuspiciousSuggestions(workspace, pendingSuggestions)
+        }
+
+        // 3. Apply per-paragraph rejected diffs
         val rejectedByChapter = diffs.filter { !it.accepted }.groupBy { it.chapterFileName }
         if (rejectedByChapter.isNotEmpty()) {
-            val chapterByFile = workspace.chapters.associateBy { it.fileName }
             for ((fileName, rejectedList) in rejectedByChapter) {
                 val chapter = chapterByFile[fileName] ?: continue
                 val file = File(chapter.filePath)
@@ -657,6 +819,68 @@ class EpubCleanPipeline(
             }
         }
         EpubWorkspaceManager.packStandardEpub(workspace, regenerateToc = regenerateToc)
+    }
+
+    /**
+     * Batch-applies checked Layer 2 auto-suggestions from "Câu cần kiểm tra" directly into staged
+     * XHTML chapters, returning a map of `entryId -> (updatedSentence, updatedParagraph)`.
+     */
+    suspend fun applyAcceptedSuspiciousSuggestions(
+        workspace: PreparedWorkspace,
+        entries: List<SuspiciousSentenceEntry>
+    ): Map<String, Pair<String, String>> = withContext(Dispatchers.IO) {
+        val results = LinkedHashMap<String, Pair<String, String>>()
+        val chapterByFile = workspace.chapters.associateBy { it.fileName }
+        val byChapter = entries.groupBy { it.chapterFileName }
+
+        for ((fileName, chapterEntries) in byChapter) {
+            val chapter = chapterByFile[fileName] ?: continue
+            val file = File(chapter.filePath)
+            if (!file.exists()) continue
+            val doc = parseXhtml(file)
+            val editable = TextCleaningEngine.extractEditableParagraphs(doc)
+            var modified = false
+
+            for (entry in chapterEntries) {
+                val suggested = entry.suggestedSentence?.trim().orEmpty()
+                if (suggested.isEmpty()) continue
+                val el = editable.getOrNull(entry.paragraphIndex) ?: continue
+                val currentPara = EpubXhtmlTextExtractor.extractElementText(el)
+                val updatedPara = if (entry.sentenceText.isNotBlank() && currentPara.contains(entry.sentenceText)) {
+                    currentPara.replaceFirst(entry.sentenceText, suggested)
+                } else if (!entry.suggestedToken.isNullOrBlank() && entry.suspectTokens.isNotEmpty()) {
+                    replaceWholeTokenPreservingCase(currentPara, entry.suspectTokens.first(), entry.suggestedToken)
+                } else {
+                    currentPara
+                }
+                if (updatedPara != currentPara) {
+                    EpubXhtmlTextExtractor.applyTextPreservingInlineHtml(el, updatedPara)
+                    modified = true
+                    results[entry.id] = suggested to updatedPara
+                }
+            }
+            if (modified) {
+                saveXhtml(file, chapter.title, doc)
+            }
+        }
+        results
+    }
+
+    private fun replaceWholeTokenPreservingCase(
+        source: String,
+        target: String,
+        replacement: String
+    ): String {
+        if (target.isBlank() || target == replacement) return source
+        val regex = Regex("""(?iu)(?<![\p{L}\p{N}])${Regex.escape(target)}(?![\p{L}\p{N}])""")
+        return regex.replace(source) { match ->
+            val matched = match.value
+            when {
+                matched.length >= 2 && matched == matched.uppercase() -> replacement.uppercase()
+                matched.firstOrNull()?.isUpperCase() == true -> replacement.replaceFirstChar { it.uppercaseChar() }
+                else -> replacement
+            }
+        }
     }
 
     /**

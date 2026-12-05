@@ -955,4 +955,64 @@ class VieNeuNanoUnitTest {
         assertTrue("All encoded BPE IDs must fall in 0..418", ids.all { it in 0 until 419 })
         assertTrue("Expected zero UNK ($unkId) tokens in IPA '$ipa', ids=${ids.toList()}", ids.none { it == unkId })
     }
+
+    @Test
+    fun testMidSentenceContinuityAndCompoundWordSplitProtection() {
+        // Load bundled Vietnamese compound dictionary for JVM unit test verification
+        val compoundFile = listOf(
+            File("src/main/assets/vi_compounds_freq.tsv"),
+            File("app/src/main/assets/vi_compounds_freq.tsv")
+        ).firstOrNull { it.exists() }
+        if (compoundFile != null) {
+            com.example.pipeline.VietnameseCompoundDictionary.loadFromFile(compoundFile)
+        }
+
+        // 1. A continuous 24-word sentence containing "ngày hôm qua có 1 vấn đề" stays 1 unified chunk (TURBO_MAX_CHUNK_WORDS = 32)
+        val continuous24 =
+            "Anh ấy nói với mọi người rằng ngày hôm qua có 1 vấn đề khá nghiêm trọng xảy ra ngay tại khu vực trung tâm thành phố."
+        val chunks24 = VieNeuTextNormalizer.splitIntoNaturalSentences(
+            rawText = continuous24,
+            maxWords = com.example.audio.vieneu.VieNeuNanoStreamPlayer.TURBO_MAX_CHUNK_WORDS
+        )
+        assertEquals("24-word continuous sentence must stay intact as 1 chunk: $chunks24", 1, chunks24.size)
+        assertEquals(VieNeuTextNormalizer.SENTENCE_PAUSE_MS, chunks24[0].pauseAfterMs)
+
+        // 2. Soft line-break mid-compound ("vấn\nđề") is stitched back into 1 continuous sentence
+        val softWrapped = "Ngày hôm qua có 1 vấn\nđề lớn khiến cả nhóm phải thức trắng đêm để xử lý."
+        val stitched = VieNeuTextNormalizer.splitIntoNaturalSentences(
+            rawText = softWrapped,
+            maxWords = com.example.audio.vieneu.VieNeuNanoStreamPlayer.TURBO_MAX_CHUNK_WORDS
+        )
+        assertEquals("Soft mid-sentence newline must be joined seamlessly: $stitched", 1, stitched.size)
+        assertTrue("Expected 'vấn đề' intact in stitched sentence: ${stitched[0].text}", stitched[0].text.contains("vấn đề"))
+
+        // 3. Forced split on an overlong comma-less sentence where "vấn" is word #18 and "đề" is word #19
+        //    must NEVER cut between "vấn" and "đề", and must use FORCED_SPLIT_PAUSE_MS (0 ms) + continuation comma
+        val overlongNoComma =
+            "Trong buổi họp khẩn cấp kéo dài suốt nhiều giờ liền anh ấy kể rằng ngày hôm qua có 1 vấn đề cực kỳ phức tạp nhưng cuối cùng mọi người đều tìm thấy cách giải quyết ổn thỏa."
+        val forcedParts = VieNeuTextNormalizer.splitIntoNaturalSentences(
+            rawText = overlongNoComma,
+            maxWords = 18
+        )
+        assertTrue("Expected overlong comma-less sentence to split into >= 2 chunks: $forcedParts", forcedParts.size >= 2)
+        assertTrue(
+            "Compound word 'vấn đề' must NEVER be split across chunk boundary: $forcedParts",
+            forcedParts.any { it.text.contains("vấn đề") }
+        )
+        assertTrue(
+            "Forced mid-sentence continuation chunk must have isForcedContinuation=true and 0 ms pause: $forcedParts",
+            forcedParts.first().isForcedContinuation && forcedParts.first().pauseAfterMs == VieNeuTextNormalizer.FORCED_SPLIT_PAUSE_MS
+        )
+
+        // 4. Normalizing a continuation clause uses trailing comma (not falling full-stop period)
+        val normContinuation = VieNeuTextNormalizer.normalize(
+            rawText = forcedParts.first().text,
+            continuationClause = true
+        )
+        assertTrue(
+            "Continuation clause should end with ',' instead of falling '.', got: $normContinuation",
+            normContinuation.endsWith(",")
+        )
+    }
 }
+

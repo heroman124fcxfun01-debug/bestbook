@@ -211,7 +211,7 @@ fun WdeScreen(
                                 maxLines = 1
                             )
                             Text(
-                                text = "Mở trang chương đầu tiên rồi bấm Quét để gom thành EPUB sạch.",
+                                text = "Tự nhận diện truyện & danh sách chương, gom nguyên bản nhanh và chọn bìa lưu vào Thư viện.",
                                 fontSize = 11.sp,
                                 lineHeight = 14.5.sp,
                                 color = secondaryInk
@@ -389,15 +389,15 @@ fun WdeScreen(
                     )
                     WdeCompactGuideRow(
                         badge = "1",
-                        text = "Mở chương đầu tiên trong WebView, hỗ trợ đăng nhập & cookie."
+                        text = "Mở trang Mục lục hoặc trang đọc chương — tự động nhận diện tên truyện, tác giả, bìa & danh sách chương."
                     )
                     WdeCompactGuideRow(
                         badge = "2",
-                        text = "Bấm Quét -> tự lọc sạch quảng cáo, link rác và tự chuyển chương liên tục."
+                        text = "Bấm Gom & Lưu để chọn khoảng chương (Tất cả / Từ X đến Y / 50–100 chương tiếp), gom nguyên bản nhanh không qua CleanBook."
                     )
                     WdeCompactGuideRow(
                         badge = "3",
-                        text = "Chạy ẩn dưới nền; tự dừng & báo ngay nếu gặp Captcha/quảng cáo che màn hình."
+                        text = "Bật Tự sang chương khi đọc web; đặt tên sách, chọn bìa web/5 mẫu bìa/ảnh máy và lưu thẳng vào Thư viện."
                     )
                 }
             }
@@ -441,6 +441,7 @@ private fun WdeActiveSessionCard(
     val accentColor = when (state.phase) {
         WdeScrapePhase.RUNNING -> IosBlue
         WdeScrapePhase.PAUSED_OBSTACLE -> IosOrange
+        WdeScrapePhase.READY_TO_SAVE -> IosGreen
         WdeScrapePhase.BUILDING_EPUB -> IosBlue
         WdeScrapePhase.COMPLETED -> IosGreen
         WdeScrapePhase.ERROR -> IosRed
@@ -487,7 +488,7 @@ private fun WdeActiveSessionCard(
                         )
                     }
 
-                    WdeScrapePhase.COMPLETED -> {
+                    WdeScrapePhase.READY_TO_SAVE, WdeScrapePhase.COMPLETED -> {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
@@ -508,10 +509,15 @@ private fun WdeActiveSessionCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     val heading = when (state.phase) {
-                        WdeScrapePhase.RUNNING -> "Đang quét (${state.scrapedChapterCount} chương)"
+                        WdeScrapePhase.RUNNING -> if (state.collectTotalTarget > 0) {
+                            "Đang gom (${state.scrapedChapterCount}/${state.collectTotalTarget} chương)"
+                        } else {
+                            "Đang quét (${state.scrapedChapterCount} chương)"
+                        }
                         WdeScrapePhase.PAUSED_OBSTACLE -> "Tạm dừng — Cần xử lý thủ công"
+                        WdeScrapePhase.READY_TO_SAVE -> "Đã gom xong (${state.scrapedChapterCount} chương)"
                         WdeScrapePhase.BUILDING_EPUB -> "Đang đóng gói EPUB…"
-                        WdeScrapePhase.COMPLETED -> "Quét xong: ${state.completedBookTitle.orEmpty()}"
+                        WdeScrapePhase.COMPLETED -> "Lưu xong: ${state.completedBookTitle.orEmpty()}"
                         WdeScrapePhase.ERROR -> "Lỗi quét truyện"
                         WdeScrapePhase.IDLE -> ""
                     }
@@ -704,6 +710,32 @@ private fun WdeActiveSessionCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                    }
+
+                    WdeScrapePhase.READY_TO_SAVE -> {
+                        NeoBrutalistPressBox(
+                            onClick = onOpenBrowser,
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = IosGreen,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .testTag("wde_ready_to_save_open_dialog_button")
+                        ) {
+                            Text(
+                                text = "Đặt tên, chọn bìa & Lưu (${state.scrapedChapterCount} chương)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 

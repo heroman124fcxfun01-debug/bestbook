@@ -42,10 +42,12 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
@@ -59,6 +61,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -232,6 +236,8 @@ private val BOOKFLUX_MERGED_LEGAL_SECTIONS = listOf(
 fun LibraryInfoStatsDialog(
     books: List<LibraryBook>,
     collectionsCount: Int,
+    isDarkMode: Boolean = LocalIsDarkTheme.current,
+    onToggleDarkMode: (Boolean) -> Unit = {},
     onOpenReaderSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -283,6 +289,72 @@ fun LibraryInfoStatsDialog(
                         text = "Phiên bản ${BuildConfig.VERSION_NAME} · Ngoại tuyến 100%",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Giao diện Sáng / Tối (chuyển từ Cài đặt CleanBook sang đây)
+            val themeToggleShape = RoundedCornerShape(14.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
+                    .clip(themeToggleShape)
+                    .background(neoSecondaryPaperColor())
+                    .border(1.5.dp, inkBorder, themeToggleShape)
+                    .clickable { onToggleDarkMode(!isDarkMode) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("library_info_dark_mode_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .border(1.2.dp, inkBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isDarkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                            contentDescription = "Chế độ Sáng/Tối",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Giao diện Sáng/Tối",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isDarkMode) "Đang bật Chế độ Tối" else "Đang bật Chế độ Sáng",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = isDarkMode,
+                        onCheckedChange = onToggleDarkMode,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = accentBlue,
+                            uncheckedThumbColor = inkBorder,
+                            uncheckedTrackColor = neoPaperSurfaceColor(),
+                            uncheckedBorderColor = inkBorder
+                        ),
+                        modifier = Modifier.testTag("library_info_dark_mode_switch")
                     )
                 }
             }

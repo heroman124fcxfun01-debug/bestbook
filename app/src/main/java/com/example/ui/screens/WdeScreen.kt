@@ -397,7 +397,7 @@ fun WdeScreen(
                     )
                     WdeCompactGuideRow(
                         badge = "3",
-                        text = "Bật Tự sang chương khi đọc web; đặt tên sách, chọn bìa web/5 mẫu bìa/ảnh máy và lưu thẳng vào Thư viện."
+                        text = "Bật chế độ Đọc để ẩn gọn thanh công cụ (chạm giữa màn hình để hiện lại); bấm Quét / Quét tiếp và lưu thẳng vào Thư viện."
                     )
                 }
             }

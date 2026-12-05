@@ -868,6 +868,8 @@ private fun EpubCleanNavHost(
                             isImporting = isImportingLibraryBook,
                             importFlowState = libraryImportFlowState,
                             isCloudSyncConnected = cloudSyncState.activeProvider != CloudProviderType.NONE,
+                            isDarkMode = isDarkMode,
+                            onToggleDarkMode = { enabled -> viewModel.setDarkMode(enabled) },
                             onOpenCloudSyncClick = {
                                 cloudSyncViewModel.refreshConnectionStates()
                                 navController.navigate(ROUTE_CLOUD_SYNC) {
@@ -1564,15 +1566,13 @@ private fun EpubCleanNavHost(
 
     // ==================== PHẦN 3: BỘ LỌC LÀM SẠCH 1 LỚP (CleanBook, ghép âm tiết tiếng Việt, thư viện thay thế & ghi nhớ lỗi) ====================
 
-    // Ultra-Compact Floating Settings Dialog (Light/Dark + Auto-Save + Error Memory + Embedded Custom Replace Table + App Info)
+    // Ultra-Compact Floating Settings Dialog (Auto-Save + Error Memory + Embedded Custom Replace Table)
     SettingsDialog(
         visible = showSettingsDialog,
-        isDarkMode = isDarkMode,
         autoSaveDraft = autoSaveDraft,
         customReplaceRules = customReplaceRules,
         errorMemoryAutoApply = errorMemoryAutoApply,
         errorMemoryRuleCount = errorMemoryRuleCount,
-        onToggleDarkMode = { enabled -> viewModel.setDarkMode(enabled) },
         onToggleAutoSaveDraft = { enabled -> viewModel.setAutoSaveDraft(enabled) },
         onAddCustomReplaceRule = { find, repl -> viewModel.addCustomReplaceRule(find, repl) },
         onDeleteCustomReplaceRule = { id -> viewModel.deleteCustomReplaceRule(id) },

@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import com.example.BuildConfig
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,12 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FindReplace
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.SaveAs
 import androidx.compose.material.icons.rounded.Science
@@ -101,12 +97,10 @@ import com.example.ui.theme.LocalIsDarkTheme
 @Composable
 fun SettingsDialog(
     visible: Boolean,
-    isDarkMode: Boolean,
     autoSaveDraft: Boolean,
     customReplaceRules: List<CustomReplaceRule>,
     errorMemoryAutoApply: Boolean,
     errorMemoryRuleCount: Int,
-    onToggleDarkMode: (Boolean) -> Unit,
     onToggleAutoSaveDraft: (Boolean) -> Unit,
     onAddCustomReplaceRule: (findText: String, replaceText: String) -> Unit,
     onDeleteCustomReplaceRule: (id: String) -> Unit,
@@ -230,19 +224,7 @@ fun SettingsDialog(
                             }
                         }
 
-                        // 1. Giao diện Sáng / Tối
-                        CompactSwitchSectionCard(
-                            icon = if (isDarkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            iconContainer = MaterialTheme.colorScheme.primaryContainer,
-                            title = "Giao diện Sáng/Tối",
-                            subtitle = if (isDarkMode) "Đang bật Chế độ Tối" else "Đang bật Chế độ Sáng",
-                            checked = isDarkMode,
-                            switchTag = "settings_dark_mode_switch",
-                            onCheckedChange = onToggleDarkMode
-                        )
-
-                        // 2. Tự động lưu nháp
+                        // 1. Tự động lưu nháp
                         CompactSwitchSectionCard(
                             icon = Icons.Rounded.SaveAs,
                             iconTint = MaterialTheme.colorScheme.secondary,
@@ -348,9 +330,6 @@ fun SettingsDialog(
                                 )
                             }
                         }
-
-                        // 6. Thông tin app (Compact single card)
-                        CompactAppInfoCard()
                     }
                 }
             }
@@ -1064,41 +1043,5 @@ private fun CompactInlineTextField(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             modifier = Modifier.fillMaxWidth()
         )
-    }
-}
-
-@Composable
-private fun CompactAppInfoCard() {
-    CompactSectionCardShell {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CompactCircleIcon(
-                icon = Icons.Rounded.Info,
-                tint = MaterialTheme.colorScheme.secondary,
-                containerColor = MaterialTheme.colorScheme.secondaryContainer
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Thông tin app",
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "BookTiflo — Phiên bản ${BuildConfig.VERSION_NAME} (Offline)",
-                    fontSize = 9.sp,
-                    lineHeight = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
     }
 }

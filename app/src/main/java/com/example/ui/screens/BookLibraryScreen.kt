@@ -205,6 +205,8 @@ fun BookLibraryScreen(
     importFlowState: LibraryImportFlowState = LibraryImportFlowState.Idle,
     onImportBookClick: () -> Unit,
     isCloudSyncConnected: Boolean = false,
+    isDarkMode: Boolean = LocalIsDarkTheme.current,
+    onToggleDarkMode: (Boolean) -> Unit = {},
     onOpenCloudSyncClick: () -> Unit = {},
     onOpenReaderGeneralSettingsClick: () -> Unit = {},
     onChooseScanClean: () -> Unit = {},
@@ -1515,6 +1517,8 @@ fun BookLibraryScreen(
         LibraryInfoStatsDialog(
             books = books,
             collectionsCount = collections.size,
+            isDarkMode = isDarkMode,
+            onToggleDarkMode = onToggleDarkMode,
             onOpenReaderSettings = onOpenReaderGeneralSettingsClick,
             onDismiss = { showInfoDialog = false }
         )

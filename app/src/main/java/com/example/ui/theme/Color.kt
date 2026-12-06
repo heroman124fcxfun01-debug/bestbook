@@ -75,7 +75,7 @@ val IosDarkHairline = Color(0xFF3F3F46)
 
 // Swiss Neo-Brutalist 3D Paper & Bookbinder Reader Paper Themes
 // Nền 1 - Giấy cổ điển (Sepia Parchment)
-val ReaderBrownPaper = Color(0xFFD8C8A8)
+val ReaderBrownPaper = Color(0xFFEBDDC0)
 val ReaderBrownInk = Color(0xFF1A140E)
 // Nền 2 - Giấy vàng ấm (Warm Vintage)
 val ReaderCreamPaper = Color(0xFFE5D5B5)

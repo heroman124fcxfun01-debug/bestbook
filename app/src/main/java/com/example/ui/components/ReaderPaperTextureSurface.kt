@@ -815,18 +815,18 @@ object ReaderPaperTextureCache {
             edgeShadeAlpha = 0.16f
         )
         ReaderPaperTheme.BOOK_BROWN -> ReaderPaperPalette(
-            bgColor = ReaderBrownPaper,      // #D8C8A8 Cổ điển
+            bgColor = ReaderBrownPaper,      // #EBDDC0 Cổ điển (kem vàng ấm, gần như phẳng)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x28A89066),
+            vignetteColor = Color(0x14A89066),
             isDark = false,
             hasProceduralGrain = true,
-            midColor = Color(0xFFD2C19E),
-            edgeColor = Color(0xFFC4B089),
-            cornerColor = Color(0xFFB49D73),
+            midColor = Color(0xFFEADCBF),
+            edgeColor = Color(0xFFE4D5B6),
+            cornerColor = Color(0xFFDCCBA9),
             textureKind = ReaderPaperTextureKind.FINE_GRAIN_LIGHT,
-            pageTextureAlpha = 0.21f,
-            swatchTextureAlpha = 0.28f,
-            edgeShadeAlpha = 0.10f
+            pageTextureAlpha = 0.07f,
+            swatchTextureAlpha = 0.14f,
+            edgeShadeAlpha = 0.04f
         )
         ReaderPaperTheme.WARM_CREAM -> ReaderPaperPalette(
             bgColor = ReaderCreamPaper,      // #E5D5B5 Vàng ấm

@@ -118,6 +118,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -128,11 +129,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -1213,9 +1218,17 @@ fun BookReaderScreen(
                         var pageTurnJob by remember(readerState.chapterLoadNonce) {
                             mutableStateOf<kotlinx.coroutines.Job?>(null)
                         }
-                        var isProgrammaticTurn by remember(readerState.chapterLoadNonce) {
-                            mutableStateOf(false)
+                        var activeProgrammaticTurnToken by remember(readerState.chapterLoadNonce) {
+                            mutableLongStateOf(0L)
                         }
+                        var nextProgrammaticTurnToken by remember(readerState.chapterLoadNonce) {
+                            mutableLongStateOf(0L)
+                        }
+                        // +1 = tiến sang trang sau (trang mới ra từ mép phải), -1 = lùi trang trước (trang cũ ra từ mép trái)
+                        var lastTurnDirection by remember(readerState.chapterLoadNonce) {
+                            mutableIntStateOf(1)
+                        }
+                        val isProgrammaticTurn = activeProgrammaticTurnToken != 0L
 
                         val pagerState = rememberPagerState(
                             initialPage = initialPage,
@@ -1232,12 +1245,18 @@ fun BookReaderScreen(
                             }
                         }
 
-                        fun animateToTargetPage(destPage: Int, immediate: Boolean = false) {
+                        fun animateToTargetPage(
+                            destPage: Int,
+                            immediate: Boolean = false,
+                            explicitDirection: Int? = null
+                        ) {
                             val maxIdx = (pages.size - 1).coerceAtLeast(0)
                             val clamped = destPage.coerceIn(0, maxIdx)
+                            lastTurnDirection = explicitDirection ?: if (clamped < pagerState.currentPage) -1 else 1
                             pageTurnJob?.cancel()
+                            val turnToken = ++nextProgrammaticTurnToken
+                            activeProgrammaticTurnToken = turnToken
                             pageTurnJob = coroutineScope.launch {
-                                isProgrammaticTurn = true
                                 try {
                                     if (immediate || readerPrefs.horizontalPageEffect == HorizontalPageEffect.NONE) {
                                         pagerState.scrollToPage(clamped)
@@ -1246,7 +1265,7 @@ fun BookReaderScreen(
                                             LibraryManager.MIN_PAGE_TURN_SPEED,
                                             LibraryManager.MAX_PAGE_TURN_SPEED
                                         )
-                                        val durationMs = (140f / speed).roundToInt().coerceIn(70, 320)
+                                        val durationMs = (220f / speed).roundToInt().coerceIn(100, 460)
                                         pagerState.animateScrollToPage(
                                             page = clamped,
                                             animationSpec = tween(
@@ -1256,7 +1275,9 @@ fun BookReaderScreen(
                                         )
                                     }
                                 } finally {
-                                    isProgrammaticTurn = false
+                                    if (activeProgrammaticTurnToken == turnToken) {
+                                        activeProgrammaticTurnToken = 0L
+                                    }
                                 }
                             }
                         }
@@ -1266,7 +1287,7 @@ fun BookReaderScreen(
                             snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
                                 .distinctUntilChanged()
                                 .collect { (scrolling, settled) ->
-                                    if (!scrolling && !isProgrammaticTurn) {
+                                    if (!scrolling && activeProgrammaticTurnToken == 0L) {
                                         val clamped = settled.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                                         if (targetPageIndex != clamped) {
                                             targetPageIndex = clamped
@@ -1295,11 +1316,14 @@ fun BookReaderScreen(
                             val clamped = targetPage.coerceIn(0, pages.lastIndex)
                             targetPageIndex = clamped
                             if (pagerState.currentPage != clamped || pagerState.currentPageOffsetFraction != 0f) {
-                                isProgrammaticTurn = true
+                                val syncToken = ++nextProgrammaticTurnToken
+                                activeProgrammaticTurnToken = syncToken
                                 try {
                                     pagerState.scrollToPage(clamped)
                                 } finally {
-                                    isProgrammaticTurn = false
+                                    if (activeProgrammaticTurnToken == syncToken) {
+                                        activeProgrammaticTurnToken = 0L
+                                    }
                                 }
                             }
                         }
@@ -1374,7 +1398,7 @@ fun BookReaderScreen(
                                 val nextIdx = cur - 1
                                 targetPageIndex = nextIdx
                                 updateReadingAnchorFromPage(nextIdx)
-                                animateToTargetPage(nextIdx)
+                                animateToTargetPage(nextIdx, explicitDirection = -1)
                             } else if (readerState.currentChapterIndex > 0) {
                                 triggerSwipeChapterTurn(-1)
                             }
@@ -1391,7 +1415,7 @@ fun BookReaderScreen(
                                 val nextIdx = cur + 1
                                 targetPageIndex = nextIdx
                                 updateReadingAnchorFromPage(nextIdx)
-                                animateToTargetPage(nextIdx)
+                                animateToTargetPage(nextIdx, explicitDirection = +1)
                             } else if (readerState.currentChapterIndex + 1 < readerState.toc.size) {
                                 triggerSwipeChapterTurn(+1)
                             }
@@ -1490,34 +1514,133 @@ fun BookReaderScreen(
                                             .fillMaxSize()
                                             .graphicsLayer {
                                                 val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                                                val absOffset = abs(pageOffset)
+                                                val effectiveDir = if (isProgrammaticTurn) {
+                                                    lastTurnDirection
+                                                } else {
+                                                    when {
+                                                        pagerState.currentPage > pagerState.settledPage -> +1
+                                                        pagerState.currentPage < pagerState.settledPage -> -1
+                                                        pagerState.currentPageOffsetFraction > 0.001f -> +1
+                                                        pagerState.currentPageOffsetFraction < -0.001f -> -1
+                                                        else -> lastTurnDirection
+                                                    }
+                                                }
+                                                val isGoingBackward = effectiveDir < 0
+
+                                                // Giữ trang ngoài khung hình đứng yên ở ngoài lề để tuyệt đối không đè lên trang hiện tại hay cướp thao tác chạm
+                                                if (absOffset >= 0.999f) {
+                                                    translationX = 0f
+                                                    rotationY = 0f
+                                                    alpha = if (activeEffect == HorizontalPageEffect.FADE || activeEffect == HorizontalPageEffect.FLIP_3D) 0f else 1f
+                                                    return@graphicsLayer
+                                                }
+
                                                 when (activeEffect) {
                                                     HorizontalPageEffect.NONE,
                                                     HorizontalPageEffect.SLIDE -> {
-                                                        // Trượt ngang tự nhiên, siêu nhanh & mượt của HorizontalPager
+                                                        // Đẩy ngang tự nhiên: chạm phải -> trang sau trượt từ phải vào; chạm trái -> trang trước trượt từ trái vào
                                                     }
                                                     HorizontalPageEffect.COVER -> {
-                                                        if (pageOffset > 0f) {
+                                                        // Đối xứng 2 chiều:
+                                                        // - Chạm phải (tiến): trang cũ đứng yên bên dưới, trang sau trượt đè từ mép PHẢI vào
+                                                        // - Chạm trái (lùi): trang cũ đứng yên & cắt lề trái ở drawWithContent, trang trước trượt từ mép TRÁI vào
+                                                        val isOutgoing = (!isGoingBackward && pageOffset > 0f) || (isGoingBackward && pageOffset < 0f)
+                                                        if (isOutgoing) {
                                                             translationX = size.width * pageOffset
-                                                            alpha = (1f - pageOffset * 0.22f).coerceIn(0.65f, 1f)
+                                                            alpha = (1f - absOffset * 0.18f).coerceIn(0.74f, 1f)
                                                         }
                                                     }
                                                     HorizontalPageEffect.PAGE_CURL -> {
-                                                        transformOrigin = TransformOrigin(
-                                                            pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
-                                                            pivotFractionY = 0.5f
-                                                        )
-                                                        rotationY = (-pageOffset * 22f).coerceIn(-35f, 35f)
-                                                        cameraDistance = 14f * density
-                                                        alpha = (1f - abs(pageOffset) * 0.25f).coerceIn(0.45f, 1f)
+                                                        // Lật trang 3D đối xứng:
+                                                        // - Chạm phải (tiến): trang sau mở/uốn cong từ mép PHẢI vào
+                                                        // - Chạm trái (lùi): trang trước mở/uốn cong từ mép TRÁI vào
+                                                        val isOutgoing = (!isGoingBackward && pageOffset > 0f) || (isGoingBackward && pageOffset < 0f)
+                                                        if (isOutgoing) {
+                                                            translationX = size.width * pageOffset
+                                                            alpha = (1f - absOffset * 0.20f).coerceIn(0.72f, 1f)
+                                                        } else if (absOffset > 0.001f) {
+                                                            val progressIn = (1f - absOffset).coerceIn(0f, 1f)
+                                                            // Gắn trục xoay ngay mép dẫn đầu đang di chuyển để khớp khít 100% không hở khe
+                                                            transformOrigin = TransformOrigin(
+                                                                pivotFractionX = if (isGoingBackward) 1f else 0f,
+                                                                pivotFractionY = 0.5f
+                                                            )
+                                                            rotationY = if (isGoingBackward) {
+                                                                -(1f - progressIn) * 16f
+                                                            } else {
+                                                                (1f - progressIn) * 16f
+                                                            }
+                                                            cameraDistance = 16f * density
+                                                        }
                                                     }
                                                     HorizontalPageEffect.FLIP_3D -> {
-                                                        rotationY = (-pageOffset * 64f).coerceIn(-85f, 85f)
-                                                        cameraDistance = 12f * density
-                                                        alpha = if (abs(pageOffset) > 0.55f) 0f else 1f
+                                                        translationX = size.width * pageOffset
+                                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                                        rotationY = (-pageOffset * 180f).coerceIn(-180f, 180f)
+                                                        cameraDistance = 18f * density
+                                                        alpha = if (absOffset <= 0.5f) 1f else 0f
                                                     }
                                                     HorizontalPageEffect.FADE -> {
                                                         translationX = size.width * pageOffset
-                                                        alpha = (1f - abs(pageOffset)).coerceIn(0f, 1f)
+                                                        alpha = (1f - absOffset).coerceIn(0f, 1f)
+                                                    }
+                                                }
+                                            }
+                                            .drawWithContent {
+                                                val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                                                val absOffset = abs(pageOffset)
+                                                val effectiveDir = if (isProgrammaticTurn) {
+                                                    lastTurnDirection
+                                                } else {
+                                                    when {
+                                                        pagerState.currentPage > pagerState.settledPage -> +1
+                                                        pagerState.currentPage < pagerState.settledPage -> -1
+                                                        pagerState.currentPageOffsetFraction > 0.001f -> +1
+                                                        pagerState.currentPageOffsetFraction < -0.001f -> -1
+                                                        else -> lastTurnDirection
+                                                    }
+                                                }
+                                                val isGoingBackward = effectiveDir < 0
+                                                val isLayeredEffect = activeEffect == HorizontalPageEffect.COVER ||
+                                                    activeEffect == HorizontalPageEffect.PAGE_CURL
+
+                                                if (isLayeredEffect && isGoingBackward && pageOffset < -0.001f && absOffset < 0.999f) {
+                                                    // Khi lùi trang (chạm/vuốt trái): cắt bỏ phần bên trái của trang cũ đang nằm trên Z-order
+                                                    // để trang trước trượt từ mép TRÁI vào hiển thị rõ ràng phía trên kèm bóng đổ tự nhiên
+                                                    val seamX = (absOffset * size.width).coerceIn(0f, size.width)
+                                                    clipRect(left = seamX, top = 0f, right = size.width, bottom = size.height) {
+                                                        this@drawWithContent.drawContent()
+                                                        val shadowW = 36f.coerceAtMost(size.width * 0.14f)
+                                                        val shadowEnd = (seamX + shadowW).coerceAtMost(size.width)
+                                                        if (shadowEnd > seamX) {
+                                                            drawRect(
+                                                                brush = Brush.horizontalGradient(
+                                                                    0f to Color.Black.copy(alpha = 0.24f * (1f - absOffset * 0.35f)),
+                                                                    1f to Color.Transparent,
+                                                                    startX = seamX,
+                                                                    endX = shadowEnd
+                                                                ),
+                                                                topLeft = Offset(seamX, 0f),
+                                                                size = Size(shadowEnd - seamX, size.height)
+                                                            )
+                                                        }
+                                                    }
+                                                } else {
+                                                    drawContent()
+                                                    // Bóng đổ mềm ở mép trái của trang sau khi trượt từ mép PHẢI vào
+                                                    if (isLayeredEffect && !isGoingBackward && pageOffset < -0.001f && absOffset < 0.999f) {
+                                                        val shadowW = 28f.coerceAtMost(size.width * 0.10f)
+                                                        drawRect(
+                                                            brush = Brush.horizontalGradient(
+                                                                0f to Color.Black.copy(alpha = 0.16f * absOffset),
+                                                                1f to Color.Transparent,
+                                                                startX = 0f,
+                                                                endX = shadowW
+                                                            ),
+                                                            topLeft = Offset.Zero,
+                                                            size = Size(shadowW, size.height)
+                                                        )
                                                     }
                                                 }
                                             }

@@ -16,6 +16,28 @@ enum class WdeScrapePhase {
 }
 
 /**
+ * Chế độ bộ máy quét hợp nhất trong hộp thoại "Quét" & "Quét tiếp" (PHẦN 7):
+ * - SOURCE_TOC_FAST: Quét theo trang nguồn / Mục lục siêu tốc (trích DOM/Mục lục + tải HTML bằng Cookie & UA WebView).
+ * - WEBVIEW_DIRECT_TURN: Quét lật trang trực tiếp ngay trên màn hình WebView (Tự động / Chạm cạnh phải / Bấm Chương sau).
+ */
+enum class WdeScanEngineMode(
+    val title: String,
+    val badge: String,
+    val subtitle: String
+) {
+    SOURCE_TOC_FAST(
+        title = "Trang nguồn (Mục lục)",
+        badge = "Siêu tốc",
+        subtitle = "Quét DOM/Mục lục & tải HTML bằng Cookie WebView"
+    ),
+    WEBVIEW_DIRECT_TURN(
+        title = "Lật trang trực tiếp",
+        badge = "WebView",
+        subtitle = "Lấy chữ trực tiếp & tự lật trang ngay trên màn hình"
+    )
+}
+
+/**
  * Kiểu lật trang / chuyển chương khi tự động quét trực tiếp trên màn hình WebView (PHẦN 7).
  */
 enum class WdePageTurnMode(
@@ -61,15 +83,44 @@ data class WdeAppendTarget(
 )
 
 /**
- * Cấu hình đầy đủ cho 1 phiên quét trực tiếp trên WebView (Quét mới hoặc Quét tiếp nối chương).
+ * Cấu hình đầy đủ cho 1 phiên quét hợp nhất (Chế độ 1: Trang nguồn Mục lục siêu tốc, hoặc Chế độ 2: Lật trang WebView).
  */
 data class WdeScanConfig(
+    val engineMode: WdeScanEngineMode = WdeScanEngineMode.SOURCE_TOC_FAST,
+    val sourceRangeConfig: WdeCollectRangeConfig = WdeCollectRangeConfig(),
     val turnMode: WdePageTurnMode = WdePageTurnMode.AUTO,
     val unit: WdeScanUnit = WdeScanUnit.CHAPTERS,
     val targetCount: Int = 50,
     val runInBackground: Boolean = false,
-    val appendTarget: WdeAppendTarget? = null
+    val appendTarget: WdeAppendTarget? = null,
+    /** Thời gian chạy ẩn tối đa (phút). 0 = Không giới hạn. */
+    val maxBackgroundMinutes: Int = 30,
+    /** Độ trễ tối thiểu giữa 2 trang/chương (ms), từ 200ms (0.2s) đến 3000ms (3.0s). */
+    val minPageDelayMs: Long = 300L,
+    /** Bật chế độ Quét siêu tốc (tắt ảnh, chặn tài nguyên nặng, tắt hiệu ứng CSS, bắt chữ DOM 150ms). */
+    val turboModeEnabled: Boolean = true
 )
+
+/**
+ * Bản lưu điểm dừng tự động (wde_scan_checkpoint.json) khi đang quét web dở hoặc hết hẹn giờ chạy ẩn.
+ */
+data class WdeScanCheckpoint(
+    val bookTitle: String,
+    val bookAuthor: String,
+    val bookGenre: String,
+    val bookCoverUrl: String,
+    val resumeUrl: String,
+    val lastChapterTitle: String,
+    val chapters: List<WdeScrapedChapter>,
+    val visitedUrls: List<String>,
+    val config: WdeScanConfig,
+    val savedAtMillis: Long,
+    val stopReason: String = "",
+    /** Hàng đợi liên kết chương còn lại (dùng cho Chế độ 1: Quét theo trang nguồn/Mục lục để tiếp tục chính xác). */
+    val remainingChapterLinks: List<WdeChapterLink> = emptyList()
+) {
+    val chapterCount: Int get() = chapters.size
+}
 
 /**
  * Loại trang web truyện được tự động nhận diện theo thời gian thực.
@@ -120,11 +171,12 @@ data class WdeDetectedStory(
 }
 
 /**
- * Chế độ chọn phạm vi gom chương nhanh từ web.
+ * Chế độ chọn phạm vi gom chương nhanh từ trang nguồn / Mục lục.
  */
 enum class WdeCollectRangeMode {
     ALL,
     CUSTOM_RANGE,
+    NEXT_N,
     NEXT_50,
     NEXT_100
 }
@@ -135,7 +187,8 @@ enum class WdeCollectRangeMode {
 data class WdeCollectRangeConfig(
     val mode: WdeCollectRangeMode = WdeCollectRangeMode.ALL,
     val fromChapter: Int = 1,
-    val toChapter: Int = 50
+    val toChapter: Int = 50,
+    val nextCount: Int = 50
 ) {
     companion object {
         /**
@@ -155,6 +208,7 @@ data class WdeCollectRangeConfig(
                     val endIdx = (config.toChapter - 1).coerceIn(startIdx, links.lastIndex)
                     links.subList(startIdx, endIdx + 1)
                 }
+                WdeCollectRangeMode.NEXT_N -> links.drop(safeStart).take(config.nextCount.coerceIn(1, 2000))
                 WdeCollectRangeMode.NEXT_50 -> links.drop(safeStart).take(50)
                 WdeCollectRangeMode.NEXT_100 -> links.drop(safeStart).take(100)
             }
@@ -266,7 +320,19 @@ data class WdeSessionState(
     val appendTargetBookTitle: String? = null,
     val appendExistingChapterCount: Int = 0,
     val completedAddedChapterCount: Int = 0,
-    val isAppendCompleted: Boolean = false
+    val isAppendCompleted: Boolean = false,
+    /** Thời gian chạy ẩn tối đa đã cài (phút; 0 = không giới hạn). */
+    val maxBackgroundMinutes: Int = 30,
+    /** Số giây đếm ngược còn lại khi chạy hẹn giờ (-1 nếu không giới hạn / không đếm). */
+    val remainingBackgroundSeconds: Long = -1L,
+    /** Đang bật chế độ Quét siêu tốc. */
+    val turboModeEnabled: Boolean = true,
+    /** Độ trễ tối thiểu mỗi trang (ms). */
+    val minPageDelayMs: Long = 300L,
+    /** Điểm dừng quét dở chưa lưu được phát hiện từ wde_scan_checkpoint.json. */
+    val pendingCheckpoint: WdeScanCheckpoint? = null,
+    /** Đang phân tích DOM / dò Mục lục theo yêu cầu khi người dùng mở hộp thoại Quét hoặc Quét tiếp. */
+    val isInspectingSourcePage: Boolean = false
 ) {
     val isAppendSession: Boolean
         get() = !appendTargetBookId.isNullOrBlank()

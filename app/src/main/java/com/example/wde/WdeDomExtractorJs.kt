@@ -808,6 +808,109 @@ object WdeDomExtractorJs {
         })();
     """.trimIndent()
 
+    /**
+     * Tiêm CSS triệt tiêu toàn bộ hiệu ứng chuyển cảnh / lật trang trong chế độ Quét siêu tốc.
+     */
+    val INJECT_TURBO_NO_ANIM_CSS_JS: String = """
+        (function() {
+          try {
+            var id = 'bookflux-turbo-no-anim-style';
+            var existing = document.getElementById(id);
+            if (!existing) {
+              var st = document.createElement('style');
+              st.id = id;
+              st.type = 'text/css';
+              st.textContent = '* { transition: none !important; animation: none !important; scroll-behavior: auto !important; }';
+              (document.head || document.documentElement || document.body).appendChild(st);
+            }
+            return 'OK';
+          } catch (e) {
+            return 'ERR';
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Gỡ bỏ CSS Quét siêu tốc khi dừng quét để trả lại trải nghiệm duyệt web bình thường.
+     */
+    val REMOVE_TURBO_NO_ANIM_CSS_JS: String = """
+        (function() {
+          try {
+            var el = document.getElementById('bookflux-turbo-no-anim-style');
+            if (el && el.parentNode) el.parentNode.removeChild(el);
+            return 'OK';
+          } catch (e) {
+            return 'ERR';
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Nhảy tức thì xuống cuối trang (1 bước duy nhất, không chờ hiệu ứng cuộn) để kích hoạt nút Chương sau lazy-load.
+     */
+    val INSTANT_SCROLL_BOTTOM_JS: String = """
+        (function() {
+          try {
+            var se = document.scrollingElement || document.documentElement || document.body;
+            var docH = Math.max(
+              se ? se.scrollHeight : 0,
+              document.body ? document.body.scrollHeight : 0,
+              document.documentElement ? document.documentElement.scrollHeight : 0
+            );
+            window.scrollTo(0, docH);
+            if (se) se.scrollTop = docH;
+            return 'OK';
+          } catch (e) {
+            return 'ERR';
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Vòng lặp kiểm tra DOM siêu nhẹ chạy mỗi 150ms (Smart DOM Polling):
+     * Tính nhanh textHash (FNV-1a 32-bit) & độ dài nội dung chữ đọc chính để phát hiện đổi trang tức thì.
+     */
+    val SMART_DOM_TEXT_PROBE_JS: String = """
+        (function() {
+          try {
+            var loc = window.location.href || '';
+            var ready = document.readyState || '';
+            var selectors = ['#chapter-c', '#chapter-content', '.chapter-c', '.chapter-content', '#vung_doc', '.reading-content', '.nh-read__content', '.chapter-body', 'article', 'main'];
+            var txt = '';
+            for (var i = 0; i < selectors.length; i++) {
+              var el = document.querySelector(selectors[i]);
+              if (el) {
+                var t = (el.innerText || el.textContent || '').trim();
+                if (t.length >= 80) {
+                  txt = t;
+                  break;
+                }
+              }
+            }
+            if (!txt && document.body) {
+              txt = (document.body.innerText || document.body.textContent || '').trim();
+            }
+            var len = txt.length;
+            var sample = len > 720
+              ? (txt.slice(0, 320) + '|' + txt.slice(Math.floor(len / 2) - 80, Math.floor(len / 2) + 80) + '|' + txt.slice(-240))
+              : txt;
+            var hash = 2166136261;
+            for (var j = 0; j < sample.length; j++) {
+              hash ^= sample.charCodeAt(j);
+              hash = Math.imul(hash, 16777619);
+            }
+            return JSON.stringify({
+              url: loc,
+              ready: ready !== 'loading',
+              textHash: (hash >>> 0),
+              textLen: len
+            });
+          } catch (e) {
+            return JSON.stringify({ url: '', ready: false, textHash: 0, textLen: 0 });
+          }
+        })();
+    """.trimIndent()
+
     val QUICK_PAGE_META_JS: String = """
         (function() {
           try {

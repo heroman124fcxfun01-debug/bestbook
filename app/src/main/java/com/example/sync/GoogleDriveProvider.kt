@@ -13,7 +13,10 @@ import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -23,10 +26,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -34,7 +42,8 @@ import kotlin.coroutines.resume
 data class DriveDownloadResult(
     val success: Boolean,
     val message: String,
-    val bytesDownloaded: Long = 0L
+    val bytesDownloaded: Long = 0L,
+    val cancelled: Boolean = false
 )
 
 /**
@@ -44,7 +53,9 @@ data class DriveDownloadResult(
  *   and folders created by this app; no client secret in code).
  * - Persists the OAuth access token encrypted in [CloudSyncCredentialStore]
  *   (`EncryptedSharedPreferences`) and clears it on sign-out.
- * - Enforces a strict 50 MB maximum download size on all downloads from Google Drive.
+ * - Supports nested app folders (e.g. `BookTiflo`, `BookTiflo/Bộ sưu tập/<Tên bộ>`),
+ *   MD5/size inspection, cancellation-aware downloads, and Drive quota/network error mapping.
+ * - Enforces a strict maximum download size (default 50 MB) on all downloads.
  * - Never logs OAuth tokens, user emails, or file contents.
  */
 @Suppress("DEPRECATION")
@@ -64,15 +75,8 @@ class GoogleDriveProvider(
         GoogleSignIn.getClient(appContext, gso)
     }
 
-    /**
-     * Builds the Google Sign-In Intent requesting only the `drive.file` scope.
-     */
     fun buildSignInIntent(): Intent = signInClient.signInIntent
 
-    /**
-     * Handles the ActivityResult returned by [buildSignInIntent].
-     * Returns Pair(success, Vietnamese status message).
-     */
     fun handleSignInResult(data: Intent?): Pair<Boolean, String> {
         val task = GoogleSignIn.getSignedInAccountFromIntent(data)
         return try {
@@ -95,7 +99,7 @@ class GoogleDriveProvider(
             val reason = when (e.statusCode) {
                 GoogleSignInStatusCodes.SIGN_IN_CANCELLED,
                 CommonStatusCodes.CANCELED -> "Bạn đã hủy đăng nhập Google."
-                CommonStatusCodes.NETWORK_ERROR -> "Lỗi mạng khi đăng nhập Google. Vui lòng kiểm tra kết nối Internet."
+                CommonStatusCodes.NETWORK_ERROR -> "Mất kết nối mạng khi đăng nhập Google. Vui lòng kiểm tra Internet."
                 CommonStatusCodes.DEVELOPER_ERROR ->
                     "Chưa khớp cấu hình OAuth Android (SHA-1 / package name) trên Google Cloud Console (mã lỗi 10)."
                 else -> "Đăng nhập Google thất bại (mã lỗi ${e.statusCode})."
@@ -106,10 +110,6 @@ class GoogleDriveProvider(
         }
     }
 
-    /**
-     * Fetches a fresh OAuth access token for the signed-in Google account and persists it
-     * inside `EncryptedSharedPreferences` via [credentialStore].
-     */
     suspend fun cacheAccessTokenAfterSignIn(): Boolean = withContext(Dispatchers.IO) {
         val account = getAuthorizedAccount() ?: return@withContext false
         val token = runCatching { acquireAccessToken(account, forceRefresh = true) }.getOrNull()
@@ -129,10 +129,6 @@ class GoogleDriveProvider(
         true
     }
 
-    /**
-     * Verifies Drive API access by using/refreshing the encrypted OAuth token and ensuring
-     * the app-owned `MyBookReader_Sync` folder exists on Google Drive.
-     */
     suspend fun testConnection(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val account = getAuthorizedAccount()
             ?: return@withContext false to "Chưa đăng nhập Google."
@@ -142,18 +138,14 @@ class GoogleDriveProvider(
             } ?: return@withContext false to "Không thể tạo hoặc mở thư mục ${CloudSyncConstants.SYNC_FOLDER_NAME} trên Google Drive."
             credentialStore.googleSyncFolderId = folderId
             val email = account.email ?: credentialStore.googleAccountEmail ?: "Google Drive"
-            true to "Kết nối Google Drive ổn định ($email) • Thư mục ${CloudSyncConstants.SYNC_FOLDER_NAME} sẵn sàng."
-        } catch (_: UserRecoverableAuthException) {
-            false to "Google yêu cầu xác nhận lại quyền truy cập Drive. Vui lòng nhấn Đăng nhập Google."
-        } catch (_: Throwable) {
-            false to "Kiểm tra kết nối Google Drive thất bại. Vui lòng kiểm tra mạng và thử lại."
+            true to "Kết nối Google Drive ổn định ($email) • Thư mục sẵn sàng."
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            false to mapDriveThrowableToVietnamese(t, "Kiểm tra kết nối Google Drive thất bại.")
         }
     }
 
-    /**
-     * Signs out from Google Sign-In, invalidates any cached local OAuth token,
-     * and wipes all Google credentials from `EncryptedSharedPreferences`.
-     */
     override suspend fun disconnect(): Unit = withContext(Dispatchers.IO) {
         val cachedToken = credentialStore.googleAccessToken
         credentialStore.clearGoogleDrive()
@@ -170,13 +162,191 @@ class GoogleDriveProvider(
         Unit
     }
 
+    // -------------------------------------------------------------------------
+    // Generic Folder-Path & Drive v3 Helpers (used by BookTiflo sync & collections)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Ensures a nested folder path (e.g. `["BookTiflo", "Bộ sưu tập", "Bộ A"]`) exists on Drive
+     * under the app's `drive.file` scope. Returns Pair(leafFolderIdOrNull, vietnameseErrorOrNull).
+     */
+    suspend fun ensureFolderPath(segments: List<String>): Pair<String?, String?> =
+        withContext(Dispatchers.IO) {
+            val account = getAuthorizedAccount()
+                ?: return@withContext null to "Chưa đăng nhập Google. Vui lòng đăng nhập trước."
+            val cleanSegments = segments.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleanSegments.isEmpty()) {
+                return@withContext null to "Đường dẫn thư mục Google Drive không hợp lệ."
+            }
+            return@withContext try {
+                val leafId = executeWithAuthRetryStrict(account) { token ->
+                    var parentId: String? = null
+                    for (seg in cleanSegments) {
+                        val nextId = findOrCreateSubfolder(token, parentId, seg)
+                            ?: throw DriveApiException("Không thể tạo thư mục \"$seg\" trên Google Drive.")
+                        parentId = nextId
+                    }
+                    parentId
+                }
+                leafId to null
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                null to mapDriveThrowableToVietnamese(t, "Không thể mở thư mục trên Google Drive.")
+            }
+        }
+
+    /**
+     * Finds a nested folder path without creating missing folders.
+     * Returns Pair(folderIdOrNull, vietnameseErrorOrNull). If not found cleanly, returns Pair(null, null).
+     */
+    suspend fun findFolderPath(segments: List<String>): Pair<String?, String?> =
+        withContext(Dispatchers.IO) {
+            val account = getAuthorizedAccount()
+                ?: return@withContext null to "Chưa đăng nhập Google. Vui lòng đăng nhập trước."
+            val cleanSegments = segments.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleanSegments.isEmpty()) return@withContext null to null
+            return@withContext try {
+                val leafId = executeWithAuthRetryStrict(account) { token ->
+                    var parentId: String? = null
+                    for (seg in cleanSegments) {
+                        val found = findSubfolderId(token, parentId, seg) ?: return@executeWithAuthRetryStrict null
+                        parentId = found
+                    }
+                    parentId
+                }
+                leafId to null
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                null to mapDriveThrowableToVietnamese(t, "Không thể kiểm tra thư mục trên Google Drive.")
+            }
+        }
+
+    /**
+     * Lists children (files or subfolders) inside [folderId], including `size`, `md5Checksum`,
+     * `modifiedTime`, and `isFolder`.
+     */
+    suspend fun listChildrenInFolder(
+        folderId: String,
+        foldersOnly: Boolean = false
+    ): Pair<List<CloudFileItem>, String?> = withContext(Dispatchers.IO) {
+        val account = getAuthorizedAccount()
+            ?: return@withContext emptyList<CloudFileItem>() to "Chưa đăng nhập Google. Vui lòng đăng nhập trước."
+        if (folderId.isBlank()) return@withContext emptyList<CloudFileItem>() to null
+        return@withContext try {
+            val items = executeWithAuthRetryStrict(account) { token ->
+                val mimeClause = if (foldersOnly) {
+                    "mimeType = '$MIME_FOLDER'"
+                } else {
+                    "mimeType != '$MIME_FOLDER'"
+                }
+                val query = "'$folderId' in parents and trashed = false and $mimeClause"
+                val url = DRIVE_FILES_ENDPOINT.toHttpUrl().newBuilder()
+                    .addQueryParameter("q", query)
+                    .addQueryParameter("fields", "files(id,name,modifiedTime,size,md5Checksum,mimeType)")
+                    .addQueryParameter("spaces", "drive")
+                    .addQueryParameter("orderBy", "modifiedTime desc")
+                    .addQueryParameter("pageSize", "1000")
+                    .build()
+
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+
+                httpClient.newCall(request).execute().use { resp ->
+                    checkDriveResponse(resp, "Không thể liệt kê dữ liệu trên Google Drive.")
+                    parseDriveFilesList(resp.body?.string().orEmpty())
+                }
+            }
+            items to null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            emptyList<CloudFileItem>() to mapDriveThrowableToVietnamese(t, "Không thể liệt kê dữ liệu trên Google Drive.")
+        }
+    }
+
+    /**
+     * Finds a single non-folder file by exact name inside [folderId].
+     */
+    suspend fun findFileInFolder(
+        folderId: String,
+        remoteFileName: String
+    ): Pair<CloudFileItem?, String?> = withContext(Dispatchers.IO) {
+        val account = getAuthorizedAccount()
+            ?: return@withContext null to "Chưa đăng nhập Google. Vui lòng đăng nhập trước."
+        val safeName = CloudSyncSecurity.sanitizeFileName(remoteFileName)
+        return@withContext try {
+            val item = executeWithAuthRetryStrict(account) { token ->
+                findFileMetaInFolder(token, folderId, safeName)
+            }
+            item to null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            null to mapDriveThrowableToVietnamese(t, "Không thể tìm tệp trên Google Drive.")
+        }
+    }
+
+    /**
+     * Uploads [localFile] as [remoteFileName] inside [folderId], updating in-place if a file with
+     * the same name already exists inside [folderId], or creating a new app-owned file otherwise.
+     */
+    suspend fun uploadOrUpdateFileInFolder(
+        folderId: String,
+        localFile: File,
+        remoteFileName: String,
+        contentMime: String? = null
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (!localFile.isFile || !localFile.canRead()) {
+            return@withContext false to "Không thể đọc tệp cục bộ để tải lên."
+        }
+        val account = getAuthorizedAccount()
+            ?: return@withContext false to "Chưa đăng nhập Google. Vui lòng đăng nhập trước."
+        val safeName = CloudSyncSecurity.sanitizeFileName(remoteFileName)
+        val mime = contentMime ?: guessMimeType(safeName)
+
+        return@withContext try {
+            executeWithAuthRetryStrict(account) { token ->
+                val existingId = findFileMetaInFolder(token, folderId, safeName)?.remoteId
+                if (existingId != null) {
+                    val updateUrl = "$DRIVE_UPLOAD_ENDPOINT/$existingId".toHttpUrl().newBuilder()
+                        .addQueryParameter("uploadType", "media")
+                        .build()
+                    val request = Request.Builder()
+                        .url(updateUrl)
+                        .header("Authorization", "Bearer $token")
+                        .patch(localFile.asRequestBody(mime.toMediaType()))
+                        .build()
+                    httpClient.newCall(request).execute().use { resp ->
+                        checkDriveResponse(resp, "Không thể cập nhật tệp $safeName lên Google Drive.")
+                    }
+                } else {
+                    uploadNewFileInFolderStrict(token, folderId, localFile, safeName, mime)
+                }
+            }
+            true to "Đã tải tệp $safeName lên Google Drive."
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            false to mapDriveThrowableToVietnamese(t, "Không thể tải tệp $safeName lên Google Drive.")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CloudSyncProvider Legacy Sync Methods (`MyBookReader_Sync`)
+    // -------------------------------------------------------------------------
+
     override suspend fun listFiles(): List<CloudFileItem> = withContext(Dispatchers.IO) {
         executeWithAuthRetry { token ->
             val folderId = ensureSyncFolderId(token) ?: return@executeWithAuthRetry emptyList()
             val query = "'$folderId' in parents and trashed = false and mimeType != '$MIME_FOLDER'"
             val url = DRIVE_FILES_ENDPOINT.toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
-                .addQueryParameter("fields", "files(id,name,modifiedTime,size)")
+                .addQueryParameter("fields", "files(id,name,modifiedTime,size,md5Checksum,mimeType)")
                 .addQueryParameter("spaces", "drive")
                 .addQueryParameter("orderBy", "modifiedTime desc")
                 .addQueryParameter("pageSize", "1000")
@@ -226,10 +396,6 @@ class GoogleDriveProvider(
             } ?: false
         }
 
-    /**
-     * Uploads a newly created JSON backup file into the app-owned `MyBookReader_Sync` folder
-     * (`drive.file` scope) and returns Pair(success, Vietnamese message).
-     */
     suspend fun uploadJsonBackupFile(
         localFile: File,
         remoteFileName: String
@@ -242,10 +408,10 @@ class GoogleDriveProvider(
         val safeName = CloudSyncSecurity.sanitizeFileName(remoteFileName)
 
         return@withContext try {
-            val uploaded = executeWithAuthRetryStrict(account) { token ->
+            executeWithAuthRetryStrict(account) { token ->
                 val folderId = ensureSyncFolderId(token)
-                    ?: throw IllegalStateException("folder_unavailable")
-                uploadNewFileInFolder(
+                    ?: throw DriveApiException("Không thể tạo thư mục sao lưu trên Google Drive.")
+                uploadNewFileInFolderStrict(
                     token = token,
                     folderId = folderId,
                     localFile = localFile,
@@ -253,22 +419,14 @@ class GoogleDriveProvider(
                     contentMime = "application/json"
                 )
             }
-            if (uploaded) {
-                true to "Đã tải tệp sao lưu $safeName lên Google Drive."
-            } else {
-                false to "Không thể tải tệp sao lưu lên Google Drive. Vui lòng thử lại."
-            }
-        } catch (_: UserRecoverableAuthException) {
-            false to "Phiên Google Drive cần xác nhận lại quyền truy cập. Vui lòng nhấn Đăng nhập Google."
-        } catch (_: Throwable) {
-            false to "Lỗi kết nối khi sao lưu lên Google Drive. Vui lòng kiểm tra Internet và thử lại."
+            true to "Đã tải tệp sao lưu $safeName lên Google Drive."
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            false to mapDriveThrowableToVietnamese(t, "Lỗi khi sao lưu lên Google Drive.")
         }
     }
 
-    /**
-     * Finds the newest JSON backup file created by this app inside `MyBookReader_Sync`.
-     * Returns Pair(latestFileOrNull, vietnameseErrorOrNull).
-     */
     suspend fun findLatestJsonBackupFile(
         namePrefix: String
     ): Pair<CloudFileItem?, String?> = withContext(Dispatchers.IO) {
@@ -281,7 +439,7 @@ class GoogleDriveProvider(
                 val query = "'$folderId' in parents and trashed = false and name contains '$escapedPrefix' and mimeType != '$MIME_FOLDER'"
                 val url = DRIVE_FILES_ENDPOINT.toHttpUrl().newBuilder()
                     .addQueryParameter("q", query)
-                    .addQueryParameter("fields", "files(id,name,modifiedTime,size)")
+                    .addQueryParameter("fields", "files(id,name,modifiedTime,size,md5Checksum,mimeType)")
                     .addQueryParameter("spaces", "drive")
                     .addQueryParameter("orderBy", "modifiedTime desc")
                     .addQueryParameter("pageSize", "10")
@@ -294,8 +452,7 @@ class GoogleDriveProvider(
                     .build()
 
                 httpClient.newCall(request).execute().use { resp ->
-                    if (resp.code == 401) throw UnauthorizedTokenException()
-                    if (!resp.isSuccessful) return@executeWithAuthRetryStrict null
+                    checkDriveResponse(resp, "Không thể tìm tệp sao lưu trên Google Drive.")
                     val files = parseDriveFilesList(resp.body?.string().orEmpty())
                     files.firstOrNull { item ->
                         item.name.startsWith(namePrefix) &&
@@ -308,15 +465,16 @@ class GoogleDriveProvider(
             } else {
                 latest to null
             }
-        } catch (_: UserRecoverableAuthException) {
-            null to "Phiên Google Drive cần xác nhận lại quyền truy cập. Vui lòng nhấn Đăng nhập Google."
-        } catch (_: Throwable) {
-            null to "Không thể tìm tệp sao lưu trên Google Drive. Vui lòng kiểm tra mạng và thử lại."
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            null to mapDriveThrowableToVietnamese(t, "Không thể tìm tệp sao lưu trên Google Drive.")
         }
     }
 
     override suspend fun downloadFile(remoteFileName: String, destinationFile: File): Boolean =
         withContext(Dispatchers.IO) {
+            val ctx = currentCoroutineContext()
             val safeName = CloudSyncSecurity.sanitizeFileName(remoteFileName)
             executeWithAuthRetry { token ->
                 val folderId = ensureSyncFolderId(token) ?: return@executeWithAuthRetry false
@@ -329,7 +487,8 @@ class GoogleDriveProvider(
                     token = token,
                     fileId = fileMeta.remoteId ?: return@executeWithAuthRetry false,
                     destinationFile = destinationFile,
-                    maxBytes = MAX_DOWNLOAD_BYTES
+                    maxBytes = MAX_DOWNLOAD_BYTES,
+                    isCancelled = { !ctx.isActive }
                 )
                 result.success
             } ?: false
@@ -337,17 +496,19 @@ class GoogleDriveProvider(
 
     /**
      * Downloads a Drive file by its file ID while enforcing a strict maximum size limit
-     * (default 50 MB) via metadata size check, Content-Length check, and streaming byte cap.
+     * (default 50 MB) via metadata size check, Content-Length check, streaming byte cap,
+     * and active coroutine cancellation check.
      */
     suspend fun downloadFileByIdWithLimit(
         fileId: String,
         destinationFile: File,
         maxBytes: Long = MAX_DOWNLOAD_BYTES
     ): DriveDownloadResult = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
         val account = getAuthorizedAccount()
             ?: return@withContext DriveDownloadResult(
                 success = false,
-                message = "Vui lòng đăng nhập Google trước khi tải tệp từ Drive."
+                message = "Chưa đăng nhập Google. Vui lòng đăng nhập trước khi tải tệp."
             )
         if (fileId.isBlank()) {
             return@withContext DriveDownloadResult(
@@ -359,22 +520,26 @@ class GoogleDriveProvider(
             executeWithAuthRetryStrict(account) { token ->
                 val declaredSize = fetchFileSizeBytes(token, fileId)
                 if (declaredSize != null && declaredSize > maxBytes) {
+                    val limitMb = (maxBytes / (1024L * 1024L)).coerceAtLeast(1L)
                     return@executeWithAuthRetryStrict DriveDownloadResult(
                         success = false,
-                        message = "Tệp sao lưu vượt quá giới hạn dung lượng tối đa 50 MB."
+                        message = "Tệp tải về vượt quá giới hạn dung lượng tối đa $limitMb MB."
                     )
                 }
-                downloadFileByIdInternal(token, fileId, destinationFile, maxBytes)
+                downloadFileByIdInternal(
+                    token = token,
+                    fileId = fileId,
+                    destinationFile = destinationFile,
+                    maxBytes = maxBytes,
+                    isCancelled = { !ctx.isActive }
+                )
             }
-        } catch (_: UserRecoverableAuthException) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
             DriveDownloadResult(
                 success = false,
-                message = "Google yêu cầu xác nhận lại quyền truy cập Drive. Vui lòng nhấn Đăng nhập Google."
-            )
-        } catch (_: Throwable) {
-            DriveDownloadResult(
-                success = false,
-                message = "Lỗi kết nối khi tải tệp từ Google Drive. Vui lòng kiểm tra mạng và thử lại."
+                message = mapDriveThrowableToVietnamese(t, "Không thể tải tệp từ Google Drive.")
             )
         }
     }
@@ -413,6 +578,8 @@ class GoogleDriveProvider(
         var token = runCatching { acquireAccessToken(account, forceRefresh = false) }.getOrNull() ?: return null
         return try {
             block(token)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: UnauthorizedTokenException) {
             invalidateCachedToken(token)
             token = runCatching { acquireAccessToken(account, forceRefresh = true) }.getOrNull() ?: return null
@@ -427,13 +594,13 @@ class GoogleDriveProvider(
         block: (token: String) -> T
     ): T {
         var token = acquireAccessToken(account, forceRefresh = false)
-            ?: throw IllegalStateException("missing_access_token")
+            ?: throw DriveApiException("Không lấy được mã truy cập Google Drive. Vui lòng đăng nhập lại.")
         return try {
             block(token)
         } catch (_: UnauthorizedTokenException) {
             invalidateCachedToken(token)
             token = acquireAccessToken(account, forceRefresh = true)
-                ?: throw IllegalStateException("missing_access_token")
+                ?: throw DriveApiException("Phiên Google Drive đã hết hạn. Vui lòng đăng nhập lại.")
             block(token)
         }
     }
@@ -444,6 +611,58 @@ class GoogleDriveProvider(
         credentialStore.googleSyncFolderId = null
     }
 
+    private fun findSubfolderId(token: String, parentId: String?, folderName: String): String? {
+        val escaped = escapeDriveQueryValue(folderName)
+        val parentClause = if (parentId.isNullOrBlank()) {
+            "'root' in parents"
+        } else {
+            "'$parentId' in parents"
+        }
+        val query = "$parentClause and name = '$escaped' and mimeType = '$MIME_FOLDER' and trashed = false"
+        val url = DRIVE_FILES_ENDPOINT.toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .addQueryParameter("fields", "files(id,name)")
+            .addQueryParameter("spaces", "drive")
+            .addQueryParameter("pageSize", "1")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            checkDriveResponse(resp, "Không thể tìm thư mục $folderName trên Google Drive.")
+            val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+            root?.optJSONArray("files")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun findOrCreateSubfolder(token: String, parentId: String?, folderName: String): String? {
+        val existing = findSubfolderId(token, parentId, folderName)
+        if (!existing.isNullOrBlank()) return existing
+
+        val createPayload = JSONObject().apply {
+            put("name", folderName)
+            put("mimeType", MIME_FOLDER)
+            if (!parentId.isNullOrBlank()) {
+                put("parents", JSONArray().put(parentId))
+            }
+        }.toString()
+
+        val createReq = Request.Builder()
+            .url(DRIVE_FILES_ENDPOINT)
+            .header("Authorization", "Bearer $token")
+            .post(createPayload.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .build()
+
+        return httpClient.newCall(createReq).execute().use { resp ->
+            checkDriveResponse(resp, "Không thể tạo thư mục $folderName trên Google Drive.")
+            runCatching { JSONObject(resp.body?.string().orEmpty()).optString("id") }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        }
+    }
+
     private fun uploadNewFileInFolder(
         token: String,
         folderId: String,
@@ -451,6 +670,21 @@ class GoogleDriveProvider(
         safeName: String,
         contentMime: String
     ): Boolean {
+        return try {
+            uploadNewFileInFolderStrict(token, folderId, localFile, safeName, contentMime)
+            true
+        } catch (_: DriveApiException) {
+            false
+        }
+    }
+
+    private fun uploadNewFileInFolderStrict(
+        token: String,
+        folderId: String,
+        localFile: File,
+        safeName: String,
+        contentMime: String
+    ) {
         val metadataJson = JSONObject().apply {
             put("name", safeName)
             put("parents", JSONArray().put(folderId))
@@ -471,9 +705,42 @@ class GoogleDriveProvider(
             .post(multipartBody)
             .build()
 
-        return httpClient.newCall(request).execute().use { resp ->
-            if (resp.code == 401) throw UnauthorizedTokenException()
-            resp.isSuccessful
+        httpClient.newCall(request).execute().use { resp ->
+            checkDriveResponse(resp, "Không thể tải tệp $safeName lên Google Drive.")
+        }
+    }
+
+    private fun checkDriveResponse(resp: Response, fallbackVietnameseError: String) {
+        if (resp.code == 401) throw UnauthorizedTokenException()
+        if (resp.isSuccessful) return
+        val errorBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+        val lowerBody = errorBody.lowercase(Locale.ROOT)
+        if (resp.code == 507 ||
+            lowerBody.contains("storagequotaexceeded") ||
+            lowerBody.contains("quotaexceeded")
+        ) {
+            throw DriveQuotaExceededException()
+        }
+        if (resp.code == 403 && lowerBody.contains("insufficientpermissions")) {
+            throw DriveApiException("Thiếu quyền Google Drive (drive.file). Vui lòng đăng xuất và đăng nhập lại.")
+        }
+        throw DriveApiException("$fallbackVietnameseError (HTTP ${resp.code}).")
+    }
+
+    private fun mapDriveThrowableToVietnamese(t: Throwable, fallback: String): String {
+        return when (t) {
+            is UserRecoverableAuthException ->
+                "Google yêu cầu xác nhận lại quyền truy cập Drive. Vui lòng nhấn Đăng nhập Google."
+            is DriveQuotaExceededException ->
+                "Google Drive đã hết dung lượng lưu trữ. Vui lòng giải phóng dung lượng rồi thử lại."
+            is DriveApiException -> t.message ?: fallback
+            is UnknownHostException,
+            is ConnectException,
+            is SocketTimeoutException ->
+                "Mất kết nối mạng hoặc kết nối Google Drive quá chậm. Vui lòng kiểm tra Internet."
+            is IOException ->
+                "Lỗi mạng khi giao tiếp với Google Drive. Vui lòng kiểm tra kết nối Internet."
+            else -> fallback
         }
     }
 
@@ -498,7 +765,8 @@ class GoogleDriveProvider(
         token: String,
         fileId: String,
         destinationFile: File,
-        maxBytes: Long
+        maxBytes: Long,
+        isCancelled: () -> Boolean
     ): DriveDownloadResult {
         val downloadUrl = "$DRIVE_FILES_ENDPOINT/$fileId".toHttpUrl().newBuilder()
             .addQueryParameter("alt", "media")
@@ -509,6 +777,7 @@ class GoogleDriveProvider(
             .get()
             .build()
 
+        val limitMb = (maxBytes / (1024L * 1024L)).coerceAtLeast(1L)
         return httpClient.newCall(request).execute().use { resp ->
             if (resp.code == 401) throw UnauthorizedTokenException()
             if (!resp.isSuccessful) {
@@ -521,7 +790,7 @@ class GoogleDriveProvider(
             if (contentLength != null && contentLength > maxBytes) {
                 return@use DriveDownloadResult(
                     success = false,
-                    message = "Tệp sao lưu vượt quá giới hạn dung lượng tối đa 50 MB."
+                    message = "Tệp tải về vượt quá giới hạn dung lượng tối đa $limitMb MB."
                 )
             }
             val bodyStream = resp.body?.byteStream() ?: return@use DriveDownloadResult(
@@ -537,6 +806,9 @@ class GoogleDriveProvider(
                     FileOutputStream(tmpFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
+                            if (isCancelled()) {
+                                throw DownloadCancelledException()
+                            }
                             val read = input.read(buffer)
                             if (read <= 0) break
                             totalRead += read
@@ -546,6 +818,9 @@ class GoogleDriveProvider(
                             output.write(buffer, 0, read)
                         }
                     }
+                }
+                if (isCancelled()) {
+                    throw DownloadCancelledException()
                 }
                 if (destinationFile.exists()) destinationFile.delete()
                 val renamed = tmpFile.renameTo(destinationFile)
@@ -560,10 +835,16 @@ class GoogleDriveProvider(
                     message = "Tải tệp từ Google Drive thành công.",
                     bytesDownloaded = totalRead
                 )
+            } catch (_: DownloadCancelledException) {
+                DriveDownloadResult(
+                    success = false,
+                    message = "Đã hủy tải tệp từ Google Drive.",
+                    cancelled = true
+                )
             } catch (_: DownloadSizeLimitExceededException) {
                 DriveDownloadResult(
                     success = false,
-                    message = "Tệp sao lưu vượt quá giới hạn dung lượng tối đa 50 MB."
+                    message = "Tệp tải về vượt quá giới hạn dung lượng tối đa $limitMb MB."
                 )
             } finally {
                 if (tmpFile.exists()) tmpFile.delete()
@@ -576,62 +857,11 @@ class GoogleDriveProvider(
         if (!cached.isNullOrBlank() && verifyFolderStillActive(token, cached)) {
             return cached
         }
-
-        val escapedName = escapeDriveQueryValue(CloudSyncConstants.SYNC_FOLDER_NAME)
-        val searchUrl = DRIVE_FILES_ENDPOINT.toHttpUrl().newBuilder()
-            .addQueryParameter(
-                "q",
-                "name = '$escapedName' and mimeType = '$MIME_FOLDER' and trashed = false"
-            )
-            .addQueryParameter("fields", "files(id,name)")
-            .addQueryParameter("spaces", "drive")
-            .addQueryParameter("pageSize", "1")
-            .build()
-
-        val searchReq = Request.Builder()
-            .url(searchUrl)
-            .header("Authorization", "Bearer $token")
-            .get()
-            .build()
-
-        httpClient.newCall(searchReq).execute().use { resp ->
-            if (resp.code == 401) throw UnauthorizedTokenException()
-            if (resp.isSuccessful) {
-                val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
-                val files = root?.optJSONArray("files")
-                if (files != null && files.length() > 0) {
-                    val foundId = files.optJSONObject(0)?.optString("id").orEmpty()
-                    if (foundId.isNotBlank()) {
-                        credentialStore.googleSyncFolderId = foundId
-                        return foundId
-                    }
-                }
-            }
+        val id = findOrCreateSubfolder(token, null, CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER)
+        if (!id.isNullOrBlank()) {
+            credentialStore.googleSyncFolderId = id
         }
-
-        val createPayload = JSONObject().apply {
-            put("name", CloudSyncConstants.SYNC_FOLDER_NAME)
-            put("mimeType", MIME_FOLDER)
-        }.toString()
-
-        val createReq = Request.Builder()
-            .url(DRIVE_FILES_ENDPOINT)
-            .header("Authorization", "Bearer $token")
-            .post(createPayload.toRequestBody("application/json; charset=UTF-8".toMediaType()))
-            .build()
-
-        httpClient.newCall(createReq).execute().use { resp ->
-            if (resp.code == 401) throw UnauthorizedTokenException()
-            if (!resp.isSuccessful) return null
-            val createdId = runCatching { JSONObject(resp.body?.string().orEmpty()).optString("id") }
-                .getOrNull()
-                .orEmpty()
-            if (createdId.isNotBlank()) {
-                credentialStore.googleSyncFolderId = createdId
-                return createdId
-            }
-        }
-        return null
+        return id
     }
 
     private fun verifyFolderStillActive(token: String, folderId: String): Boolean {
@@ -658,8 +888,8 @@ class GoogleDriveProvider(
     private fun findFileMetaInFolder(token: String, folderId: String, fileName: String): CloudFileItem? {
         val escaped = escapeDriveQueryValue(fileName)
         val url = DRIVE_FILES_ENDPOINT.toHttpUrl().newBuilder()
-            .addQueryParameter("q", "'$folderId' in parents and name = '$escaped' and trashed = false")
-            .addQueryParameter("fields", "files(id,name,modifiedTime,size)")
+            .addQueryParameter("q", "'$folderId' in parents and name = '$escaped' and trashed = false and mimeType != '$MIME_FOLDER'")
+            .addQueryParameter("fields", "files(id,name,modifiedTime,size,md5Checksum,mimeType)")
             .addQueryParameter("spaces", "drive")
             .addQueryParameter("pageSize", "1")
             .build()
@@ -683,12 +913,15 @@ class GoogleDriveProvider(
             val obj = files.optJSONObject(i) ?: continue
             val name = obj.optString("name").trim()
             if (name.isEmpty()) continue
+            val mimeType = obj.optString("mimeType").trim()
             result.add(
                 CloudFileItem(
                     name = name,
                     modifiedTime = CloudSyncSecurity.parseCloudTimestamp(obj.optString("modifiedTime")),
                     sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
-                    remoteId = obj.optString("id").takeIf { it.isNotBlank() }
+                    remoteId = obj.optString("id").takeIf { it.isNotBlank() },
+                    md5Checksum = obj.optString("md5Checksum").takeIf { it.isNotBlank() },
+                    isFolder = mimeType == MIME_FOLDER
                 )
             )
         }
@@ -703,6 +936,7 @@ class GoogleDriveProvider(
         return when (fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
             "epub" -> "application/epub+zip"
             "pdf" -> "application/pdf"
+            "txt" -> "text/plain"
             "json" -> "application/json"
             else -> "application/octet-stream"
         }
@@ -710,10 +944,14 @@ class GoogleDriveProvider(
 
     private class UnauthorizedTokenException : RuntimeException()
     private class DownloadSizeLimitExceededException : RuntimeException()
+    private class DownloadCancelledException : RuntimeException()
+    private class DriveQuotaExceededException : RuntimeException()
+    private class DriveApiException(message: String) : RuntimeException(message)
 
     companion object {
         const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
         const val MAX_DOWNLOAD_BYTES: Long = 50L * 1024L * 1024L // 50 MB
+        const val MAX_JSON_DOWNLOAD_BYTES: Long = 10L * 1024L * 1024L // 10 MB
         private const val DRIVE_FILES_ENDPOINT = "https://www.googleapis.com/drive/v3/files"
         private const val DRIVE_UPLOAD_ENDPOINT = "https://www.googleapis.com/upload/drive/v3/files"
         private const val MIME_FOLDER = "application/vnd.google-apps.folder"

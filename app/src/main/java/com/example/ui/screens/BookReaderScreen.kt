@@ -4910,6 +4910,7 @@ private fun IosReaderAppearancePopover(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.BOOK_BROWN,
                         color = ReaderBrownPaper,
                         label = "Cổ điển",
                         labelInk = deepBlackInk,
@@ -4920,6 +4921,7 @@ private fun IosReaderAppearancePopover(
                         modifier = Modifier.weight(1f)
                     )
                     PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.WARM_CREAM,
                         color = ReaderCreamPaper,
                         label = "Vàng ấm",
                         labelInk = deepBlackInk,
@@ -4930,6 +4932,7 @@ private fun IosReaderAppearancePopover(
                         modifier = Modifier.weight(1f)
                     )
                     PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.PURE_WHITE,
                         color = ReaderWhitePaper,
                         label = "Ngà sáng",
                         labelInk = deepBlackInk,
@@ -4940,6 +4943,7 @@ private fun IosReaderAppearancePopover(
                         modifier = Modifier.weight(1f)
                     )
                     PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.DARK_NIGHT,
                         color = ReaderDarkPaper,
                         label = "Tối",
                         labelInk = ReaderDarkInk,
@@ -4951,38 +4955,41 @@ private fun IosReaderAppearancePopover(
                     )
                 }
 
-                // Các tông màu giấy trơn bổ sung (loại bỏ hoàn toàn hoa văn / ảnh nền)
+                // Các mẫu chất liệu giấy thật vẽ Canvas lưu đệm ImageBitmap
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PaperSwatchSquareCard(
-                        color = Color(0xFFE2D3B8),
+                        theme = ReaderPaperTheme.OLD_BOOK_PAPER,
+                        color = Color(0xFFE5D7BD),
                         label = "Giấy cũ",
                         labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.OLD_BOOK_PAPER,
-                        contentDescription = "Nền màu giấy cũ trơn",
+                        contentDescription = "Nền chất liệu giấy cũ",
                         tag = "paper_theme_old_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.OLD_BOOK_PAPER) },
                         modifier = Modifier.weight(1f)
                     )
                     PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.YELLOWED_BOOK_PAPER,
                         color = Color(0xFFECE3CE),
                         label = "Ngả vàng",
                         labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.YELLOWED_BOOK_PAPER,
-                        contentDescription = "Nền màu ngả vàng trơn",
+                        contentDescription = "Nền chất liệu ngả vàng",
                         tag = "paper_theme_yellowed_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.YELLOWED_BOOK_PAPER) },
                         modifier = Modifier.weight(1f)
                     )
                     PaperSwatchSquareCard(
-                        color = Color(0xFFD9BE8C),
+                        theme = ReaderPaperTheme.AGED_BOOK_PAPER,
+                        color = Color(0xFFDDC494),
                         label = "Sách tuổi",
                         labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.AGED_BOOK_PAPER,
-                        contentDescription = "Nền màu sách tuổi trơn",
+                        contentDescription = "Nền chất liệu sách tuổi",
                         tag = "paper_theme_aged_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.AGED_BOOK_PAPER) },
                         modifier = Modifier.weight(1f)
@@ -4995,31 +5002,34 @@ private fun IosReaderAppearancePopover(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PaperSwatchSquareCard(
-                        color = Color(0xFFF2EBDC),
+                        theme = ReaderPaperTheme.MULBERRY_BOOK_PAPER,
+                        color = Color(0xFFF5F0E4),
                         label = "Dâu tằm",
                         labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.MULBERRY_BOOK_PAPER,
-                        contentDescription = "Nền màu dâu tằm trơn",
+                        contentDescription = "Nền chất liệu giấy dâu tằm",
                         tag = "paper_theme_mulberry_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
                         modifier = Modifier.weight(1f)
                     )
                     PaperSwatchSquareCard(
-                        color = Color(0xFFDFD2B8),
+                        theme = ReaderPaperTheme.VINTAGE_FLORAL,
+                        color = Color(0xFFE3D7BF),
                         label = "Kem cổ",
                         labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
-                        contentDescription = "Nền màu kem cổ trơn",
+                        contentDescription = "Nền chất liệu kem cổ",
                         tag = "paper_theme_vintage_floral",
                         onClick = { onSelectTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
                         modifier = Modifier.weight(1f)
                     )
                     PaperSwatchSquareCard(
-                        color = Color(0xFFDDC397),
+                        theme = ReaderPaperTheme.ANTIQUE_PARCHMENT,
+                        color = Color(0xFFE0C89E),
                         label = "Sách cổ",
                         labelInk = deepBlackInk,
                         selected = prefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
-                        contentDescription = "Nền màu sách cổ trơn",
+                        contentDescription = "Nền chất liệu sách cổ",
                         tag = "paper_theme_antique_parchment",
                         onClick = { onSelectTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
                         modifier = Modifier.weight(1f)
@@ -5260,6 +5270,7 @@ private fun PopoverSliderStepperControl(
 
 @Composable
 private fun PaperSwatchSquareCard(
+    theme: ReaderPaperTheme,
     color: Color,
     label: String,
     labelInk: Color,
@@ -5283,37 +5294,47 @@ private fun PaperSwatchSquareCard(
             .testTag(tag)
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 3.dp),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(IosGreen)
-                        .border(1.2.dp, NeoInkLight, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = contentDescription,
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
+            com.example.ui.components.PaperThemeTextureBackdrop(
+                theme = theme,
+                isSwatch = true,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(IosGreen)
+                            .border(1.2.dp, NeoInkLight, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = contentDescription,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = label,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = labelInk,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else {
-                Text(
-                    text = label,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = labelInk,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

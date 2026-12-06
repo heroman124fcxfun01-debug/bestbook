@@ -75,6 +75,7 @@ import com.example.service.WdeScraperForegroundService
 import com.example.sync.CloudProviderType
 import com.example.ui.BookLibraryViewModel
 import com.example.ui.CloudSyncViewModel
+import com.example.ui.PendingGoogleDriveAction
 import com.example.ui.LibraryImportFlowState
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppMainTab
@@ -609,10 +610,36 @@ private fun EpubCleanNavHost(
     // ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
 
     // Google Sign-In ActivityResult launcher for Google Drive (`drive.file` non-sensitive scope)
+    var pendingGoogleDriveAction by remember { mutableStateOf<PendingGoogleDriveAction?>(null) }
     val googleDriveSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = { result ->
-            cloudSyncViewModel.onGoogleSignInActivityResult(result.data)
+            val pending = pendingGoogleDriveAction
+            pendingGoogleDriveAction = null
+            cloudSyncViewModel.onGoogleSignInActivityResult(
+                data = result.data,
+                onSignInSucceeded = {
+                    when (pending) {
+                        PendingGoogleDriveAction.SYNC_BOOKS_AND_DATA -> {
+                            cloudSyncViewModel.syncGoogleDriveBooksAndData(
+                                onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                            )
+                        }
+                        PendingGoogleDriveAction.SAVE_JSON_TO_DRIVE -> {
+                            cloudSyncViewModel.backupAppDataJsonToGoogleDrive()
+                        }
+                        PendingGoogleDriveAction.LOAD_JSON_FROM_DRIVE -> {
+                            cloudSyncViewModel.restoreLatestAppDataJsonFromGoogleDrive(
+                                onDataRestored = {
+                                    libraryViewModel.refreshLibrary()
+                                    libraryViewModel.refreshVieNeuAssetsAndStatus()
+                                }
+                            )
+                        }
+                        null -> Unit
+                    }
+                }
+            )
         }
     )
 
@@ -1086,6 +1113,22 @@ private fun EpubCleanNavHost(
                             },
                             onDismissCompleted = {
                                 WdeScraperEngine.dismissBannerOrCompleted()
+                            },
+                            onResumeCheckpoint = {
+                                val runInBg = wdeState.pendingCheckpoint?.config?.runInBackground == true
+                                WdeScraperEngine.resumeFromCheckpoint(context)
+                                if (!runInBg) {
+                                    navController.navigate(ROUTE_WDE_BROWSER) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onSaveCheckpointNow = {
+                                WdeScraperEngine.openSaveDialogFromCheckpoint(context)
+                                showGlobalWdeSaveDialog = true
+                            },
+                            onDiscardCheckpoint = {
+                                WdeScraperEngine.discardPendingCheckpoint(context)
                             }
                         )
                     }
@@ -1122,14 +1165,23 @@ private fun EpubCleanNavHost(
                 audioPlaybackState = audioPlaybackState,
                 onBackClick = { chapIdx, paraIdx ->
                     libraryViewModel.saveReadingProgress(chapIdx, paraIdx)
+                    cloudSyncViewModel.onReaderExitedBook(
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
                     navController.popBackStack()
                 },
                 onSelectChapter = { chapIdx, startPara, continueAudio ->
                     libraryViewModel.selectChapter(chapIdx, startPara, continueAudio)
+                    cloudSyncViewModel.onReadingPositionChanged(
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
                 },
                 onConsumeAutoContinueAudio = { libraryViewModel.consumeAutoContinueAudioFlag() },
                 onSaveProgress = { chapIdx, paraIdx ->
                     libraryViewModel.saveReadingProgress(chapIdx, paraIdx)
+                    cloudSyncViewModel.onReadingPositionChanged(
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
                 },
                 onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
                 onSelectFontWeight = { weight -> libraryViewModel.selectReaderFontWeight(weight) },
@@ -1371,10 +1423,14 @@ private fun EpubCleanNavHost(
                 uiState = cloudSyncState,
                 onBack = { navController.popBackStack() },
                 onSignInGoogleDrive = {
+                    pendingGoogleDriveAction = null
                     googleDriveSignInLauncher.launch(cloudSyncViewModel.buildGoogleSignInIntent())
                 },
                 onTestGoogleDrive = { cloudSyncViewModel.testGoogleDriveConnection() },
-                onDisconnectGoogleDrive = { cloudSyncViewModel.disconnectGoogleDrive() },
+                onDisconnectGoogleDrive = {
+                    pendingGoogleDriveAction = null
+                    cloudSyncViewModel.disconnectGoogleDrive()
+                },
                 onSignInDropbox = { cloudSyncViewModel.startDropboxSignIn(context) },
                 onTestDropbox = { cloudSyncViewModel.testDropboxConnection() },
                 onDisconnectDropbox = { cloudSyncViewModel.disconnectDropbox() },
@@ -1407,16 +1463,71 @@ private fun EpubCleanNavHost(
                 onImportBackupFromDevice = {
                     backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
                 },
+                onSyncGoogleDriveBooksAndData = {
+                    if (cloudSyncState.googleDriveConnected) {
+                        cloudSyncViewModel.syncGoogleDriveBooksAndData(
+                            onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                        )
+                    } else {
+                        pendingGoogleDriveAction = PendingGoogleDriveAction.SYNC_BOOKS_AND_DATA
+                        googleDriveSignInLauncher.launch(cloudSyncViewModel.buildGoogleSignInIntent())
+                    }
+                },
                 onBackupJsonToGoogleDrive = {
-                    cloudSyncViewModel.backupAppDataJsonToGoogleDrive()
+                    if (cloudSyncState.googleDriveConnected) {
+                        cloudSyncViewModel.backupAppDataJsonToGoogleDrive()
+                    } else {
+                        pendingGoogleDriveAction = PendingGoogleDriveAction.SAVE_JSON_TO_DRIVE
+                        googleDriveSignInLauncher.launch(cloudSyncViewModel.buildGoogleSignInIntent())
+                    }
                 },
                 onRestoreJsonFromGoogleDrive = {
-                    cloudSyncViewModel.restoreLatestAppDataJsonFromGoogleDrive(
-                        onDataRestored = {
-                            libraryViewModel.refreshLibrary()
-                            libraryViewModel.refreshVieNeuAssetsAndStatus()
-                        }
+                    if (cloudSyncState.googleDriveConnected) {
+                        cloudSyncViewModel.restoreLatestAppDataJsonFromGoogleDrive(
+                            onDataRestored = {
+                                libraryViewModel.refreshLibrary()
+                                libraryViewModel.refreshVieNeuAssetsAndStatus()
+                            }
+                        )
+                    } else {
+                        pendingGoogleDriveAction = PendingGoogleDriveAction.LOAD_JSON_FROM_DRIVE
+                        googleDriveSignInLauncher.launch(cloudSyncViewModel.buildGoogleSignInIntent())
+                    }
+                },
+                onSyncBookTifloPositions = {
+                    cloudSyncViewModel.syncReadingPositionsManual(
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
                     )
+                },
+                onToggleAutoSyncPosition = { enabled ->
+                    cloudSyncViewModel.setAutoSyncReadingPosition(enabled)
+                },
+                onResolvePositionConflicts = { choices ->
+                    cloudSyncViewModel.resolveReadingPositionConflicts(
+                        choices = choices,
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
+                },
+                onDismissPositionConflicts = {
+                    cloudSyncViewModel.dismissReadingPositionConflicts()
+                },
+                onRefreshLocalCollections = {
+                    cloudSyncViewModel.refreshLocalCollections()
+                },
+                onUploadCollections = { selectedIds ->
+                    cloudSyncViewModel.uploadCollectionsToDrive(selectedIds)
+                },
+                onLoadRemoteCollections = {
+                    cloudSyncViewModel.loadRemoteCollectionsFromDrive()
+                },
+                onDownloadCollections = { selectedCollections ->
+                    cloudSyncViewModel.downloadCollectionsFromDrive(
+                        selectedCollections = selectedCollections,
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
+                },
+                onCancelCollectionTransfer = {
+                    cloudSyncViewModel.cancelActiveCollectionTransfer()
                 }
             )
         }

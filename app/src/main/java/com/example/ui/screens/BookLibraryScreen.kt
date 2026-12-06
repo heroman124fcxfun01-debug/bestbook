@@ -92,6 +92,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,12 +100,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -114,9 +117,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.data.BookCollection
 import com.example.data.LibraryBook
 import com.example.data.LibraryManager
@@ -157,6 +162,7 @@ import com.example.ui.theme.LibraryCoralSoft
 import com.example.ui.theme.LibraryCoralText
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoInkLight
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class LibraryFilterMode(val label: String) {
@@ -253,7 +259,6 @@ fun BookLibraryScreen(
     val surfaceColor = MaterialTheme.colorScheme.surface
     val subtleBorder = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E7EB)
     val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFF3F4F6)
-    val pillTrackColor = if (isDark) Color(0xFF1C1C1E) else Color(0xFFF3F4F6)
 
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(LibraryFilterMode.BOOKS) }
@@ -780,174 +785,10 @@ fun BookLibraryScreen(
 
                 Spacer(modifier = Modifier.height(9.dp))
 
-                // 4. Two Rows of Swiss Neo-Brutalist Inked Pill Filter Chips
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val isVaultSelected = activeFilter == LibraryFilterMode.BOOK_VAULT
-                    val vaultInteraction = remember { MutableInteractionSource() }
-                    val vaultPressed by vaultInteraction.collectIsPressedAsState()
-                    val vaultPressScale by animateFloatAsState(
-                        targetValue = if (vaultPressed) 0.95f else 1f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-                        label = "vault_chip_scale"
-                    )
-                    val vaultShiftDp by animateDpAsState(
-                        targetValue = if (vaultPressed) 1.8.dp else 0.dp,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 560f),
-                        label = "vault_chip_shift"
-                    )
-                    val vaultDensity = LocalDensity.current
-
-                    if (isVaultSelected) {
-                        Box(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .graphicsLayer {
-                                    scaleX = vaultPressScale
-                                    scaleY = vaultPressScale
-                                    val px = with(vaultDensity) { vaultShiftDp.toPx() }
-                                    translationX = px
-                                    translationY = px
-                                }
-                                .testTag("library_chip_book_vault")
-                        ) {
-                            NeoLiquidGlassDropletPill(
-                                borderColor = neoInkBorderColor(),
-                                shadowColor = neoHardShadowColor(),
-                                borderWidth = 1.5.dp,
-                                shadowOffset = 2.5.dp,
-                                tintColor = IosOrange,
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .clickable(
-                                        interactionSource = vaultInteraction,
-                                        indication = null,
-                                        onClick = { activeFilter = LibraryFilterMode.BOOK_VAULT }
-                                    )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Cloud,
-                                        contentDescription = null,
-                                        tint = NeoInkLight,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Kho sách",
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = NeoInkLight,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    if (visibleDuplicateGroups.isNotEmpty()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(NeoInkLight)
-                                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "${visibleDuplicateGroups.size}",
-                                                fontSize = 10.sp,
-                                                lineHeight = 11.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        NeoBrutalistPressBox(
-                            onClick = { activeFilter = LibraryFilterMode.BOOK_VAULT },
-                            isPill = true,
-                            shadowOffset = 2.5.dp,
-                            pressDepth = 1.8.dp,
-                            containerColor = neoPaperSurfaceColor(),
-                            modifier = Modifier
-                                .height(36.dp)
-                                .testTag("library_chip_book_vault")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Cloud,
-                                    contentDescription = null,
-                                    tint = LibraryCloudAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Kho sách",
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                if (visibleDuplicateGroups.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFC82834))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "${visibleDuplicateGroups.size}",
-                                            fontSize = 10.sp,
-                                            lineHeight = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    ConnectedFilterPillGroup(
-                        items = listOf(
-                            LibraryFilterMode.BOOKS,
-                            LibraryFilterMode.AUTHORS,
-                            LibraryFilterMode.SERIES
-                        ),
-                        selected = activeFilter,
-                        trackColor = pillTrackColor,
-                        onSelect = { activeFilter = it },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(7.dp))
-
-                // Row 2: Connected group ["Thể loại", "Định dạng", "Sưu tập"]
-                ConnectedFilterPillGroup(
-                    items = listOf(
-                        LibraryFilterMode.GENRES,
-                        LibraryFilterMode.FORMATS,
-                        LibraryFilterMode.COLLECTIONS
-                    ),
+                // 4. Two Rows of Swiss Neo-Brutalist Inked Pill Filter Chips (Unified 3-Layer Sliding Droplet)
+                LibraryTwoRowFilterBar(
                     selected = activeFilter,
-                    trackColor = pillTrackColor,
+                    duplicateGroupCount = visibleDuplicateGroups.size,
                     onSelect = { activeFilter = it },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1651,50 +1492,186 @@ private fun LibraryHeaderPillActionIcon(
 }
 
 @Composable
-private fun ConnectedFilterPillGroup(
-    items: List<LibraryFilterMode>,
+private fun LibraryTwoRowFilterBar(
     selected: LibraryFilterMode,
-    trackColor: Color,
+    duplicateGroupCount: Int,
     onSelect: (LibraryFilterMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    val selectedIdx = items.indexOf(selected)
+    val density = LocalDensity.current
     val ink = neoInkBorderColor()
     val hardShadow = neoHardShadowColor()
-    var lastValidIdx by remember { mutableStateOf(selectedIdx.coerceAtLeast(0)) }
-    if (selectedIdx >= 0) {
-        lastValidIdx = selectedIdx
+    val vaultShellColor = neoPaperSurfaceColor()
+    val trackShellColor = neoSecondaryPaperColor()
+
+    val row1GroupItems = remember {
+        listOf(
+            LibraryFilterMode.BOOKS,
+            LibraryFilterMode.AUTHORS,
+            LibraryFilterMode.SERIES
+        )
+    }
+    val row2GroupItems = remember {
+        listOf(
+            LibraryFilterMode.GENRES,
+            LibraryFilterMode.FORMATS,
+            LibraryFilterMode.COLLECTIONS
+        )
+    }
+
+    var parentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val tabCoords = remember { mutableMapOf<LibraryFilterMode, LayoutCoordinates>() }
+    val shellCoords = remember { mutableMapOf<Int, LayoutCoordinates>() }
+    val tabBounds = remember { mutableStateMapOf<LibraryFilterMode, Rect>() }
+    val shellBounds = remember { mutableStateMapOf<Int, Rect>() }
+
+    fun updateTabRect(mode: LibraryFilterMode, coords: LayoutCoordinates) {
+        if (!coords.isAttached) return
+        tabCoords[mode] = coords
+        val parent = parentCoords
+        val rect = if (parent != null && parent.isAttached) {
+            parent.localBoundingBoxOf(coords, clipBounds = false)
+        } else {
+            return
+        }
+        if (rect.width <= 0f || rect.height <= 0f) return
+        val prev = tabBounds[mode]
+        if (prev == null ||
+            abs(prev.left - rect.left) > 0.5f ||
+            abs(prev.top - rect.top) > 0.5f ||
+            abs(prev.width - rect.width) > 0.5f ||
+            abs(prev.height - rect.height) > 0.5f
+        ) {
+            tabBounds[mode] = rect
+        }
+    }
+
+    fun updateShellRect(shellIndex: Int, coords: LayoutCoordinates) {
+        if (!coords.isAttached) return
+        shellCoords[shellIndex] = coords
+        val parent = parentCoords
+        val rect = if (parent != null && parent.isAttached) {
+            parent.localBoundingBoxOf(coords, clipBounds = false)
+        } else {
+            return
+        }
+        if (rect.width <= 0f || rect.height <= 0f) return
+        val prev = shellBounds[shellIndex]
+        if (prev == null ||
+            abs(prev.left - rect.left) > 0.5f ||
+            abs(prev.top - rect.top) > 0.5f ||
+            abs(prev.width - rect.width) > 0.5f ||
+            abs(prev.height - rect.height) > 0.5f
+        ) {
+            shellBounds[shellIndex] = rect
+        }
     }
 
     Box(
-        modifier = modifier
-            .padding(end = 2.5.dp, bottom = 2.5.dp)
-            .height(34.dp)
-            .neoHardOffsetShadow(cornerRadius = 999.dp, offsetX = 2.5.dp, offsetY = 2.5.dp)
-            .clip(RoundedCornerShape(50))
-            .background(neoSecondaryPaperColor())
-            .border(width = 1.5.dp, color = ink, shape = RoundedCornerShape(50))
-            .padding(2.5.dp)
+        modifier = modifier.onGloballyPositioned { containerCoords ->
+            if (!containerCoords.isAttached) return@onGloballyPositioned
+            parentCoords = containerCoords
+            tabCoords.forEach { (mode, childCoords) ->
+                if (childCoords.isAttached) {
+                    val rect = containerCoords.localBoundingBoxOf(childCoords, clipBounds = false)
+                    if (rect.width > 0f && rect.height > 0f) {
+                        val prev = tabBounds[mode]
+                        if (prev == null ||
+                            abs(prev.left - rect.left) > 0.5f ||
+                            abs(prev.top - rect.top) > 0.5f ||
+                            abs(prev.width - rect.width) > 0.5f ||
+                            abs(prev.height - rect.height) > 0.5f
+                        ) {
+                            tabBounds[mode] = rect
+                        }
+                    }
+                }
+            }
+            shellCoords.forEach { (idx, childCoords) ->
+                if (childCoords.isAttached) {
+                    val rect = containerCoords.localBoundingBoxOf(childCoords, clipBounds = false)
+                    if (rect.width > 0f && rect.height > 0f) {
+                        val prev = shellBounds[idx]
+                        if (prev == null ||
+                            abs(prev.left - rect.left) > 0.5f ||
+                            abs(prev.top - rect.top) > 0.5f ||
+                            abs(prev.width - rect.width) > 0.5f ||
+                            abs(prev.height - rect.height) > 0.5f
+                        ) {
+                            shellBounds[idx] = rect
+                        }
+                    }
+                }
+            }
+        }
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val segWidth = maxWidth / items.size.coerceAtLeast(1)
-            val animatedOffset by animateDpAsState(
-                targetValue = segWidth * lastValidIdx,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = 380f
-                ),
-                label = "filter_thumb_slide"
-            )
-            AnimatedVisibility(
-                visible = selectedIdx >= 0,
-                enter = fadeIn(tween(140)) + scaleIn(
-                    initialScale = 0.88f,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 400f)
-                ),
-                exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.88f)
-            ) {
+        // LỚP 1 (Dưới cùng): Khung vỏ viên thuốc, viền đen và bóng đổ khối nổi của cả 2 hàng tab
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .zIndex(0f)
+        ) {
+            for (shellIdx in 0..2) {
+                val rect = shellBounds[shellIdx] ?: continue
+                val shellFill = if (shellIdx == 0) vaultShellColor else trackShellColor
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(rect.left.roundToInt(), rect.top.roundToInt())
+                        }
+                        .size(
+                            width = with(density) { rect.width.coerceAtLeast(1f).toDp() },
+                            height = with(density) { rect.height.coerceAtLeast(1f).toDp() }
+                        )
+                        .neoHardOffsetShadow(
+                            cornerRadius = 999.dp,
+                            offsetX = 2.5.dp,
+                            offsetY = 2.5.dp,
+                            shadowColor = hardShadow
+                        )
+                        .clip(RoundedCornerShape(50))
+                        .background(shellFill)
+                        .border(width = 1.5.dp, color = ink, shape = RoundedCornerShape(50))
+                )
+            }
+        }
+
+        // LỚP 2 (Ở giữa): Duy nhất 1 viên giọt nước trong suốt nổi khối nội suy đồng thời (X, Y, Rộng, Cao)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .zIndex(1f)
+        ) {
+            val targetRect = tabBounds[selected]
+            if (targetRect != null) {
+                val dropletSpring = remember {
+                    spring<Float>(
+                        dampingRatio = 0.82f,
+                        stiffness = 420f
+                    )
+                }
+                val animLeft by animateFloatAsState(
+                    targetValue = targetRect.left,
+                    animationSpec = dropletSpring,
+                    label = "library_filter_droplet_left"
+                )
+                val animTop by animateFloatAsState(
+                    targetValue = targetRect.top,
+                    animationSpec = dropletSpring,
+                    label = "library_filter_droplet_top"
+                )
+                val animWidth by animateFloatAsState(
+                    targetValue = targetRect.width,
+                    animationSpec = dropletSpring,
+                    label = "library_filter_droplet_width"
+                )
+                val animHeight by animateFloatAsState(
+                    targetValue = targetRect.height,
+                    animationSpec = dropletSpring,
+                    label = "library_filter_droplet_height"
+                )
+
                 NeoLiquidGlassDropletPill(
                     borderColor = if (isDark) NeoInkLight else ink,
                     shadowColor = hardShadow,
@@ -1702,65 +1679,231 @@ private fun ConnectedFilterPillGroup(
                     shadowOffset = 1.2.dp,
                     tintColor = IosOrange,
                     modifier = Modifier
-                        .offset(x = animatedOffset)
-                        .width(segWidth)
-                        .fillMaxHeight()
+                        .offset {
+                            IntOffset(animLeft.roundToInt(), animTop.roundToInt())
+                        }
+                        .size(
+                            width = with(density) { animWidth.coerceAtLeast(1f).toDp() },
+                            height = with(density) { animHeight.coerceAtLeast(1f).toDp() }
+                        )
                 )
             }
+        }
 
+        // LỚP 3 (Trên cùng): Lớp chữ, biểu tượng và vùng nhận sự kiện bấm của cả 2 hàng tab
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(2f)
+        ) {
+            // Row 1: ["Kho sách"] + ["Sách", "Tác giả", "Bộ sách"]
             Row(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items.forEach { mode ->
-                    val isSelected = mode == selected
-                    val textColor by animateColorAsState(
-                        targetValue = if (isSelected) {
-                            NeoInkLight
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = tween(150),
-                        label = "filter_text_${mode.name}"
-                    )
-                    val segInteraction = remember { MutableInteractionSource() }
-                    val segPressed by segInteraction.collectIsPressedAsState()
-                    val segScale by animateFloatAsState(
-                        targetValue = if (segPressed) 0.95f else 1f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-                        label = "filter_seg_scale_${mode.name}"
-                    )
+                val isVaultSelected = selected == LibraryFilterMode.BOOK_VAULT
+                val vaultInteraction = remember { MutableInteractionSource() }
+                val vaultPressed by vaultInteraction.collectIsPressedAsState()
+                val vaultScale by animateFloatAsState(
+                    targetValue = if (vaultPressed) 0.95f else 1f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                    label = "vault_chip_scale"
+                )
+                val vaultIconTint by animateColorAsState(
+                    targetValue = if (isVaultSelected) NeoInkLight else LibraryCloudAccent,
+                    animationSpec = tween(150),
+                    label = "vault_icon_tint"
+                )
+                val vaultTextColor by animateColorAsState(
+                    targetValue = if (isVaultSelected) {
+                        NeoInkLight
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    animationSpec = tween(150),
+                    label = "vault_text_color"
+                )
+                val vaultBadgeColor by animateColorAsState(
+                    targetValue = if (isVaultSelected) NeoInkLight else Color(0xFFC82834),
+                    animationSpec = tween(150),
+                    label = "vault_badge_color"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .padding(end = 2.5.dp, bottom = 2.5.dp)
+                        .height(34.dp)
+                        .onGloballyPositioned { coords -> updateShellRect(0, coords) }
+                        .padding(2.5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
                             .fillMaxHeight()
-                            .graphicsLayer {
-                                scaleX = segScale
-                                scaleY = segScale
+                            .onGloballyPositioned { coords ->
+                                updateTabRect(LibraryFilterMode.BOOK_VAULT, coords)
                             }
                             .clip(RoundedCornerShape(50))
                             .clickable(
-                                interactionSource = segInteraction,
+                                interactionSource = vaultInteraction,
                                 indication = null,
-                                onClick = { onSelect(mode) }
+                                onClick = { onSelect(LibraryFilterMode.BOOK_VAULT) }
                             )
-                            .testTag("library_chip_${mode.name.lowercase()}"),
+                            .testTag("library_chip_book_vault"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = mode.label,
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = textColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                        Row(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = vaultScale
+                                    scaleY = vaultScale
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cloud,
+                                contentDescription = null,
+                                tint = vaultIconTint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = LibraryFilterMode.BOOK_VAULT.label,
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = if (isVaultSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                                color = vaultTextColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (duplicateGroupCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(vaultBadgeColor)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$duplicateGroupCount",
+                                        fontSize = 10.sp,
+                                        lineHeight = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Connected group slots: ["Sách", "Tác giả", "Bộ sách"]
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 2.5.dp, bottom = 2.5.dp)
+                        .height(34.dp)
+                        .onGloballyPositioned { coords -> updateShellRect(1, coords) }
+                        .padding(2.5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    row1GroupItems.forEach { mode ->
+                        LibraryFilterTabSlot(
+                            mode = mode,
+                            isSelected = mode == selected,
+                            onSelect = onSelect,
+                            onMeasured = { coords -> updateTabRect(mode, coords) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
                         )
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(7.dp))
+
+            // Row 2: Connected group slots ["Thể loại", "Định dạng", "Sưu tập"]
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 2.5.dp, bottom = 2.5.dp)
+                    .height(34.dp)
+                    .onGloballyPositioned { coords -> updateShellRect(2, coords) }
+                    .padding(2.5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                row2GroupItems.forEach { mode ->
+                    LibraryFilterTabSlot(
+                        mode = mode,
+                        isSelected = mode == selected,
+                        onSelect = onSelect,
+                        onMeasured = { coords -> updateTabRect(mode, coords) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun LibraryFilterTabSlot(
+    mode: LibraryFilterMode,
+    isSelected: Boolean,
+    onSelect: (LibraryFilterMode) -> Unit,
+    onMeasured: (LayoutCoordinates) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val textColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            NeoInkLight
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(150),
+        label = "filter_text_${mode.name}"
+    )
+    val segInteraction = remember { MutableInteractionSource() }
+    val segPressed by segInteraction.collectIsPressedAsState()
+    val segScale by animateFloatAsState(
+        targetValue = if (segPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "filter_seg_scale_${mode.name}"
+    )
+
+    Box(
+        modifier = modifier
+            .onGloballyPositioned(onMeasured)
+            .clip(RoundedCornerShape(50))
+            .clickable(
+                interactionSource = segInteraction,
+                indication = null,
+                onClick = { onSelect(mode) }
+            )
+            .testTag("library_chip_${mode.name.lowercase()}"),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = mode.label,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
+            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.graphicsLayer {
+                scaleX = segScale
+                scaleY = segScale
+            }
+        )
     }
 }
 

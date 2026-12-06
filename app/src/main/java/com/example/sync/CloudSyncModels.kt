@@ -14,6 +14,10 @@ import java.util.TimeZone
 object CloudSyncConstants {
     const val SYNC_FOLDER_NAME = "MyBookReader_Sync"
     const val PROGRESS_FILE_NAME = "reading_progress.json"
+    const val BOOKTIFLO_ROOT_FOLDER = "BookTiflo"
+    const val BOOKTIFLO_COLLECTIONS_FOLDER = "Bộ sưu tập"
+    const val BOOKTIFLO_POSITIONS_FILE = "reading_positions.json"
+    const val COLLECTION_MANIFEST_FILE = "manifest.json"
 }
 
 enum class CloudProviderType(val storageKey: String, val displayName: String) {
@@ -36,7 +40,9 @@ data class CloudFileItem(
     val name: String,
     val modifiedTime: Long,
     val sizeBytes: Long = 0L,
-    val remoteId: String? = null
+    val remoteId: String? = null,
+    val md5Checksum: String? = null,
+    val isFolder: Boolean = false
 )
 
 /**

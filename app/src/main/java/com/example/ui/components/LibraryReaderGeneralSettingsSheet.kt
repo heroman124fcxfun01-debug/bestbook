@@ -662,12 +662,13 @@ fun LibraryReaderGeneralSettingsSheet(
                             onOverlayDarkChange = onSetCustomPaperBgOverlayDark
                         )
 
-                        // Hàng 1 màu giấy cơ bản
+                        // Hàng 1 chất liệu giấy hạt mịn & nền tối
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.BOOK_BROWN,
                                 color = ReaderBrownPaper,
                                 label = "Cổ điển",
                                 labelInk = deepBlackInk,
@@ -680,6 +681,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.WARM_CREAM,
                                 color = ReaderCreamPaper,
                                 label = "Vàng ấm",
                                 labelInk = deepBlackInk,
@@ -692,6 +694,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.PURE_WHITE,
                                 color = ReaderWhitePaper,
                                 label = "Ngà sáng",
                                 labelInk = deepBlackInk,
@@ -704,6 +707,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.DARK_NIGHT,
                                 color = ReaderDarkPaper,
                                 label = "Tối",
                                 labelInk = ReaderDarkInk,
@@ -717,13 +721,14 @@ fun LibraryReaderGeneralSettingsSheet(
                             )
                         }
 
-                        // Hàng 2 tông màu giấy trơn
+                        // Hàng 2 chất liệu giấy cổ & ngả vàng
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             GeneralPaperSwatchCard(
-                                color = Color(0xFFE2D3B8),
+                                theme = ReaderPaperTheme.OLD_BOOK_PAPER,
+                                color = Color(0xFFE5D7BD),
                                 label = "Giấy cũ",
                                 labelInk = deepBlackInk,
                                 selected = readerPrefs.paperTheme == ReaderPaperTheme.OLD_BOOK_PAPER,
@@ -735,6 +740,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.YELLOWED_BOOK_PAPER,
                                 color = Color(0xFFECE3CE),
                                 label = "Ngả vàng",
                                 labelInk = deepBlackInk,
@@ -747,7 +753,8 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GeneralPaperSwatchCard(
-                                color = Color(0xFFD9BE8C),
+                                theme = ReaderPaperTheme.AGED_BOOK_PAPER,
+                                color = Color(0xFFDDC494),
                                 label = "Sách tuổi",
                                 labelInk = deepBlackInk,
                                 selected = readerPrefs.paperTheme == ReaderPaperTheme.AGED_BOOK_PAPER,
@@ -760,13 +767,14 @@ fun LibraryReaderGeneralSettingsSheet(
                             )
                         }
 
-                        // Hàng 3 tông màu giấy trơn
+                        // Hàng 3 chất liệu giấy dâu tằm, kem cổ & sách cổ
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             GeneralPaperSwatchCard(
-                                color = Color(0xFFF2EBDC),
+                                theme = ReaderPaperTheme.MULBERRY_BOOK_PAPER,
+                                color = Color(0xFFF5F0E4),
                                 label = "Dâu tằm",
                                 labelInk = deepBlackInk,
                                 selected = readerPrefs.paperTheme == ReaderPaperTheme.MULBERRY_BOOK_PAPER,
@@ -778,7 +786,8 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GeneralPaperSwatchCard(
-                                color = Color(0xFFDFD2B8),
+                                theme = ReaderPaperTheme.VINTAGE_FLORAL,
+                                color = Color(0xFFE3D7BF),
                                 label = "Kem cổ",
                                 labelInk = deepBlackInk,
                                 selected = readerPrefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
@@ -790,7 +799,8 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GeneralPaperSwatchCard(
-                                color = Color(0xFFDDC397),
+                                theme = ReaderPaperTheme.ANTIQUE_PARCHMENT,
+                                color = Color(0xFFE0C89E),
                                 label = "Sách cổ",
                                 labelInk = deepBlackInk,
                                 selected = readerPrefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
@@ -1172,6 +1182,7 @@ private fun NeoSettingsBlockCard(
 
 @Composable
 private fun GeneralPaperSwatchCard(
+    theme: ReaderPaperTheme,
     color: Color,
     label: String,
     labelInk: Color,
@@ -1197,20 +1208,30 @@ private fun GeneralPaperSwatchCard(
             .testTag(tag)
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = label,
-                fontSize = 10.5.sp,
-                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
-                color = labelInk,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+            PaperThemeTextureBackdrop(
+                theme = theme,
+                isSwatch = true,
+                modifier = Modifier.fillMaxSize()
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                    color = labelInk,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

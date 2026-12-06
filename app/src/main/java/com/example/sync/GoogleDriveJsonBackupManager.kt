@@ -60,8 +60,8 @@ class GoogleDriveJsonBackupManager(
         }
 
         val now = System.currentTimeMillis()
-        val remoteFileName = buildJsonBackupFileName(now)
-        val tempFile = File(appContext.cacheDir, "gdrive_backup_$now.json")
+        val remoteFileName = CloudSyncConstants.PROGRESS_FILE_NAME
+        val tempFile = File(appContext.cacheDir, "gdrive_reading_progress_$now.json")
 
         try {
             // Bảo đảm thông số đọc/nghe hiện tại đã được lưu mới nhất vào SharedPreferences
@@ -120,6 +120,7 @@ class GoogleDriveJsonBackupManager(
             }
 
             val progressArray = JSONArray()
+            val compatBooksArray = JSONArray()
             for (entity in mergedProgressMap.values) {
                 progressArray.put(
                     JSONObject().apply {
@@ -133,6 +134,31 @@ class GoogleDriveJsonBackupManager(
                         put("timestamp", entity.timestamp)
                     }
                 )
+                val bookmarksArr = JSONArray()
+                for (bm in ReadingProgressPayload.parseBookmarksJson(entity.bookmarksJson)) {
+                    bookmarksArr.put(
+                        JSONObject().apply {
+                            put("id", bm.id)
+                            put("chapterIndex", bm.chapterIndex)
+                            put("paragraphIndex", bm.paragraphIndex)
+                            put("label", bm.label)
+                            put("note", bm.note)
+                            put("timestamp", bm.timestamp)
+                        }
+                    )
+                }
+                compatBooksArray.put(
+                    JSONObject().apply {
+                        put("md5", entity.bookMd5)
+                        put("bookMd5", entity.bookMd5)
+                        put("title", entity.title)
+                        put("currentPage", entity.currentPage)
+                        put("currentParagraphIndex", entity.currentParagraphIndex)
+                        put("totalPages", entity.totalPages)
+                        put("timestamp", entity.timestamp)
+                        put("bookmarks", bookmarksArr)
+                    }
+                )
             }
 
             // 3. Gom từ điển ghi nhớ lỗi CleanBook & từ điển sửa cách đọc (nếu tồn tại)
@@ -143,11 +169,14 @@ class GoogleDriveJsonBackupManager(
             val pronunciationRaw = readSafeJsonFile(pronunciationFile)
 
             val payload = JSONObject().apply {
+                put("version", JSON_BACKUP_FORMAT_VERSION)
                 put("formatVersion", JSON_BACKUP_FORMAT_VERSION)
-                put("appName", "BookFlux")
+                put("appName", "BookTiflo")
+                put("updatedAt", now)
                 put("createdAtMillis", now)
-                put("preferences", prefsRoot)
+                put("books", compatBooksArray)
                 put("readingProgress", progressArray)
+                put("preferences", prefsRoot)
                 if (!errorMemoryRaw.isNullOrBlank()) {
                     put("errorMemoryJson", errorMemoryRaw)
                 }
@@ -159,7 +188,22 @@ class GoogleDriveJsonBackupManager(
             tempFile.writeText(payload.toString(2), Charsets.UTF_8)
             val sizeBytes = tempFile.length()
 
-            val (uploaded, uploadMsg) = googleDriveProvider.uploadJsonBackupFile(tempFile, remoteFileName)
+            val (folderId, folderErr) = googleDriveProvider.ensureFolderPath(
+                listOf(CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER)
+            )
+            if (folderId.isNullOrBlank()) {
+                return@withContext GoogleDriveJsonBackupResult(
+                    success = false,
+                    message = folderErr ?: "Không thể mở thư mục ${CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER} trên Google Drive."
+                )
+            }
+
+            val (uploaded, uploadMsg) = googleDriveProvider.uploadOrUpdateFileInFolder(
+                folderId = folderId,
+                localFile = tempFile,
+                remoteFileName = remoteFileName,
+                contentMime = "application/json"
+            )
             if (!uploaded) {
                 return@withContext GoogleDriveJsonBackupResult(
                     success = false,
@@ -172,7 +216,7 @@ class GoogleDriveJsonBackupManager(
                 success = true,
                 fileName = remoteFileName,
                 sizeBytes = sizeBytes,
-                message = "Sao lưu lên Google Drive thành công ($remoteFileName • ${formatSizeText(sizeBytes)}): ${prefsRoot.length()} nhóm cài đặt, ${progressArray.length()} tiến độ sách."
+                message = "Đã lưu $remoteFileName vào ${CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER} (${formatSizeText(sizeBytes)}): ${progressArray.length()} tiến độ & dấu trang, ${prefsRoot.length()} nhóm cài đặt."
             )
         } catch (_: Throwable) {
             GoogleDriveJsonBackupResult(
@@ -192,18 +236,53 @@ class GoogleDriveJsonBackupManager(
             )
         }
 
-        val (latestFile, lookupError) = googleDriveProvider.findLatestJsonBackupFile(BACKUP_FILE_PREFIX)
+        // Ưu tiên tìm đúng tệp BookTiflo/reading_progress.json, hỗ trợ dự phòng tệp sao lưu cũ nếu có
+        var latestFile: CloudFileItem? = null
+        var lookupError: String? = null
+        val (bookTifloFolderId, folderErr) = googleDriveProvider.findFolderPath(
+            listOf(CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER)
+        )
+        if (folderErr != null) {
+            lookupError = folderErr
+        } else if (!bookTifloFolderId.isNullOrBlank()) {
+            val (exactFile, fileErr) = googleDriveProvider.findFileInFolder(
+                folderId = bookTifloFolderId,
+                remoteFileName = CloudSyncConstants.PROGRESS_FILE_NAME
+            )
+            latestFile = exactFile
+            if (fileErr != null) lookupError = fileErr
+        }
+        if (latestFile == null && lookupError == null) {
+            val (legacyFolderId, _) = googleDriveProvider.findFolderPath(
+                listOf(CloudSyncConstants.SYNC_FOLDER_NAME)
+            )
+            if (!legacyFolderId.isNullOrBlank()) {
+                val (legacyProgress, _) = googleDriveProvider.findFileInFolder(
+                    folderId = legacyFolderId,
+                    remoteFileName = CloudSyncConstants.PROGRESS_FILE_NAME
+                )
+                latestFile = legacyProgress
+            }
+        }
+        if (latestFile == null && lookupError == null) {
+            val (legacyBackup, backupErr) = googleDriveProvider.findLatestJsonBackupFile(BACKUP_FILE_PREFIX)
+            latestFile = legacyBackup
+            if (latestFile == null && backupErr != null) {
+                lookupError = "Không tìm thấy tệp ${CloudSyncConstants.PROGRESS_FILE_NAME} trong thư mục ${CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER} trên Google Drive."
+            }
+        }
+
         if (latestFile == null || latestFile.remoteId.isNullOrBlank()) {
             return@withContext GoogleDriveJsonRestoreResult(
                 success = false,
-                message = lookupError ?: "Không tìm thấy tệp sao lưu JSON nào trên Google Drive."
+                message = lookupError ?: "Không tìm thấy tệp ${CloudSyncConstants.PROGRESS_FILE_NAME} trên Google Drive."
             )
         }
 
         if (latestFile.sizeBytes > GoogleDriveProvider.MAX_DOWNLOAD_BYTES) {
             return@withContext GoogleDriveJsonRestoreResult(
                 success = false,
-                message = "Tệp sao lưu ${latestFile.name} vượt quá giới hạn dung lượng tối đa 50 MB."
+                message = "Tệp ${latestFile.name} vượt quá giới hạn dung lượng tối đa 50 MB."
             )
         }
 
@@ -223,30 +302,31 @@ class GoogleDriveJsonBackupManager(
             if (!tempFile.isFile || tempFile.length() <= 0L) {
                 return@withContext GoogleDriveJsonRestoreResult(
                     success = false,
-                    message = "Tệp sao lưu tải về từ Google Drive bị rỗng."
+                    message = "Tệp JSON tải về từ Google Drive bị rỗng."
                 )
             }
             if (tempFile.length() > GoogleDriveProvider.MAX_DOWNLOAD_BYTES) {
                 return@withContext GoogleDriveJsonRestoreResult(
                     success = false,
-                    message = "Tệp sao lưu vượt quá giới hạn dung lượng tối đa 50 MB."
+                    message = "Tệp JSON vượt quá giới hạn dung lượng tối đa 50 MB."
                 )
             }
 
             val root = runCatching { JSONObject(tempFile.readText(Charsets.UTF_8)) }.getOrNull()
                 ?: return@withContext GoogleDriveJsonRestoreResult(
                     success = false,
-                    message = "Tệp sao lưu trên Google Drive không đúng định dạng JSON hợp lệ."
+                    message = "Tệp trên Google Drive không đúng định dạng JSON hợp lệ."
                 )
 
             val hasValidSection = root.has("preferences") ||
                 root.has("readingProgress") ||
+                root.has("books") ||
                 root.has("errorMemoryJson") ||
                 root.has("pronunciationJson")
             if (!hasValidSection) {
                 return@withContext GoogleDriveJsonRestoreResult(
                     success = false,
-                    message = "Tệp JSON trên Google Drive không chứa dữ liệu sao lưu của ứng dụng."
+                    message = "Tệp JSON trên Google Drive không chứa dữ liệu tiến độ hoặc cài đặt của ứng dụng."
                 )
             }
 
@@ -277,8 +357,8 @@ class GoogleDriveJsonBackupManager(
                 runCatching { PronunciationDictionaryManager.reloadFromDisk(appContext) }
             }
 
-            // 3. Khôi phục tiến độ đọc & dấu trang vào Room DB và áp dụng cho sách đang có trong thư viện
-            val progressArr = root.optJSONArray("readingProgress")
+            // 3. Khôi phục tiến độ đọc & dấu trang/ghi chú vào Room DB và áp dụng cho sách đang có trong thư viện
+            val progressArr = root.optJSONArray("readingProgress") ?: root.optJSONArray("books")
             var restoredProgressCount = 0
             if (progressArr != null && progressArr.length() > 0) {
                 val (localBooks, _) = runCatching { libraryManager.loadLibraryIndex() }
@@ -293,14 +373,18 @@ class GoogleDriveJsonBackupManager(
 
                 for (i in 0 until progressArr.length()) {
                     val obj = progressArr.optJSONObject(i) ?: continue
-                    val md5 = obj.optString("bookMd5", "").trim()
+                    val md5 = obj.optString("bookMd5", "").ifBlank { obj.optString("md5", "") }.trim()
                     if (md5.isEmpty()) continue
                     val localBookId = obj.optString("localBookId", "").trim()
                     val matchedBook = localByMd5[md5] ?: localById[localBookId]
                     val currentPage = obj.optInt("currentPage", 0).coerceAtLeast(0)
                     val currentParagraph = obj.optInt("currentParagraphIndex", 0).coerceAtLeast(0)
                     val totalPages = obj.optInt("totalPages", 1).coerceAtLeast(1)
-                    val bookmarksJson = obj.optString("bookmarksJson", "[]")
+                    val bookmarksJson = if (obj.has("bookmarksJson")) {
+                        obj.optString("bookmarksJson", "[]")
+                    } else {
+                        obj.optJSONArray("bookmarks")?.toString() ?: "[]"
+                    }
                     val timestamp = obj.optLong("timestamp", 0L)
 
                     val entity = ReadingProgressEntity(
@@ -337,7 +421,7 @@ class GoogleDriveJsonBackupManager(
                 fileName = latestFile.name,
                 restoredPrefsGroups = restoredPrefsCount,
                 restoredProgressCount = restoredProgressCount,
-                message = "Khôi phục từ Google Drive thành công (${latestFile.name}): đã nạp $restoredPrefsCount nhóm cài đặt và $restoredProgressCount tiến độ sách."
+                message = "Đã tải và khôi phục ${latestFile.name} từ Google Drive: $restoredProgressCount tiến độ & ghi chú, $restoredPrefsCount nhóm cài đặt."
             )
         } catch (_: Throwable) {
             GoogleDriveJsonRestoreResult(

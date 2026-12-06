@@ -413,6 +413,42 @@ class SyncManager(
         )
     }
 
+    /**
+     * Unified Google Drive book & data sync inside `BookTiflo`:
+     * 1. Merges `reading_progress.json` between device and Google Drive.
+     * 2. Two-way syncs `.epub` / `.pdf` book files in `BookTiflo` (upload missing, download missing <= 50 MB).
+     * 3. Writes the full consolidated `reading_progress.json` (progress + bookmarks/notes + settings) back to `BookTiflo`.
+     */
+    suspend fun syncGoogleDriveBooksAndData(): FullSyncSummary {
+        if (!googleDriveProvider.isConnected()) {
+            val notSignedInMsg = "Vui lòng đăng nhập Google trước khi đồng bộ."
+            return FullSyncSummary(
+                success = false,
+                progressSummary = SyncProgressSummary(success = false, message = notSignedInMsg),
+                booksSummary = SyncBooksSummary(success = false, message = notSignedInMsg)
+            )
+        }
+        credentialStore.activeProvider = CloudProviderType.GOOGLE_DRIVE
+        val progress = syncProgress(providerOverride = googleDriveProvider)
+        val books = if (progress.success) {
+            syncBooks(providerOverride = googleDriveProvider)
+        } else {
+            SyncBooksSummary(
+                success = false,
+                message = "Bỏ qua đồng bộ tệp sách vì đồng bộ tiến độ thất bại."
+            )
+        }
+        if (progress.success && books.success) {
+            // Preserve preferences, bookmarks, notes, and dictionaries inside BookTiflo/reading_progress.json
+            runCatching { googleDriveJsonBackupManager.backupToGoogleDrive() }
+        }
+        return FullSyncSummary(
+            success = progress.success && books.success,
+            progressSummary = progress,
+            booksSummary = books
+        )
+    }
+
     // -------------------------------------------------------------------------
     // 3. Local & Cloud Full User-Data Backup / Restore (.zip)
     // -------------------------------------------------------------------------
@@ -479,6 +515,64 @@ class SyncManager(
 
     suspend fun restoreLatestAppDataJsonFromGoogleDrive(): GoogleDriveJsonRestoreResult {
         return googleDriveJsonBackupManager.restoreLatestFromGoogleDrive()
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. BookTiflo Google Drive Reading Position Sync & Collection Upload/Download
+    // -------------------------------------------------------------------------
+
+    private val bookTifloDriveSyncManager: BookTifloDriveSyncManager by lazy {
+        BookTifloDriveSyncManager(
+            context = appContext,
+            googleDriveProvider = googleDriveProvider,
+            credentialStore = credentialStore,
+            libraryManager = libraryManager,
+            progressDao = progressDao
+        )
+    }
+
+    var autoSyncReadingPositionEnabled: Boolean
+        get() = credentialStore.autoSyncReadingPositionEnabled
+        set(value) {
+            credentialStore.autoSyncReadingPositionEnabled = value
+        }
+
+    fun loadLocalCollections(): List<com.example.data.BookCollection> {
+        return bookTifloDriveSyncManager.loadLocalCollections()
+    }
+
+    suspend fun syncBookTifloReadingPositions(
+        autoResolveSilently: Boolean = false
+    ): ReadingPositionSyncResult {
+        return bookTifloDriveSyncManager.syncReadingPositions(autoResolveSilently)
+    }
+
+    suspend fun resolveBookTifloPositionConflicts(
+        choices: Map<String, ConflictResolutionChoice>
+    ): ReadingPositionSyncResult {
+        return bookTifloDriveSyncManager.resolveReadingPositionConflicts(choices)
+    }
+
+    fun clearPendingBookTifloPositionConflicts() {
+        bookTifloDriveSyncManager.clearPendingPositionConflicts()
+    }
+
+    suspend fun uploadBookTifloCollections(
+        selectedCollectionIds: Set<String>? = null,
+        onProgress: (CollectionTransferProgress) -> Unit = {}
+    ): CollectionTransferSummary {
+        return bookTifloDriveSyncManager.uploadCollections(selectedCollectionIds, onProgress)
+    }
+
+    suspend fun listRemoteBookTifloCollections(): Pair<List<RemoteCollectionPreview>, String?> {
+        return bookTifloDriveSyncManager.listRemoteCollections()
+    }
+
+    suspend fun downloadBookTifloCollections(
+        selectedCollections: List<RemoteCollectionPreview>,
+        onProgress: (CollectionTransferProgress) -> Unit = {}
+    ): CollectionTransferSummary {
+        return bookTifloDriveSyncManager.downloadCollections(selectedCollections, onProgress)
     }
 
     private fun isSupportedBookFileName(name: String): Boolean {

@@ -89,6 +89,12 @@ class CloudSyncCredentialStore(context: Context) {
             prefs.edit().putLong(KEY_LAST_SYNC_AT, value).apply()
         }
 
+    var autoSyncReadingPositionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SYNC_READING_POSITION, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_SYNC_READING_POSITION, value).apply()
+        }
+
     fun clearGoogleDrive() {
         prefs.edit()
             .remove(KEY_GOOGLE_EMAIL)
@@ -137,6 +143,7 @@ class CloudSyncCredentialStore(context: Context) {
         private const val KEY_WEBDAV_PASSWORD = "webdav_password"
         private const val KEY_WEBDAV_CONNECTED = "webdav_connected"
         private const val KEY_LAST_SYNC_AT = "last_sync_at_millis"
+        private const val KEY_AUTO_SYNC_READING_POSITION = "auto_sync_reading_position"
 
         private fun buildEncryptedSharedPrefs(context: Context): SharedPreferences {
             val masterKey = MasterKey.Builder(context)

@@ -31,10 +31,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -71,8 +75,11 @@ import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 import com.example.ui.theme.NeoInkLight
 import com.example.wde.WdeRecentBookRecord
+import com.example.wde.WdeScanCheckpoint
 import com.example.wde.WdeScrapePhase
+import com.example.wde.WdeScraperEngine
 import com.example.wde.WdeSessionState
+import java.util.Locale
 
 private data class WdeQuickSite(
     val label: String,
@@ -100,8 +107,12 @@ fun WdeScreen(
     onStopAndSaveClick: () -> Unit,
     onCancelAndExitClick: () -> Unit,
     onOpenScrapedBook: (String) -> Unit,
-    onDismissCompleted: () -> Unit
+    onDismissCompleted: () -> Unit,
+    onResumeCheckpoint: () -> Unit = {},
+    onSaveCheckpointNow: () -> Unit = {},
+    onDiscardCheckpoint: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val paperBg = neoPaperSurfaceColor()
     val trayBg = neoSecondaryPaperColor()
     val borderCol = neoInkBorderColor()
@@ -110,6 +121,15 @@ fun WdeScreen(
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
     var quickUrlInput by remember { mutableStateOf("") }
+    var dismissedCheckpointStamp by remember { mutableStateOf<Long?>(null) }
+
+    // Kiểm tra điểm dừng wde_scan_checkpoint.json mỗi khi người dùng mở lại tab WDE
+    LaunchedEffect(Unit) {
+        WdeScraperEngine.refreshPendingCheckpoint(context)
+    }
+    val pendingCheckpoint = wdeState.pendingCheckpoint?.takeIf {
+        it.chapterCount > 0 && !wdeState.isActiveJob && wdeState.phase == WdeScrapePhase.IDLE
+    }
 
     Box(
         modifier = Modifier
@@ -160,6 +180,12 @@ fun WdeScreen(
                     onCancelAndExit = onCancelAndExitClick,
                     onOpenBook = onOpenScrapedBook,
                     onDismiss = onDismissCompleted
+                )
+            } else if (pendingCheckpoint != null) {
+                WdePendingCheckpointBannerCard(
+                    checkpoint = pendingCheckpoint,
+                    onResumeScan = onResumeCheckpoint,
+                    onSaveNow = onSaveCheckpointNow
                 )
             }
 
@@ -421,6 +447,169 @@ fun WdeScreen(
             }
         }
     }
+
+    // Tự động hiện hộp thoại nổi khối hỏi "Quét tiếp" hay "Lưu luôn" ngay khi mở lại tab WDE có dữ liệu dở
+    if (pendingCheckpoint != null && dismissedCheckpointStamp != pendingCheckpoint.savedAtMillis) {
+        WdeCheckpointRecoveryDialog(
+            checkpoint = pendingCheckpoint,
+            onResumeScan = {
+                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+                onResumeCheckpoint()
+            },
+            onSaveNow = {
+                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+                onSaveCheckpointNow()
+            },
+            onDiscardCheckpoint = {
+                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+                onDiscardCheckpoint()
+            },
+            onDismiss = {
+                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+            }
+        )
+    }
+}
+
+@Composable
+private fun WdePendingCheckpointBannerCard(
+    checkpoint: WdeScanCheckpoint,
+    onResumeScan: () -> Unit,
+    onSaveNow: () -> Unit
+) {
+    val paperBg = neoPaperSurfaceColor()
+    val borderCol = neoInkBorderColor()
+    val shadowCol = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+    val unitLabel = checkpoint.config.unit.label
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .neoHardOffsetShadow(
+                cornerRadius = 16.dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = shadowCol
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(paperBg)
+            .border(1.5.dp, IosOrange, RoundedCornerShape(16.dp))
+            .padding(12.dp)
+            .testTag("wde_checkpoint_banner_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(IosOrange.copy(alpha = 0.2f))
+                        .border(1.2.dp, borderCol, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = NeoInkLight,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Điểm dừng chưa lưu (${checkpoint.chapterCount} $unitLabel)",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = checkpoint.bookTitle.ifBlank { checkpoint.resumeUrl },
+                        fontSize = 11.sp,
+                        color = secondaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NeoBrutalistPressBox(
+                    onClick = onResumeScan,
+                    isPill = true,
+                    shadowOffset = 2.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = 1.3.dp,
+                    containerColor = IosBlue,
+                    borderColor = borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .testTag("wde_checkpoint_banner_resume_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Quét tiếp",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                }
+                NeoBrutalistPressBox(
+                    onClick = onSaveNow,
+                    isPill = true,
+                    shadowOffset = 2.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = 1.3.dp,
+                    containerColor = IosGreen,
+                    borderColor = borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .testTag("wde_checkpoint_banner_save_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Save,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Lưu luôn",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -508,11 +697,19 @@ private fun WdeActiveSessionCard(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
+                    val countdownBadge = if (state.phase == WdeScrapePhase.RUNNING && state.remainingBackgroundSeconds >= 0L) {
+                        val mins = state.remainingBackgroundSeconds / 60L
+                        val secs = state.remainingBackgroundSeconds % 60L
+                        String.format(Locale.US, " • Còn %dp %02ds", mins, secs)
+                    } else {
+                        ""
+                    }
                     val heading = when (state.phase) {
                         WdeScrapePhase.RUNNING -> if (state.collectTotalTarget > 0) {
-                            "Đang gom (${state.scrapedChapterCount}/${state.collectTotalTarget} chương)"
+                            "Đang gom (${state.scrapedChapterCount}/${state.collectTotalTarget} chương)$countdownBadge"
                         } else {
-                            "Đang quét (${state.scrapedChapterCount} chương)"
+                            val turboTag = if (state.turboModeEnabled) "⚡ " else ""
+                            "${turboTag}Đang quét (${state.scrapedChapterCount} ${state.scanUnit.label})$countdownBadge"
                         }
                         WdeScrapePhase.PAUSED_OBSTACLE -> "Tạm dừng — Cần xử lý thủ công"
                         WdeScrapePhase.READY_TO_SAVE -> "Đã gom xong (${state.scrapedChapterCount} chương)"

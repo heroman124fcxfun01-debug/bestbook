@@ -527,7 +527,7 @@ fun BookReaderScreen(
     val subtleSurface = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.CLASSIC_SAMPLE -> Color(0xFFE4D8C1)
         ReaderPaperTheme.CUSTOM_IMAGE -> if (readerPrefs.customPaperBgOverlayDark) Color(0xFF1F1F23) else Color(0xFFE4D8C1)
-        ReaderPaperTheme.BOOK_BROWN -> Color(0xFFDFD3BE)
+        ReaderPaperTheme.BOOK_BROWN -> Color(0xFFE2D5B9)
         ReaderPaperTheme.WARM_CREAM -> Color(0xFFEBE0C8)
         ReaderPaperTheme.PURE_WHITE -> Color(0xFFEDE8DC)
         ReaderPaperTheme.DARK_NIGHT -> Color(0xFF1F1F23)

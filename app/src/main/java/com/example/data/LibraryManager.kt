@@ -495,8 +495,8 @@ data class CustomAmbientTrack(
 data class ReaderPreferences(
     val fontSizeSp: Float = 18f,
     val fontId: String = LibraryManager.DEFAULT_FONT_ID,
-    val fontWeight: ReaderFontWeight = ReaderFontWeight.LIGHT,
-    val paperTheme: ReaderPaperTheme = ReaderPaperTheme.CLASSIC_SAMPLE,
+    val fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR,
+    val paperTheme: ReaderPaperTheme = ReaderPaperTheme.BOOK_BROWN,
     val customPaperBgPath: String? = null,
     val customPaperBgUpdatedAt: Long = 0L,
     val customPaperBgOverlayAlpha: Float = LibraryManager.DEFAULT_CUSTOM_BG_OVERLAY_ALPHA,
@@ -3307,7 +3307,7 @@ class LibraryManager(
         const val MAX_VIENEU_CFG = 3.5f
         const val DEFAULT_VIENEU_CLARITY_BOOST = true
 
-        const val DEFAULT_FONT_ID = "crimson_pro"
+        const val DEFAULT_FONT_ID = "literata"
 
         const val MIN_FONT_SIZE_SP = 13f
         const val MAX_FONT_SIZE_SP = 48f
@@ -3332,7 +3332,7 @@ class LibraryManager(
 
         const val MIN_LINE_HEIGHT_MULT = 1.2f
         const val MAX_LINE_HEIGHT_MULT = 2.4f
-        const val DEFAULT_LINE_HEIGHT_MULT = 1.45f
+        const val DEFAULT_LINE_HEIGHT_MULT = 1.65f
 
         const val MIN_PARAGRAPH_SPACING_DP = 0f
         const val MAX_PARAGRAPH_SPACING_DP = 32f

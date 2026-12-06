@@ -42,7 +42,7 @@ data class ReaderFontOption(
  */
 object ReaderFontRegistry {
 
-    const val DEFAULT_FONT_ID = "crimson_pro"
+    const val DEFAULT_FONT_ID = "literata"
 
     private val customFontCache = ConcurrentHashMap<String, FontFamily>()
     private val customTypefaceCache = ConcurrentHashMap<String, Typeface>()

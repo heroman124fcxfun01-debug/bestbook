@@ -13,9 +13,12 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.example.audio.AmbientSoundTrack
+import com.example.audio.CharacterGender
+import com.example.audio.CharacterScanSummary
 import com.example.audio.DetectedCharacter
 import com.example.audio.StoryCharacterScanner
 import com.example.audio.VietnameseTtsTextNormalizer
+import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.pipeline.EpubMetadata
 import com.example.pipeline.EpubMetadataEditor
 import com.example.pipeline.EpubWorkspaceManager
@@ -25,6 +28,8 @@ import com.example.pipeline.MultiFormatBookConverter
 import com.example.pipeline.PdfToXhtmlConverter
 import com.example.pipeline.SourceFileInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -299,6 +304,148 @@ enum class TtsEngineType(
     }
 }
 
+/**
+ * Cấu hình phân vai giọng đọc khóa chặt theo đúng 1 Engine duy nhất ([TtsEngineType]):
+ * - Phần 1: [defaultMaleVoiceId] và [defaultFemaleVoiceId] (giọng Nam/Nữ mặc định cho thoại phụ hoặc chưa nêu tên).
+ * - Phần 2: [characterVoiceIds] (gán giọng riêng cho tối đa 7 nhân vật thoại nhiều nhất; rỗng = theo giọng Nam/Nữ).
+ * Khi [engineType] == VIENEU_TURBO: mọi ID đều là tên giọng VieNeu (có sẵn hoặc tự tạo).
+ * Khi [engineType] == SYSTEM_TTS: mọi ID đều là storageKey của [ReaderVoiceProfile].
+ */
+data class BookVoiceCastingConfig(
+    val engineType: TtsEngineType = TtsEngineType.SYSTEM_TTS,
+    val defaultMaleVoiceId: String = ReaderVoiceProfile.MALE_1.storageKey,
+    val defaultFemaleVoiceId: String = ReaderVoiceProfile.FEMALE_1.storageKey,
+    val characterVoiceIds: Map<String, String> = emptyMap()
+) {
+    val hasAnyCustomAssignment: Boolean
+        get() = characterVoiceIds.values.any { it.isNotBlank() }
+
+    companion object {
+        const val DEFAULT_VIENEU_MALE = "Hải Đăng"
+        const val DEFAULT_VIENEU_FEMALE = "Mỹ Duyên"
+
+        fun defaultMaleVoiceIdFor(
+            engineType: TtsEngineType,
+            vieNeuVoices: List<VieNeuVoiceMeta> = emptyList()
+        ): String {
+            return if (engineType.isVieNeu) {
+                if (vieNeuVoices.isEmpty()) {
+                    DEFAULT_VIENEU_MALE
+                } else {
+                    vieNeuVoices.firstOrNull { it.name == DEFAULT_VIENEU_MALE }?.name
+                        ?: vieNeuVoices.firstOrNull { it.isMale }?.name
+                        ?: vieNeuVoices.first().name
+                }
+            } else {
+                ReaderVoiceProfile.MALE_1.storageKey
+            }
+        }
+
+        fun defaultFemaleVoiceIdFor(
+            engineType: TtsEngineType,
+            vieNeuVoices: List<VieNeuVoiceMeta> = emptyList()
+        ): String {
+            return if (engineType.isVieNeu) {
+                if (vieNeuVoices.isEmpty()) {
+                    DEFAULT_VIENEU_FEMALE
+                } else {
+                    vieNeuVoices.firstOrNull { it.name == DEFAULT_VIENEU_FEMALE }?.name
+                        ?: vieNeuVoices.firstOrNull { it.isFemale }?.name
+                        ?: vieNeuVoices.first().name
+                }
+            } else {
+                ReaderVoiceProfile.FEMALE_1.storageKey
+            }
+        }
+
+        fun defaultForEngine(
+            engineType: TtsEngineType,
+            vieNeuVoices: List<VieNeuVoiceMeta> = emptyList()
+        ): BookVoiceCastingConfig {
+            return BookVoiceCastingConfig(
+                engineType = engineType,
+                defaultMaleVoiceId = defaultMaleVoiceIdFor(engineType, vieNeuVoices),
+                defaultFemaleVoiceId = defaultFemaleVoiceIdFor(engineType, vieNeuVoices),
+                characterVoiceIds = emptyMap()
+            )
+        }
+
+        fun isVoiceIdValidForEngine(
+            voiceId: String,
+            engineType: TtsEngineType,
+            vieNeuVoices: List<VieNeuVoiceMeta>
+        ): Boolean {
+            if (voiceId.isBlank()) return false
+            return if (engineType.isVieNeu) {
+                if (vieNeuVoices.isEmpty()) {
+                    // Reject system profile storage keys when catalog hasn't finished loading yet
+                    ReaderVoiceProfile.entries.none { it.storageKey == voiceId }
+                } else {
+                    vieNeuVoices.any { it.name == voiceId }
+                }
+            } else {
+                ReaderVoiceProfile.entries.any { it.storageKey == voiceId }
+            }
+        }
+
+        /**
+         * Khóa đồng bộ cấu hình phân vai theo [activeEngine]:
+         * - Nếu cấu hình lưu từ Engine khác -> tự động đặt lại giọng Nam/Nữ mặc định và xóa các ô gán nhân vật cũ.
+         * - Nếu cùng Engine -> kiểm tra từng ID giọng có còn tồn tại trong danh sách hợp lệ hay không.
+         */
+        fun sanitizeForEngine(
+            config: BookVoiceCastingConfig,
+            activeEngine: TtsEngineType,
+            vieNeuVoices: List<VieNeuVoiceMeta>,
+            fallbackMaleId: String = "",
+            fallbackFemaleId: String = ""
+        ): BookVoiceCastingConfig {
+            val validFallbackMale = if (isVoiceIdValidForEngine(fallbackMaleId, activeEngine, vieNeuVoices)) {
+                fallbackMaleId
+            } else {
+                defaultMaleVoiceIdFor(activeEngine, vieNeuVoices)
+            }
+            val validFallbackFemale = if (isVoiceIdValidForEngine(fallbackFemaleId, activeEngine, vieNeuVoices)) {
+                fallbackFemaleId
+            } else {
+                defaultFemaleVoiceIdFor(activeEngine, vieNeuVoices)
+            }
+
+            if (config.engineType != activeEngine) {
+                return BookVoiceCastingConfig(
+                    engineType = activeEngine,
+                    defaultMaleVoiceId = validFallbackMale,
+                    defaultFemaleVoiceId = validFallbackFemale,
+                    characterVoiceIds = emptyMap()
+                )
+            }
+
+            val safeMale = if (isVoiceIdValidForEngine(config.defaultMaleVoiceId, activeEngine, vieNeuVoices)) {
+                config.defaultMaleVoiceId
+            } else {
+                validFallbackMale
+            }
+            val safeFemale = if (isVoiceIdValidForEngine(config.defaultFemaleVoiceId, activeEngine, vieNeuVoices)) {
+                config.defaultFemaleVoiceId
+            } else {
+                validFallbackFemale
+            }
+            val safeChars = LinkedHashMap<String, String>()
+            config.characterVoiceIds.forEach { (charName, voiceId) ->
+                if (charName.isNotBlank() && isVoiceIdValidForEngine(voiceId, activeEngine, vieNeuVoices)) {
+                    safeChars[charName] = voiceId
+                }
+            }
+            return BookVoiceCastingConfig(
+                engineType = activeEngine,
+                defaultMaleVoiceId = safeMale,
+                defaultFemaleVoiceId = safeFemale,
+                characterVoiceIds = safeChars
+            )
+        }
+    }
+}
+
 enum class ReaderTranslationMode(
     val storageKey: String,
     val label: String,
@@ -372,6 +519,9 @@ data class ReaderPreferences(
     val vieNeuSteps: Int = LibraryManager.DEFAULT_VIENEU_STEPS,
     val vieNeuCfg: Float = LibraryManager.DEFAULT_VIENEU_CFG,
     val vieNeuClarityBoost: Boolean = LibraryManager.DEFAULT_VIENEU_CLARITY_BOOST,
+    // Giọng Nam / Nữ mặc định toàn cục (đồng bộ theo ttsEngineType, tự reset khi đổi Engine)
+    val defaultMaleVoiceId: String = "",
+    val defaultFemaleVoiceId: String = "",
     // Dịch thuật ngoại tuyến bằng Google ML Kit (Tắt / Dịch song ngữ / Dịch đè)
     val translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF
 ) {
@@ -2129,11 +2279,58 @@ class LibraryManager(
     // Offline Character Scanning & Per-Book Character Voice Assignments
     // -------------------------------------------------------------------------
 
+    /**
+     * Quét hội thoại & nhân vật theo luồng từng chương (streaming):
+     * - Đọc từng chương trên IO, phân tích trên Default rồi giải phóng ngay để không ngốn RAM hay đơ UI.
+     * - Báo tiến độ trực tiếp qua [onProgress].
+     */
+    suspend fun scanBookCharactersStreaming(
+        bookId: String,
+        maxCharacters: Int = 7,
+        onProgress: (scannedChapters: Int, totalChapters: Int) -> Unit = { _, _ -> }
+    ): CharacterScanSummary {
+        val toc = withContext(Dispatchers.IO) { loadBookToc(bookId) }
+        if (toc.isEmpty()) {
+            return CharacterScanSummary(emptyList(), 0, 0, 0)
+        }
+        val total = toc.size
+        onProgress(0, total)
+        val accumulator = StoryCharacterScanner.StreamingCharacterAccumulator()
+        val ctx = currentCoroutineContext()
+
+        for (index in toc.indices) {
+            ctx.ensureActive()
+            val chap = toc[index]
+            val paragraphs = withContext(Dispatchers.IO) {
+                loadChapterContent(bookId, chap).paragraphs
+            }
+            if (paragraphs.isNotEmpty()) {
+                withContext(Dispatchers.Default) {
+                    accumulator.ingestChapter(paragraphs)
+                }
+            }
+            if (index == 0 || (index + 1) % 3 == 0 || index == total - 1) {
+                onProgress(index + 1, total)
+            }
+        }
+
+        val summary = withContext(Dispatchers.Default) {
+            accumulator.buildSummary(maxCharacters = maxCharacters)
+        }
+        withContext(Dispatchers.IO) {
+            saveScannedCharacters(bookId, summary.characters)
+        }
+        return summary
+    }
+
     fun scanTopCharactersInBook(bookId: String, maxCharacters: Int = 7): List<DetectedCharacter> {
         val toc = loadBookToc(bookId)
         if (toc.isEmpty()) return emptyList()
-        val chaptersParagraphs = toc.map { chap -> loadChapterContent(bookId, chap).paragraphs }
-        val detected = StoryCharacterScanner.scanTopCharacters(chaptersParagraphs, maxCharacters = maxCharacters)
+        val accumulator = StoryCharacterScanner.StreamingCharacterAccumulator()
+        for (chap in toc) {
+            accumulator.ingestChapter(loadChapterContent(bookId, chap).paragraphs)
+        }
+        val detected = accumulator.buildSummary(maxCharacters = maxCharacters).characters
         saveScannedCharacters(bookId, detected)
         return detected
     }
@@ -2148,8 +2345,17 @@ class LibraryManager(
                 val obj = arr.optJSONObject(i) ?: continue
                 val name = obj.optString("name").trim()
                 val count = obj.optInt("mentionCount", 1).coerceAtLeast(1)
+                val dialogues = obj.optInt("dialogueCount", 0).coerceAtLeast(0)
+                val gender = CharacterGender.fromKey(obj.optString("gender", null))
                 if (name.isNotEmpty()) {
-                    result.add(DetectedCharacter(name = name, mentionCount = count))
+                    result.add(
+                        DetectedCharacter(
+                            name = name,
+                            mentionCount = count,
+                            dialogueCount = dialogues,
+                            gender = gender
+                        )
+                    )
                 }
             }
             result
@@ -2168,6 +2374,8 @@ class LibraryManager(
                         JSONObject().apply {
                             put("name", c.name)
                             put("mentionCount", c.mentionCount)
+                            put("dialogueCount", c.dialogueCount)
+                            put("gender", c.gender.storageKey)
                         }
                     )
                 }
@@ -2176,37 +2384,118 @@ class LibraryManager(
         }
     }
 
-    fun loadCharacterVoiceAssignments(bookId: String): Map<String, ReaderVoiceProfile> {
+    fun loadBookVoiceCastingConfig(
+        bookId: String,
+        activeEngine: TtsEngineType,
+        vieNeuVoices: List<VieNeuVoiceMeta> = emptyList(),
+        globalMaleDefault: String = "",
+        globalFemaleDefault: String = ""
+    ): BookVoiceCastingConfig {
         val file = File(File(booksRootDir, bookId), CHARACTER_VOICES_FILE_NAME)
-        if (!file.exists()) return emptyMap()
-        return runCatching {
+        if (!file.exists()) {
+            return BookVoiceCastingConfig.sanitizeForEngine(
+                config = BookVoiceCastingConfig.defaultForEngine(activeEngine, vieNeuVoices),
+                activeEngine = activeEngine,
+                vieNeuVoices = vieNeuVoices,
+                fallbackMaleId = globalMaleDefault,
+                fallbackFemaleId = globalFemaleDefault
+            )
+        }
+        val rawConfig = runCatching {
             val obj = JSONObject(file.readText(Charsets.UTF_8))
-            val result = LinkedHashMap<String, ReaderVoiceProfile>()
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val name = keys.next().trim()
-                val voiceKey = obj.optString(name).trim()
-                if (name.isNotEmpty() && voiceKey.isNotEmpty()) {
-                    result[name] = ReaderVoiceProfile.fromKey(voiceKey)
+            if (obj.optBoolean("__v2__", false)) {
+                val savedEngine = TtsEngineType.fromKey(obj.optString("engineType", null))
+                val maleId = obj.optString("defaultMaleVoiceId", "").trim()
+                val femaleId = obj.optString("defaultFemaleVoiceId", "").trim()
+                val charsObj = obj.optJSONObject("characters")
+                val charMap = LinkedHashMap<String, String>()
+                if (charsObj != null) {
+                    val keys = charsObj.keys()
+                    while (keys.hasNext()) {
+                        val charName = keys.next().trim()
+                        val vId = charsObj.optString(charName, "").trim()
+                        if (charName.isNotEmpty() && vId.isNotEmpty()) {
+                            charMap[charName] = vId
+                        }
+                    }
                 }
+                BookVoiceCastingConfig(
+                    engineType = savedEngine,
+                    defaultMaleVoiceId = maleId,
+                    defaultFemaleVoiceId = femaleId,
+                    characterVoiceIds = charMap
+                )
+            } else {
+                // Legacy flat map (stored System TTS ReaderVoiceProfile keys)
+                val charMap = LinkedHashMap<String, String>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val name = keys.next().trim()
+                    val voiceKey = obj.optString(name).trim()
+                    if (name.isNotEmpty() && voiceKey.isNotEmpty()) {
+                        charMap[name] = ReaderVoiceProfile.fromKey(voiceKey).storageKey
+                    }
+                }
+                BookVoiceCastingConfig(
+                    engineType = TtsEngineType.SYSTEM_TTS,
+                    defaultMaleVoiceId = ReaderVoiceProfile.MALE_1.storageKey,
+                    defaultFemaleVoiceId = ReaderVoiceProfile.FEMALE_1.storageKey,
+                    characterVoiceIds = charMap
+                )
             }
-            result
-        }.getOrDefault(emptyMap())
+        }.getOrElse {
+            BookVoiceCastingConfig.defaultForEngine(activeEngine, vieNeuVoices)
+        }
+
+        return BookVoiceCastingConfig.sanitizeForEngine(
+            config = rawConfig,
+            activeEngine = activeEngine,
+            vieNeuVoices = vieNeuVoices,
+            fallbackMaleId = globalMaleDefault,
+            fallbackFemaleId = globalFemaleDefault
+        )
     }
 
-    fun saveCharacterVoiceAssignments(bookId: String, assignments: Map<String, ReaderVoiceProfile>) {
+    fun saveBookVoiceCastingConfig(bookId: String, config: BookVoiceCastingConfig) {
         val bookDir = File(booksRootDir, bookId)
         if (!bookDir.exists()) return
         val file = File(bookDir, CHARACTER_VOICES_FILE_NAME)
         runCatching {
-            val obj = JSONObject()
-            assignments.forEach { (name, profile) ->
-                if (name.isNotBlank()) {
-                    obj.put(name, profile.storageKey)
+            val charsObj = JSONObject()
+            config.characterVoiceIds.forEach { (charName, voiceId) ->
+                if (charName.isNotBlank() && voiceId.isNotBlank()) {
+                    charsObj.put(charName, voiceId)
                 }
             }
-            file.writeText(obj.toString(), Charsets.UTF_8)
+            val root = JSONObject().apply {
+                put("__v2__", true)
+                put("engineType", config.engineType.storageKey)
+                put("defaultMaleVoiceId", config.defaultMaleVoiceId)
+                put("defaultFemaleVoiceId", config.defaultFemaleVoiceId)
+                put("characters", charsObj)
+            }
+            file.writeText(root.toString(), Charsets.UTF_8)
         }
+    }
+
+    fun loadCharacterVoiceAssignments(bookId: String): Map<String, ReaderVoiceProfile> {
+        val cfg = loadBookVoiceCastingConfig(bookId, TtsEngineType.SYSTEM_TTS)
+        val result = LinkedHashMap<String, ReaderVoiceProfile>()
+        cfg.characterVoiceIds.forEach { (name, voiceKey) ->
+            result[name] = ReaderVoiceProfile.fromKey(voiceKey)
+        }
+        return result
+    }
+
+    fun saveCharacterVoiceAssignments(bookId: String, assignments: Map<String, ReaderVoiceProfile>) {
+        val current = loadBookVoiceCastingConfig(bookId, TtsEngineType.SYSTEM_TTS)
+        saveBookVoiceCastingConfig(
+            bookId = bookId,
+            config = current.copy(
+                engineType = TtsEngineType.SYSTEM_TTS,
+                characterVoiceIds = assignments.mapValues { it.value.storageKey }
+            )
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -2280,6 +2569,8 @@ class LibraryManager(
             vieNeuCfg = p.getFloat(KEY_VIENEU_CFG, DEFAULT_VIENEU_CFG)
                 .coerceIn(MIN_VIENEU_CFG, MAX_VIENEU_CFG),
             vieNeuClarityBoost = p.getBoolean(KEY_VIENEU_CLARITY_BOOST, DEFAULT_VIENEU_CLARITY_BOOST),
+            defaultMaleVoiceId = p.getString(KEY_DEFAULT_MALE_VOICE_ID, "")?.trim().orEmpty(),
+            defaultFemaleVoiceId = p.getString(KEY_DEFAULT_FEMALE_VOICE_ID, "")?.trim().orEmpty(),
             translationMode = ReaderTranslationMode.fromKey(p.getString(KEY_TRANSLATION_MODE, null))
         )
     }
@@ -2371,6 +2662,8 @@ class LibraryManager(
                 readerPrefs.vieNeuCfg.coerceIn(MIN_VIENEU_CFG, MAX_VIENEU_CFG)
             )
             ?.putBoolean(KEY_VIENEU_CLARITY_BOOST, readerPrefs.vieNeuClarityBoost)
+            ?.putString(KEY_DEFAULT_MALE_VOICE_ID, readerPrefs.defaultMaleVoiceId)
+            ?.putString(KEY_DEFAULT_FEMALE_VOICE_ID, readerPrefs.defaultFemaleVoiceId)
             ?.putString(KEY_TRANSLATION_MODE, readerPrefs.translationMode.storageKey)
             ?.apply()
     }
@@ -2839,6 +3132,8 @@ class LibraryManager(
         private const val KEY_VIENEU_STEPS = "reader_vieneu_steps"
         private const val KEY_VIENEU_CFG = "reader_vieneu_cfg"
         private const val KEY_VIENEU_CLARITY_BOOST = "reader_vieneu_clarity_boost"
+        private const val KEY_DEFAULT_MALE_VOICE_ID = "reader_default_male_voice_id"
+        private const val KEY_DEFAULT_FEMALE_VOICE_ID = "reader_default_female_voice_id"
         private const val KEY_TRANSLATION_MODE = "reader_translation_mode"
         private const val KEY_SAMPLE_BOOK_SEEDED_V1 = "library_sample_book_seeded_v1"
 

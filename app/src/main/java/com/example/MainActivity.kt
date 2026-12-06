@@ -1169,6 +1169,9 @@ private fun EpubCleanNavHost(
                 onConfirmCharacterAssignments = { map ->
                     libraryViewModel.confirmCharacterVoiceAssignments(map)
                 },
+                onUpdateVoiceCastingConfig = { config, closePicker ->
+                    libraryViewModel.updateVoiceCastingConfig(config, closePicker)
+                },
                 onHideCharacterPicker = { libraryViewModel.hideCharacterVoicePicker() },
                 onSelectAmbientSound = { track -> libraryViewModel.selectAmbientSound(track) },
                 onChangeAmbientVolume = { vol -> libraryViewModel.setAmbientVolume(vol) },

@@ -14,6 +14,7 @@ import com.example.audio.vieneu.VieNeuVoiceCloner
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.data.BookCollection
 import com.example.data.BookIllustrationItem
+import com.example.data.BookVoiceCastingConfig
 import com.example.data.CustomAmbientTrack
 import com.example.data.CustomImportedFont
 import com.example.data.HorizontalPageEffect
@@ -83,8 +84,13 @@ data class ActiveBookReaderState(
     val isLoadingChapter: Boolean = false,
     val autoContinueAudioOnChapterReady: Boolean = false,
     val isScanningCharacters: Boolean = false,
+    val characterScanProgress: Float = 0f,
+    val characterScanStatusText: String = "",
     val scannedCharacters: List<DetectedCharacter> = emptyList(),
+    val scannedMaleDialogueCount: Int = 0,
+    val scannedFemaleDialogueCount: Int = 0,
     val showCharacterVoicePicker: Boolean = false,
+    val voiceCastingConfig: BookVoiceCastingConfig = BookVoiceCastingConfig(),
     val characterVoiceAssignments: Map<String, ReaderVoiceProfile> = emptyMap(),
     val translatedParagraphs: Map<Int, String> = emptyMap(),
     val translationStatus: ReaderTranslationStatus = ReaderTranslationStatus.Idle,
@@ -306,6 +312,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private var bookActionJob: Job? = null
     private var voiceCloneJob: Job? = null
     private var translationJob: Job? = null
+    private var characterScanJob: Job? = null
     private var lastTranslatePriorityRange: IntRange = 0..8
     private var lastTranslatePrefetchEnd: Int = 24
     private var activeStagedItems: List<StagedCleanBookItem> = emptyList()
@@ -1751,7 +1758,27 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         val paras = chapContent?.paragraphs.orEmpty()
                         val paraIdx = book.lastParagraphIndex.coerceIn(0, (paras.size - 1).coerceAtLeast(0))
-                        val savedCharVoices = libraryManager.loadCharacterVoiceAssignments(book.id)
+                        val currentPrefs = _readerPrefs.value
+                        val catalog = if (currentPrefs.ttsEngineType.isVieNeu) {
+                            _vieNeuVoices.value.ifEmpty {
+                                runCatching { VieNeuTurboVoiceRepository.loadVoiceCatalog(getApplication()) }
+                                    .getOrDefault(emptyList())
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        val savedCasting = libraryManager.loadBookVoiceCastingConfig(
+                            bookId = book.id,
+                            activeEngine = currentPrefs.ttsEngineType,
+                            vieNeuVoices = catalog,
+                            globalMaleDefault = currentPrefs.defaultMaleVoiceId,
+                            globalFemaleDefault = currentPrefs.defaultFemaleVoiceId
+                        )
+                        val savedCharVoices = if (!currentPrefs.ttsEngineType.isVieNeu) {
+                            savedCasting.characterVoiceIds.mapValues { ReaderVoiceProfile.fromKey(it.value) }
+                        } else {
+                            emptyMap()
+                        }
                         val savedScannedChars = libraryManager.loadScannedCharacters(book.id)
                         val cachedTrans = BookTranslationManager.loadCachedChapterTranslations(
                             context = getApplication(),
@@ -1774,6 +1801,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                             nativePdfFilePath = null,
                             chapterIndex = chapIdx,
                             paragraphIndex = paraIdx,
+                            savedVoiceCasting = savedCasting,
                             savedCharacterVoices = savedCharVoices,
                             savedScannedCharacters = savedScannedChars,
                             cachedTranslations = cachedTrans,
@@ -1786,6 +1814,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
             translationJob?.cancel()
+            characterScanJob?.cancel()
             _books.value = loaded.updatedBooks
             _readerState.value = ActiveBookReaderState(
                 book = loaded.updatedBooks.firstOrNull { it.id == book.id } ?: book,
@@ -1802,8 +1831,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 isLoadingChapter = false,
                 autoContinueAudioOnChapterReady = false,
                 isScanningCharacters = false,
+                characterScanProgress = 0f,
+                characterScanStatusText = "",
                 scannedCharacters = loaded.savedScannedCharacters,
                 showCharacterVoicePicker = false,
+                voiceCastingConfig = loaded.savedVoiceCasting,
                 characterVoiceAssignments = loaded.savedCharacterVoices,
                 translatedParagraphs = loaded.cachedTranslations,
                 translationStatus = ReaderTranslationStatus.Idle,
@@ -2655,8 +2687,40 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             val refreshed = VieNeuTurboVoiceRepository.deleteCustomVoice(app, voiceName)
             _vieNeuVoices.value = refreshed
             withContext(Dispatchers.Main) {
-                if (_readerPrefs.value.vieNeuTurboVoiceName == voiceName) {
+                val curPrefs = _readerPrefs.value
+                if (curPrefs.vieNeuTurboVoiceName == voiceName) {
                     selectVieNeuVoice(VieNeuTurboVoiceRepository.DEFAULT_VOICE_NAME)
+                }
+                if (curPrefs.ttsEngineType.isVieNeu) {
+                    val sanitizedMale = if (curPrefs.defaultMaleVoiceId == voiceName) {
+                        BookVoiceCastingConfig.defaultMaleVoiceIdFor(TtsEngineType.VIENEU_TURBO, refreshed)
+                    } else curPrefs.defaultMaleVoiceId
+                    val sanitizedFemale = if (curPrefs.defaultFemaleVoiceId == voiceName) {
+                        BookVoiceCastingConfig.defaultFemaleVoiceIdFor(TtsEngineType.VIENEU_TURBO, refreshed)
+                    } else curPrefs.defaultFemaleVoiceId
+                    if (sanitizedMale != curPrefs.defaultMaleVoiceId || sanitizedFemale != curPrefs.defaultFemaleVoiceId) {
+                        val updatedPrefs = _readerPrefs.value.copy(
+                            defaultMaleVoiceId = sanitizedMale,
+                            defaultFemaleVoiceId = sanitizedFemale
+                        )
+                        _readerPrefs.value = updatedPrefs
+                        libraryManager.saveReaderPreferences(updatedPrefs)
+                    }
+                    val openBook = _readerState.value.book
+                    if (openBook != null) {
+                        val sanitizedCasting = BookVoiceCastingConfig.sanitizeForEngine(
+                            config = _readerState.value.voiceCastingConfig,
+                            activeEngine = TtsEngineType.VIENEU_TURBO,
+                            vieNeuVoices = refreshed,
+                            fallbackMaleId = sanitizedMale,
+                            fallbackFemaleId = sanitizedFemale
+                        )
+                        _readerState.update { it.copy(voiceCastingConfig = sanitizedCasting) }
+                        viewModelScope.launch(Dispatchers.IO) {
+                            libraryManager.saveBookVoiceCastingConfig(openBook.id, sanitizedCasting)
+                            BookAudioPlaybackService.syncSettings(app)
+                        }
+                    }
                 }
                 _statusMessage.value = "Đã xóa giọng tự tạo \"$voiceName\""
             }
@@ -2788,16 +2852,97 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             VieNeuTurboVoiceRepository.clearDraftVoice()
             _vieNeuCloneState.value = VieNeuCloneUiState()
         }
-        val updated = _readerPrefs.value.copy(ttsEngineType = engineType)
+
+        val knownVieNeuCatalog = _vieNeuVoices.value
+        val resetMaleId = BookVoiceCastingConfig.defaultMaleVoiceIdFor(engineType, knownVieNeuCatalog)
+        val resetFemaleId = BookVoiceCastingConfig.defaultFemaleVoiceIdFor(engineType, knownVieNeuCatalog)
+
+        val updated = _readerPrefs.value.copy(
+            ttsEngineType = engineType,
+            defaultMaleVoiceId = if (prevEngine != engineType || !BookVoiceCastingConfig.isVoiceIdValidForEngine(_readerPrefs.value.defaultMaleVoiceId, engineType, knownVieNeuCatalog)) {
+                resetMaleId
+            } else {
+                _readerPrefs.value.defaultMaleVoiceId
+            },
+            defaultFemaleVoiceId = if (prevEngine != engineType || !BookVoiceCastingConfig.isVoiceIdValidForEngine(_readerPrefs.value.defaultFemaleVoiceId, engineType, knownVieNeuCatalog)) {
+                resetFemaleId
+            } else {
+                _readerPrefs.value.defaultFemaleVoiceId
+            }
+        )
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
-        BookAudioPlaybackService.syncSettings(app)
+
+        // Khi đổi Engine -> tự động đặt lại toàn bộ ô chọn giọng Nam/Nữ và nhân vật về giọng hợp lệ của Engine mới
+        val openBook = _readerState.value.book
+        if (prevEngine != engineType) {
+            val resetCasting = BookVoiceCastingConfig(
+                engineType = engineType,
+                defaultMaleVoiceId = updated.defaultMaleVoiceId,
+                defaultFemaleVoiceId = updated.defaultFemaleVoiceId,
+                characterVoiceIds = emptyMap()
+            )
+            _readerState.update { state ->
+                state.copy(
+                    voiceCastingConfig = resetCasting,
+                    characterVoiceAssignments = emptyMap()
+                )
+            }
+            if (openBook != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    libraryManager.saveBookVoiceCastingConfig(openBook.id, resetCasting)
+                    BookAudioPlaybackService.syncSettings(app)
+                }
+            } else {
+                BookAudioPlaybackService.syncSettings(app)
+            }
+        } else {
+            BookAudioPlaybackService.syncSettings(app)
+        }
 
         if (engineType.isVieNeu) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching {
                     VieNeuTurboModelManager.refreshStatus(app)
-                    _vieNeuVoices.value = VieNeuTurboVoiceRepository.loadVoiceCatalog(app)
+                    val loadedCatalog = VieNeuTurboVoiceRepository.loadVoiceCatalog(app)
+                    _vieNeuVoices.value = loadedCatalog
+                    // Nếu catalog vừa nạp xong -> chuẩn hóa lại ID mặc định nếu cần
+                    val cur = _readerPrefs.value
+                    if (cur.ttsEngineType.isVieNeu) {
+                        val validMale = if (BookVoiceCastingConfig.isVoiceIdValidForEngine(cur.defaultMaleVoiceId, TtsEngineType.VIENEU_TURBO, loadedCatalog)) {
+                            cur.defaultMaleVoiceId
+                        } else {
+                            BookVoiceCastingConfig.defaultMaleVoiceIdFor(TtsEngineType.VIENEU_TURBO, loadedCatalog)
+                        }
+                        val validFemale = if (BookVoiceCastingConfig.isVoiceIdValidForEngine(cur.defaultFemaleVoiceId, TtsEngineType.VIENEU_TURBO, loadedCatalog)) {
+                            cur.defaultFemaleVoiceId
+                        } else {
+                            BookVoiceCastingConfig.defaultFemaleVoiceIdFor(TtsEngineType.VIENEU_TURBO, loadedCatalog)
+                        }
+                        if (validMale != cur.defaultMaleVoiceId || validFemale != cur.defaultFemaleVoiceId) {
+                            val syncedPrefs = cur.copy(
+                                defaultMaleVoiceId = validMale,
+                                defaultFemaleVoiceId = validFemale
+                            )
+                            _readerPrefs.value = syncedPrefs
+                            libraryManager.saveReaderPreferences(syncedPrefs)
+                        }
+                        val bookNow = _readerState.value.book
+                        if (bookNow != null) {
+                            val sanitized = BookVoiceCastingConfig.sanitizeForEngine(
+                                config = _readerState.value.voiceCastingConfig,
+                                activeEngine = TtsEngineType.VIENEU_TURBO,
+                                vieNeuVoices = loadedCatalog,
+                                fallbackMaleId = validMale,
+                                fallbackFemaleId = validFemale
+                            )
+                            if (sanitized != _readerState.value.voiceCastingConfig) {
+                                _readerState.update { it.copy(voiceCastingConfig = sanitized) }
+                                libraryManager.saveBookVoiceCastingConfig(bookNow.id, sanitized)
+                                BookAudioPlaybackService.syncSettings(app)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2878,51 +3023,193 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     fun scanCharactersForCurrentBook() {
         val book = _readerState.value.book ?: return
+        if (book.isComic || book.isNativePdf) {
+            _statusMessage.value = "Chức năng quét hội thoại chỉ áp dụng cho sách chữ (EPUB/TXT/PDF chữ)."
+            return
+        }
         if (_readerState.value.isScanningCharacters) return
-        _readerState.update { it.copy(isScanningCharacters = true) }
-        viewModelScope.launch {
-            val detected = withContext(Dispatchers.IO) {
-                libraryManager.scanTopCharactersInBook(book.id, maxCharacters = 7)
-            }
-            _readerState.update { state ->
-                state.copy(
-                    isScanningCharacters = false,
-                    scannedCharacters = detected,
-                    showCharacterVoicePicker = true
+        characterScanJob?.cancel()
+
+        _readerState.update {
+            it.copy(
+                isScanningCharacters = true,
+                characterScanProgress = 0.02f,
+                characterScanStatusText = "Đang chuẩn bị quét hội thoại toàn bộ sách…"
+            )
+        }
+
+        characterScanJob = viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val summary = libraryManager.scanBookCharactersStreaming(
+                    bookId = book.id,
+                    maxCharacters = 7,
+                    onProgress = { scanned, total ->
+                        val frac = if (total > 0) (scanned.toFloat() / total.toFloat()).coerceIn(0.02f, 1f) else 0f
+                        _readerState.update { st ->
+                            if (st.book?.id == book.id) {
+                                st.copy(
+                                    characterScanProgress = frac,
+                                    characterScanStatusText = if (total > 0) {
+                                        "Đang phân tích hội thoại: chương $scanned/$total"
+                                    } else {
+                                        "Đang quét nhân vật và thoại nam/nữ…"
+                                    }
+                                )
+                            } else {
+                                st
+                            }
+                        }
+                    }
                 )
+
+                val currentPrefs = _readerPrefs.value
+                val catalog = if (currentPrefs.ttsEngineType.isVieNeu) {
+                    _vieNeuVoices.value.ifEmpty {
+                        runCatching { VieNeuTurboVoiceRepository.loadVoiceCatalog(getApplication()) }
+                            .getOrDefault(emptyList())
+                    }
+                } else {
+                    emptyList()
+                }
+                val sanitizedCasting = BookVoiceCastingConfig.sanitizeForEngine(
+                    config = _readerState.value.voiceCastingConfig,
+                    activeEngine = currentPrefs.ttsEngineType,
+                    vieNeuVoices = catalog,
+                    fallbackMaleId = currentPrefs.defaultMaleVoiceId,
+                    fallbackFemaleId = currentPrefs.defaultFemaleVoiceId
+                )
+
+                withContext(Dispatchers.IO) {
+                    libraryManager.saveBookVoiceCastingConfig(book.id, sanitizedCasting)
+                }
+                BookAudioPlaybackService.syncSettings(getApplication())
+
+                _readerState.update { state ->
+                    if (state.book?.id != book.id) return@update state
+                    state.copy(
+                        isScanningCharacters = false,
+                        characterScanProgress = 1f,
+                        characterScanStatusText = "",
+                        scannedCharacters = summary.characters,
+                        scannedMaleDialogueCount = summary.maleDialogues,
+                        scannedFemaleDialogueCount = summary.femaleDialogues,
+                        voiceCastingConfig = sanitizedCasting,
+                        showCharacterVoicePicker = true
+                    )
+                }
+                _statusMessage.value = if (summary.characters.isEmpty()) {
+                    "Đã quét xong — chưa thấy tên nhân vật nổi bật, bạn vẫn có thể chọn Giọng Nam/Nữ mặc định."
+                } else {
+                    buildString {
+                        append("Đã quét ${summary.characters.size} nhân vật thoại nhiều nhất")
+                        if (summary.maleDialogues > 0 || summary.femaleDialogues > 0) {
+                            append(" • ${summary.maleDialogues} thoại Nam · ${summary.femaleDialogues} thoại Nữ")
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _readerState.update {
+                    it.copy(
+                        isScanningCharacters = false,
+                        characterScanProgress = 0f,
+                        characterScanStatusText = ""
+                    )
+                }
+                throw e
+            } catch (t: Throwable) {
+                _readerState.update {
+                    it.copy(
+                        isScanningCharacters = false,
+                        characterScanProgress = 0f,
+                        characterScanStatusText = ""
+                    )
+                }
+                _statusMessage.value = "Lỗi quét hội thoại: ${t.message ?: "Vui lòng thử lại"}"
+            } finally {
+                _readerState.update {
+                    if (it.isScanningCharacters) {
+                        it.copy(
+                            isScanningCharacters = false,
+                            characterScanProgress = 0f,
+                            characterScanStatusText = ""
+                        )
+                    } else {
+                        it
+                    }
+                }
             }
-            if (detected.isEmpty()) {
-                _statusMessage.value = "Chưa nhận diện được nhân vật nổi bật trong truyện này."
+        }
+    }
+
+    fun updateVoiceCastingConfig(
+        updatedConfig: BookVoiceCastingConfig,
+        closePicker: Boolean = false
+    ) {
+        val currentPrefs = _readerPrefs.value
+        val activeEngine = currentPrefs.ttsEngineType
+        val catalog = if (activeEngine.isVieNeu) _vieNeuVoices.value else emptyList()
+        val sanitized = BookVoiceCastingConfig.sanitizeForEngine(
+            config = updatedConfig.copy(engineType = activeEngine),
+            activeEngine = activeEngine,
+            vieNeuVoices = catalog,
+            fallbackMaleId = currentPrefs.defaultMaleVoiceId,
+            fallbackFemaleId = currentPrefs.defaultFemaleVoiceId
+        )
+
+        // Đồng bộ giọng Nam/Nữ mặc định vào ReaderPreferences toàn cục
+        val updatedPrefs = currentPrefs.copy(
+            defaultMaleVoiceId = sanitized.defaultMaleVoiceId,
+            defaultFemaleVoiceId = sanitized.defaultFemaleVoiceId
+        )
+        _readerPrefs.value = updatedPrefs
+        libraryManager.saveReaderPreferences(updatedPrefs)
+
+        val legacyMap = if (!activeEngine.isVieNeu) {
+            sanitized.characterVoiceIds.mapValues { ReaderVoiceProfile.fromKey(it.value) }
+        } else {
+            emptyMap()
+        }
+
+        _readerState.update { state ->
+            state.copy(
+                voiceCastingConfig = sanitized,
+                characterVoiceAssignments = legacyMap,
+                showCharacterVoicePicker = if (closePicker) false else state.showCharacterVoicePicker
+            )
+        }
+
+        val book = _readerState.value.book
+        viewModelScope.launch(Dispatchers.IO) {
+            if (book != null) {
+                libraryManager.saveBookVoiceCastingConfig(book.id, sanitized)
+            }
+            BookAudioPlaybackService.syncSettings(getApplication())
+        }
+
+        if (closePicker) {
+            val assignedCount = sanitized.characterVoiceIds.count { it.value.isNotBlank() }
+            _statusMessage.value = if (assignedCount > 0) {
+                "Đã lưu giọng Nam/Nữ mặc định & $assignedCount nhân vật (${activeEngine.label})"
+            } else {
+                "Đã lưu giọng Nam/Nữ mặc định (${activeEngine.label})"
             }
         }
     }
 
     fun confirmCharacterVoiceAssignments(assignments: Map<String, ReaderVoiceProfile>) {
-        val book = _readerState.value.book ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            libraryManager.saveCharacterVoiceAssignments(book.id, assignments)
-            BookAudioPlaybackService.syncSettings(getApplication())
-        }
-        _readerState.update { state ->
-            state.copy(
-                characterVoiceAssignments = assignments,
-                showCharacterVoicePicker = false
-            )
-        }
-        _statusMessage.value = if (assignments.isNotEmpty()) {
-            "Đã áp dụng giọng cho ${assignments.size} nhân vật"
-        } else {
-            "Tất cả nhân vật dùng giọng người dẫn truyện"
-        }
+        val current = _readerState.value.voiceCastingConfig
+        updateVoiceCastingConfig(
+            updatedConfig = current.copy(
+                engineType = _readerPrefs.value.ttsEngineType,
+                characterVoiceIds = assignments.mapValues { it.value.storageKey }
+            ),
+            closePicker = true
+        )
     }
 
     fun toggleCharacterVoicePicker() {
         _readerState.update { state ->
-            if (state.scannedCharacters.isEmpty()) {
-                state
-            } else {
-                state.copy(showCharacterVoicePicker = !state.showCharacterVoicePicker)
-            }
+            state.copy(showCharacterVoicePicker = !state.showCharacterVoicePicker)
         }
     }
 
@@ -2935,6 +3222,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         importScanJob?.cancel()
         bookActionJob?.cancel()
         translationJob?.cancel()
+        characterScanJob?.cancel()
         activeStagedItems.forEach { item ->
             runCatching { File(item.workspace.sessionDirPath).deleteRecursively() }
         }
@@ -2949,6 +3237,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         val nativePdfFilePath: String?,
         val chapterIndex: Int,
         val paragraphIndex: Int,
+        val savedVoiceCasting: BookVoiceCastingConfig = BookVoiceCastingConfig(),
         val savedCharacterVoices: Map<String, ReaderVoiceProfile>,
         val savedScannedCharacters: List<DetectedCharacter>,
         val cachedTranslations: Map<Int, String> = emptyMap(),

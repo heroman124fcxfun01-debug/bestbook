@@ -172,6 +172,7 @@ import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.audio.vieneu.VieNeuTurboVoiceRepository
 import com.example.data.BookIllustrationItem
+import com.example.data.BookVoiceCastingConfig
 import com.example.data.CustomAmbientTrack
 import com.example.data.CustomImportedFont
 import com.example.data.HorizontalPageEffect
@@ -286,6 +287,7 @@ fun BookReaderScreen(
     onScanCharacters: () -> Unit,
     onToggleCharacterPickerExpanded: () -> Unit = {},
     onConfirmCharacterAssignments: (Map<String, ReaderVoiceProfile>) -> Unit,
+    onUpdateVoiceCastingConfig: (BookVoiceCastingConfig, Boolean) -> Unit = { _, _ -> },
     onHideCharacterPicker: () -> Unit,
     onSelectAmbientSound: (AmbientSoundTrack) -> Unit,
     onChangeAmbientVolume: (Float) -> Unit,
@@ -578,11 +580,13 @@ fun BookReaderScreen(
         }
     }
 
-    // Quét danh sách giọng offline trên máy khi mở Cài đặt nghe sách.
+    // Chỉ quét danh sách giọng offline Android khi Engine đang chọn là TTS hệ thống (tuyệt đối không gọi khi dùng VieNeu-TTS).
     // KHÔNG tự phát âm thanh nền một mình — âm thanh nền chỉ phát cùng lúc khi giọng đọc sách đang phát!
-    LaunchedEffect(showAudioSettingsSheet) {
+    LaunchedEffect(showAudioSettingsSheet, readerPrefs.ttsEngineType) {
         if (showAudioSettingsSheet) {
-            BookAudioPlaybackService.refreshDeviceVoices(context)
+            if (!readerPrefs.ttsEngineType.isVieNeu) {
+                BookAudioPlaybackService.refreshDeviceVoices(context)
+            }
             BookAudioPlaybackService.setAmbientPreview(context, false)
         }
     }
@@ -1846,6 +1850,7 @@ fun BookReaderScreen(
                 // ⚙️ Cài đặt nghe sách
                 val settingsActive = showAudioSettingsSheet ||
                     readerPrefs.isAnyAmbientActive ||
+                    readerState.voiceCastingConfig.hasAnyCustomAssignment ||
                     readerState.characterVoiceAssignments.isNotEmpty()
                 Reader3DKeycapButton(
                     onClick = {
@@ -2172,11 +2177,16 @@ fun BookReaderScreen(
                     scannedCharacters = readerState.scannedCharacters,
                     showCharacterVoicePicker = readerState.showCharacterVoicePicker,
                     savedCharacterAssignments = readerState.characterVoiceAssignments,
+                    characterScanProgress = readerState.characterScanProgress,
+                    characterScanStatusText = readerState.characterScanStatusText,
+                    voiceCastingConfig = readerState.voiceCastingConfig,
                     activePreviewTag = audioPlaybackState.activePreviewTag,
                     onSelectNarratorVoice = onSelectNarratorVoice,
                     onSelectSystemVoice = onSelectSystemVoice,
                     onRefreshDeviceVoices = {
-                        BookAudioPlaybackService.refreshDeviceVoices(context)
+                        if (!readerPrefs.ttsEngineType.isVieNeu) {
+                            BookAudioPlaybackService.refreshDeviceVoices(context)
+                        }
                     },
                     onPreviewSystemVoice = { voiceName ->
                         BookAudioPlaybackService.previewVoice(
@@ -2223,6 +2233,7 @@ fun BookReaderScreen(
                     onScanCharactersClick = onScanCharacters,
                     onToggleCharacterPickerExpanded = onToggleCharacterPickerExpanded,
                     onConfirmCharacterAssignments = onConfirmCharacterAssignments,
+                    onUpdateVoiceCastingConfig = onUpdateVoiceCastingConfig,
                     onSelectAmbientSound = onSelectAmbientSound,
                     onChangeAmbientVolume = onChangeAmbientVolume,
                     customAmbientTracks = customAmbientTracks,

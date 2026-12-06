@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +51,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -60,7 +62,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,6 +71,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -78,9 +80,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.net.Uri
 import com.example.audio.AmbientSoundTrack
+import com.example.audio.CharacterGender
 import com.example.audio.DetectedCharacter
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuVoiceMeta
+import com.example.data.BookVoiceCastingConfig
 import com.example.data.CustomAmbientTrack
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
@@ -89,15 +93,26 @@ import com.example.data.TtsEngineType
 import com.example.service.DeviceOfflineVoice
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.theme.IosBlue
+import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 
+private data class EngineVoiceChoice(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val badge: String,
+    val isMale: Boolean,
+    val isFemale: Boolean,
+    val isCustom: Boolean = false
+)
+
 /**
- * Bảng Cài đặt nghe sách phong cách iOS tối giản trong trình đọc sách:
- * 1. Giọng người dẫn truyện (dạng mũi tên xổ xuống gọn gàng)
- * 2. Giọng gốc trên thiết bị (Offline • ưu tiên QUALITY_HIGH + nút Tải thêm giọng chất lượng cao)
- * 3. Tùy chỉnh nâng cao (Pitch 0.60–1.40, Tốc độ 0.70–1.80, Ngắt nghỉ 150–800ms + Nghe thử + Khôi phục mặc định)
- * 4. Quét nhân vật (Top 7 nhân vật -> chọn giọng -> OK) + Công tắc Bật/Tắt giọng nhân vật ngay bên dưới
- * 5. Âm thanh nền (Tắt + 3 nhạc nền du dương offline + âm lượng)
+ * Bảng Cài đặt nghe sách phong cách nổi khối (neo-brutalist) trong trình đọc sách:
+ * 0. Khóa chặt 1 Engine duy nhất (VieNeu-TTS hoặc TTS hệ thống)
+ * 1. Cài đặt giọng dẫn truyện & tham số riêng của Engine đang chọn
+ * 2. Thư viện "Sửa cách đọc"
+ * 3. Quét giọng nhân vật và giọng nam nữ (2 phần: Giọng Nam/Nữ mặc định + Top 7 nhân vật thoại nhiều nhất)
+ * 4. Âm thanh nền offline
  */
 @Composable
 fun ReaderAudioSettingsSheetContent(
@@ -107,6 +122,9 @@ fun ReaderAudioSettingsSheetContent(
     scannedCharacters: List<DetectedCharacter>,
     showCharacterVoicePicker: Boolean,
     savedCharacterAssignments: Map<String, ReaderVoiceProfile>,
+    characterScanProgress: Float = 0f,
+    characterScanStatusText: String = "",
+    voiceCastingConfig: BookVoiceCastingConfig = BookVoiceCastingConfig(),
     activePreviewTag: String? = null,
     onSelectNarratorVoice: (ReaderVoiceProfile) -> Unit,
     onSelectSystemVoice: (String?) -> Unit,
@@ -123,6 +141,7 @@ fun ReaderAudioSettingsSheetContent(
     onScanCharactersClick: () -> Unit,
     onToggleCharacterPickerExpanded: () -> Unit = {},
     onConfirmCharacterAssignments: (Map<String, ReaderVoiceProfile>) -> Unit,
+    onUpdateVoiceCastingConfig: (BookVoiceCastingConfig, Boolean) -> Unit = { _, _ -> },
     onSelectAmbientSound: (AmbientSoundTrack) -> Unit,
     onChangeAmbientVolume: (Float) -> Unit,
     customAmbientTracks: List<CustomAmbientTrack> = emptyList(),
@@ -155,20 +174,89 @@ fun ReaderAudioSettingsSheetContent(
 ) {
     var narratorDropdownExpanded by remember { mutableStateOf(false) }
 
-    // Draft character -> voice map while the scanned character picker is open
-    val draftCharVoices = remember { mutableStateMapOf<String, ReaderVoiceProfile?>() }
-    LaunchedEffect(showCharacterVoicePicker, scannedCharacters, savedCharacterAssignments) {
-        if (showCharacterVoicePicker) {
-            draftCharVoices.clear()
-            scannedCharacters.forEachIndexed { idx, char ->
-                val existing = savedCharacterAssignments[char.name]
-                if (existing != null) {
-                    draftCharVoices[char.name] = existing
-                } else {
-                    val allVoices = ReaderVoiceProfile.entries
-                    draftCharVoices[char.name] = allVoices[(idx + 1) % allVoices.size]
+    // Danh sách giọng ĐỘC QUYỀN của Engine đang được chọn — tuyệt đối không pha trộn 2 Engine!
+    val activeEngine = readerPrefs.ttsEngineType
+    val activeEngineVoices = remember(activeEngine, vieNeuVoices) {
+        if (activeEngine.isVieNeu) {
+            if (vieNeuVoices.isNotEmpty()) {
+                vieNeuVoices.map { voice ->
+                    EngineVoiceChoice(
+                        id = voice.name,
+                        label = voice.name,
+                        shortLabel = voice.name,
+                        badge = voice.shortTag,
+                        isMale = voice.isMale,
+                        isFemale = voice.isFemale,
+                        isCustom = voice.isCustom
+                    )
                 }
+            } else {
+                listOf(
+                    EngineVoiceChoice(
+                        id = BookVoiceCastingConfig.DEFAULT_VIENEU_MALE,
+                        label = BookVoiceCastingConfig.DEFAULT_VIENEU_MALE,
+                        shortLabel = BookVoiceCastingConfig.DEFAULT_VIENEU_MALE,
+                        badge = "Nam",
+                        isMale = true,
+                        isFemale = false
+                    ),
+                    EngineVoiceChoice(
+                        id = BookVoiceCastingConfig.DEFAULT_VIENEU_FEMALE,
+                        label = BookVoiceCastingConfig.DEFAULT_VIENEU_FEMALE,
+                        shortLabel = BookVoiceCastingConfig.DEFAULT_VIENEU_FEMALE,
+                        badge = "Nữ",
+                        isMale = false,
+                        isFemale = true
+                    )
+                )
             }
+        } else {
+            ReaderVoiceProfile.entries.map { profile ->
+                EngineVoiceChoice(
+                    id = profile.storageKey,
+                    label = profile.displayName,
+                    shortLabel = profile.shortLabel,
+                    badge = if (profile.isMale) "Nam" else "Nữ",
+                    isMale = profile.isMale,
+                    isFemale = !profile.isMale,
+                    isCustom = false
+                )
+            }
+        }
+    }
+
+    val effectiveCastingConfig = remember(
+        voiceCastingConfig,
+        activeEngine,
+        vieNeuVoices,
+        readerPrefs.defaultMaleVoiceId,
+        readerPrefs.defaultFemaleVoiceId
+    ) {
+        BookVoiceCastingConfig.sanitizeForEngine(
+            config = voiceCastingConfig,
+            activeEngine = activeEngine,
+            vieNeuVoices = vieNeuVoices,
+            fallbackMaleId = readerPrefs.defaultMaleVoiceId,
+            fallbackFemaleId = readerPrefs.defaultFemaleVoiceId
+        )
+    }
+
+    fun voiceShortLabelForId(voiceId: String): String {
+        return activeEngineVoices.firstOrNull { it.id == voiceId }?.shortLabel
+            ?: voiceId.ifBlank { "Mặc định" }
+    }
+
+    fun orderedVoicesForGender(targetGender: CharacterGender): List<EngineVoiceChoice> {
+        return when (targetGender) {
+            CharacterGender.MALE -> activeEngineVoices.sortedWith(
+                compareByDescending<EngineVoiceChoice> { it.isMale }
+                    .thenByDescending { it.isCustom }
+            )
+            CharacterGender.FEMALE -> activeEngineVoices.sortedWith(
+                compareByDescending<EngineVoiceChoice> { it.isFemale }
+                    .thenByDescending { it.isCustom }
+            )
+            CharacterGender.UNKNOWN -> activeEngineVoices.sortedByDescending { it.isCustom }
         }
     }
 
@@ -516,99 +604,177 @@ fun ReaderAudioSettingsSheetContent(
             }
 
             // =================================================================
-            // 3. PHÂN VAI NHÂN VẬT (Quét 1 lần lưu sẵn + nút tam giác ▼ xổ bảng ngay)
+            // 3. QUÉT GIỌNG NHÂN VẬT VÀ GIỌNG NAM NỮ (2 phần xổ xuống, khóa theo Engine)
             // =================================================================
+            val topSevenCharacters = remember(scannedCharacters) {
+                scannedCharacters
+                    .sortedByDescending { it.displayTurnCount }
+                    .take(7)
+            }
+            val assignedCharacterCount = remember(effectiveCastingConfig, topSevenCharacters) {
+                topSevenCharacters.count { !effectiveCastingConfig.characterVoiceIds[it.name].isNullOrBlank() }
+            }
+            val engineLockTitle = if (activeEngine.isVieNeu) "VieNeu-TTS" else "TTS hệ thống"
+
             AudioSectionBlock(
                 icon = Icons.Rounded.DocumentScanner,
-                title = "Phân vai nhân vật",
+                title = "Quét giọng nhân vật và giọng nam nữ",
                 subtitle = when {
-                    scannedCharacters.isNotEmpty() -> {
-                        "Đã lưu ${scannedCharacters.size} nhân vật (${savedCharacterAssignments.size} đã gán) • Bấm ▼ để mở"
+                    isScanningCharacters -> characterScanStatusText.ifBlank {
+                        "Đang phân tích hội thoại toàn sách..."
                     }
-                    else -> "Quét 1 lần cho sách này để lưu bảng nhân vật"
-                },
-                trailingAction = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    topSevenCharacters.isNotEmpty() -> {
+                        "Đã quét ${topSevenCharacters.size} nhân vật ($assignedCharacterCount đã gán) • Khóa $engineLockTitle"
+                    }
+                    else -> "Phân tích thoại toàn sách & chọn giọng Nam/Nữ, 7 nhân vật chính"
+                }
+            ) {
+                // Hàng nút hành động nổi khối: [Quét giọng nhân vật và giọng nam nữ] + [▼/▲]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NeoBrutalistPressBox(
+                        onClick = onScanCharactersClick,
+                        enabled = !isScanningCharacters,
+                        isPill = false,
+                        cornerRadius = 12.dp,
+                        shadowOffset = 3.dp,
+                        pressDepth = 2.dp,
+                        borderWidth = 1.5.dp,
+                        containerColor = IosBlue,
+                        borderColor = borderCol,
+                        shadowColor = neoHardShadowColor(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("audio_scan_characters_button")
                     ) {
-                        NeoBrutalistPressBox(
-                            onClick = onScanCharactersClick,
-                            enabled = !isScanningCharacters,
-                            isPill = true,
-                            shadowOffset = 3.dp,
-                            pressDepth = 2.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = IosBlue,
-                            borderColor = borderCol,
-                            shadowColor = neoHardShadowColor(),
-                            modifier = Modifier.testTag("audio_scan_characters_button")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (isScanningCharacters) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 1.8.dp,
-                                        color = Color.White
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DocumentScanner,
-                                        contentDescription = "Quét nhân vật truyện",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                                Text(
-                                    text = if (isScanningCharacters) "Đang quét…" else "Quét",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
+                            if (isScanningCharacters) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
                                     color = Color.White
                                 )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.DocumentScanner,
+                                    contentDescription = "Quét giọng nhân vật và giọng nam nữ",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
-                        }
-
-                        // Nút tam giác bên cạnh nút Quét — ấn là xổ/thu bảng danh sách nhân vật đã lưu
-                        val hasSavedList = scannedCharacters.isNotEmpty()
-                        NeoBrutalistPressBox(
-                            onClick = onToggleCharacterPickerExpanded,
-                            enabled = hasSavedList && !isScanningCharacters,
-                            isPill = false,
-                            cornerRadius = 9.dp,
-                            shadowOffset = 2.5.dp,
-                            pressDepth = 1.8.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = if (showCharacterVoicePicker && hasSavedList) IosBlue else itemBg,
-                            borderColor = borderCol,
-                            shadowColor = if (hasSavedList) neoHardShadowColor() else Color.Transparent,
-                            modifier = Modifier
-                                .size(31.dp)
-                                .alpha(if (hasSavedList) 1f else 0.38f)
-                                .testTag("audio_characters_expand_toggle")
-                        ) {
-                            Icon(
-                                imageVector = if (showCharacterVoicePicker) {
-                                    Icons.Rounded.ArrowDropUp
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isScanningCharacters) {
+                                    "Đang quét hội thoại…"
                                 } else {
-                                    Icons.Rounded.ArrowDropDown
+                                    "Quét giọng nhân vật và giọng nam nữ"
                                 },
-                                contentDescription = if (showCharacterVoicePicker) {
-                                    "Thu gọn bảng nhân vật đã lưu"
-                                } else {
-                                    "Mở bảng nhân vật đã lưu"
-                                },
-                                tint = if (showCharacterVoicePicker && hasSavedList) Color.White else primaryInk,
-                                modifier = Modifier.size(22.dp)
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+
+                    // Nút mũi tên xổ xuống bên cạnh nút Quét — luôn mở được bảng 2 phần (Giọng Nam/Nữ + 7 nhân vật)
+                    NeoBrutalistPressBox(
+                        onClick = onToggleCharacterPickerExpanded,
+                        enabled = !isScanningCharacters,
+                        isPill = false,
+                        cornerRadius = 12.dp,
+                        shadowOffset = 3.dp,
+                        pressDepth = 2.dp,
+                        borderWidth = 1.5.dp,
+                        containerColor = if (showCharacterVoicePicker) IosBlue else itemBg,
+                        borderColor = borderCol,
+                        shadowColor = neoHardShadowColor(),
+                        modifier = Modifier
+                            .size(44.dp)
+                            .alpha(if (isScanningCharacters) 0.5f else 1f)
+                            .testTag("audio_characters_expand_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (showCharacterVoicePicker) {
+                                Icons.Rounded.ArrowDropUp
+                            } else {
+                                Icons.Rounded.ArrowDropDown
+                            },
+                            contentDescription = if (showCharacterVoicePicker) {
+                                "Thu gọn bảng giọng nam nữ và nhân vật"
+                            } else {
+                                "Mở bảng giọng nam nữ và nhân vật"
+                            },
+                            tint = if (showCharacterVoicePicker) Color.White else primaryInk,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
-            ) {
-                // Công tắc Bật / Tắt giọng nhân vật ngay dưới mục Quét
+
+                // Thanh tiến trình gọn nhẹ khi quét chạy ngầm (không bao giờ đơ giao diện)
+                AnimatedVisibility(
+                    visible = isScanningCharacters,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 3.dp, bottom = 3.dp)
+                            .neoHardOffsetShadow(cornerRadius = 12.dp, offsetX = 2.5.dp, offsetY = 2.5.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(itemBg)
+                            .border(1.5.dp, borderCol, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("character_scan_progress_card"),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = characterScanStatusText.ifBlank { "Đang phân tích hội thoại từng chương…" },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${(characterScanProgress.coerceIn(0f, 1f) * 100).toInt()}%",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = IosBlue
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { characterScanProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape),
+                            color = IosBlue,
+                            trackColor = cardBg,
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                // Công tắc Bật / Tắt giọng nhân vật ngay dưới nút Quét
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -630,7 +796,7 @@ fun ReaderAudioSettingsSheetContent(
                         )
                         Text(
                             text = if (readerPrefs.characterVoicesEnabled) {
-                                "Đang bật — Tự đổi giọng theo từng nhân vật đã gán"
+                                "Đang bật — Tự đổi giọng Nam/Nữ & 7 nhân vật ($engineLockTitle)"
                             } else {
                                 "Đang tắt — Chỉ dùng giọng người dẫn truyện"
                             },
@@ -657,7 +823,9 @@ fun ReaderAudioSettingsSheetContent(
                     )
                 }
 
-                // Danh sách chọn giọng cho Top 7 nhân vật — CHỈ hiện khi vừa bấm nút Quét
+                // Khung nổi khối xổ xuống chia đúng 2 phần:
+                // - Phần 1: Giọng Nam và Giọng Nữ mặc định (2 lựa chọn)
+                // - Phần 2: 7 giọng nhân vật xuất hiện nhiều nhất trong truyện
                 AnimatedVisibility(
                     visible = showCharacterVoicePicker,
                     enter = expandVertically() + fadeIn(),
@@ -673,35 +841,172 @@ fun ReaderAudioSettingsSheetContent(
                             .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
                             .padding(12.dp)
                             .testTag("character_voice_picker_panel"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (scannedCharacters.isEmpty()) {
+                        // Nhãn báo đồng bộ Engine duy nhất
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(IosBlue.copy(alpha = 0.10f))
+                                .border(1.dp, borderCol.copy(alpha = 0.35f), RoundedCornerShape(9.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
-                                text = "Không tìm thấy tên nhân vật nổi bật trong nội dung sách này.",
-                                fontSize = 11.sp,
+                                text = "Đồng bộ 1 Engine: $engineLockTitle",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = IosBlue
+                            )
+                            Text(
+                                text = "${activeEngineVoices.size} giọng",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
                                 color = secondaryInk
                             )
-                        } else {
-                            Text(
-                                text = "Top ${scannedCharacters.size} nhân vật nổi bật — Chọn giọng riêng:",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = primaryInk
+                        }
+
+                        // ---------------------------------------------------------
+                        // PHẦN 1: GIỌNG NAM VÀ GIỌNG NỮ MẶC ĐỊNH (ĐÚNG 2 LỰA CHỌN)
+                        // ---------------------------------------------------------
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_casting_part1_gender_defaults"),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "Phần 1 • Giọng Nam và Giọng Nữ mặc định",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryInk
+                                )
+                                Text(
+                                    text = "Áp dụng cho lời thoại nhân vật phụ hoặc không nêu rõ tên",
+                                    fontSize = 9.5.sp,
+                                    color = secondaryInk
+                                )
+                            }
+
+                            // Ô 1: Giọng Nam mặc định
+                            DefaultGenderVoiceRow(
+                                genderLabel = "Giọng Nam",
+                                accentColor = IosBlue,
+                                selectedVoiceId = effectiveCastingConfig.defaultMaleVoiceId,
+                                selectedVoiceLabel = voiceShortLabelForId(effectiveCastingConfig.defaultMaleVoiceId),
+                                voices = orderedVoicesForGender(CharacterGender.MALE),
+                                cardBg = cardBg,
+                                itemBg = itemBg,
+                                borderCol = borderCol,
+                                primaryInk = primaryInk,
+                                secondaryInk = secondaryInk,
+                                testTagName = "default_male_voice_selector",
+                                onSelectVoice = { chosenId ->
+                                    onUpdateVoiceCastingConfig(
+                                        effectiveCastingConfig.copy(
+                                            engineType = activeEngine,
+                                            defaultMaleVoiceId = chosenId
+                                        ),
+                                        false
+                                    )
+                                }
                             )
 
-                            scannedCharacters.forEachIndexed { idx, character ->
-                                var expandedMenu by remember(character.name) { mutableStateOf(false) }
-                                val assignedVoice = draftCharVoices[character.name]
+                            // Ô 2: Giọng Nữ mặc định
+                            DefaultGenderVoiceRow(
+                                genderLabel = "Giọng Nữ",
+                                accentColor = IosOrange,
+                                selectedVoiceId = effectiveCastingConfig.defaultFemaleVoiceId,
+                                selectedVoiceLabel = voiceShortLabelForId(effectiveCastingConfig.defaultFemaleVoiceId),
+                                voices = orderedVoicesForGender(CharacterGender.FEMALE),
+                                cardBg = cardBg,
+                                itemBg = itemBg,
+                                borderCol = borderCol,
+                                primaryInk = primaryInk,
+                                secondaryInk = secondaryInk,
+                                testTagName = "default_female_voice_selector",
+                                onSelectVoice = { chosenId ->
+                                    onUpdateVoiceCastingConfig(
+                                        effectiveCastingConfig.copy(
+                                            engineType = activeEngine,
+                                            defaultFemaleVoiceId = chosenId
+                                        ),
+                                        false
+                                    )
+                                }
+                            )
+                        }
 
-                                Row(
+                        HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.25f))
+
+                        // ---------------------------------------------------------
+                        // PHẦN 2: 7 GIỌNG NHÂN VẬT XUẤT HIỆN NHIỀU NHẤT TRONG TRUYỆN
+                        // ---------------------------------------------------------
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_casting_part2_top_characters"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "Phần 2 • 7 giọng nhân vật xuất hiện nhiều nhất",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryInk
+                                )
+                                Text(
+                                    text = if (topSevenCharacters.isNotEmpty()) {
+                                        "Sắp xếp theo tần suất thoại cao nhất • Chỉ hiển thị giọng $engineLockTitle"
+                                    } else {
+                                        "Bấm \"Quét giọng nhân vật và giọng nam nữ\" để thống kê 7 nhân vật chính"
+                                    },
+                                    fontSize = 9.5.sp,
+                                    color = secondaryInk
+                                )
+                            }
+
+                            if (topSevenCharacters.isEmpty()) {
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(cardBg)
+                                        .border(1.dp, borderCol.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
                                 ) {
+                                    Text(
+                                        text = "Chưa có dữ liệu nhân vật cho sách này. Hãy bấm nút \"Quét giọng nhân vật và giọng nam nữ\" phía trên để quét toàn bộ hội thoại.",
+                                        fontSize = 10.5.sp,
+                                        color = secondaryInk
+                                    )
+                                }
+                            } else {
+                                topSevenCharacters.forEachIndexed { idx, character ->
+                                    var expandedMenu by remember(character.name, activeEngine) { mutableStateOf(false) }
+                                    val assignedVoiceId = effectiveCastingConfig.characterVoiceIds[character.name]
+                                        ?.takeIf { it.isNotBlank() }
+                                    val fallbackGenderLabel = when (character.gender) {
+                                        CharacterGender.MALE -> "Mặc định (Nam)"
+                                        CharacterGender.FEMALE -> "Mặc định (Nữ)"
+                                        CharacterGender.UNKNOWN -> "Theo Nam/Nữ"
+                                    }
+                                    val buttonText = if (assignedVoiceId != null) {
+                                        voiceShortLabelForId(assignedVoiceId)
+                                    } else {
+                                        fallbackGenderLabel
+                                    }
+                                    val sortedVoicesForChar = remember(character.gender, activeEngineVoices) {
+                                        orderedVoicesForGender(character.gender)
+                                    }
+
                                     Row(
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
@@ -709,116 +1014,200 @@ fun ReaderAudioSettingsSheetContent(
                                             modifier = Modifier
                                                 .size(24.dp)
                                                 .clip(CircleShape)
-                                                .background(IosBlue.copy(alpha = 0.12f)),
+                                                .background(
+                                                    when (character.gender) {
+                                                        CharacterGender.FEMALE -> IosOrange.copy(alpha = 0.16f)
+                                                        else -> IosBlue.copy(alpha = 0.14f)
+                                                    }
+                                                )
+                                                .border(1.dp, borderCol.copy(alpha = 0.45f), CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = "${idx + 1}",
                                                 fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = IosBlue
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = when (character.gender) {
+                                                    CharacterGender.FEMALE -> IosOrange
+                                                    else -> IosBlue
+                                                }
                                             )
                                         }
+
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = character.name,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
+                                                text = "${character.name} • ${character.displayTurnCount} lượt",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
                                                 color = primaryInk,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${character.mentionCount} lần xuất hiện",
-                                                fontSize = 9.sp,
-                                                color = secondaryInk
-                                            )
-                                        }
-                                    }
-
-                                    Box {
-                                        NeoBrutalistPressBox(
-                                            onClick = { expandedMenu = true },
-                                            isPill = true,
-                                            shadowOffset = 2.dp,
-                                            pressDepth = 1.5.dp,
-                                            borderWidth = 1.5.dp,
-                                            containerColor = cardBg,
-                                            borderColor = borderCol,
-                                            shadowColor = neoHardShadowColor(),
-                                            modifier = Modifier.testTag("character_voice_selector_$idx")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Person,
-                                                    contentDescription = null,
-                                                    tint = IosBlue,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                                Text(
-                                                    text = assignedVoice?.shortLabel ?: "Dẫn truyện",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = primaryInk,
-                                                    maxLines = 1
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                    contentDescription = "Chọn giọng",
-                                                    tint = secondaryInk,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-
-                                        Neo3DDropdownMenu(
-                                            expanded = expandedMenu,
-                                            onDismissRequest = { expandedMenu = false },
-                                            containerColor = itemBg
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = "Mặc định (Người dẫn truyện)",
-                                                        fontSize = 12.sp,
-                                                        color = if (assignedVoice == null) IosBlue else primaryInk
-                                                    )
+                                                text = when (character.gender) {
+                                                    CharacterGender.MALE -> "Nhận diện: Thoại Nam"
+                                                    CharacterGender.FEMALE -> "Nhận diện: Thoại Nữ"
+                                                    CharacterGender.UNKNOWN -> "Tự nhận diện theo ngữ cảnh thoại"
                                                 },
-                                                onClick = {
-                                                    draftCharVoices[character.name] = null
-                                                    expandedMenu = false
-                                                }
+                                                fontSize = 9.sp,
+                                                color = secondaryInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
-                                            ReaderVoiceProfile.entries.forEach { v ->
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            text = v.displayName,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = if (assignedVoice == v) {
-                                                                FontWeight.SemiBold
-                                                            } else {
-                                                                FontWeight.Normal
+                                        }
+
+                                        Box {
+                                            NeoBrutalistPressBox(
+                                                onClick = { expandedMenu = true },
+                                                isPill = true,
+                                                shadowOffset = 2.dp,
+                                                pressDepth = 1.5.dp,
+                                                borderWidth = 1.5.dp,
+                                                containerColor = if (assignedVoiceId != null) {
+                                                    IosBlue.copy(alpha = 0.12f)
+                                                } else {
+                                                    cardBg
+                                                },
+                                                borderColor = borderCol,
+                                                shadowColor = neoHardShadowColor(),
+                                                modifier = Modifier
+                                                    .widthIn(min = 104.dp, max = 148.dp)
+                                                    .testTag("character_voice_selector_$idx")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Person,
+                                                        contentDescription = null,
+                                                        tint = if (assignedVoiceId != null) IosBlue else secondaryInk,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = buttonText,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = primaryInk,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                        contentDescription = "Chọn giọng cho ${character.name}",
+                                                        tint = secondaryInk,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Neo3DDropdownMenu(
+                                                expanded = expandedMenu,
+                                                onDismissRequest = { expandedMenu = false },
+                                                containerColor = itemBg
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .widthIn(min = 210.dp, max = 260.dp)
+                                                        .heightIn(max = 280.dp)
+                                                        .verticalScroll(rememberScrollState())
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "Mặc định (theo giọng Nam/Nữ)",
+                                                                    fontSize = 11.5.sp,
+                                                                    fontWeight = if (assignedVoiceId == null) FontWeight.Bold else FontWeight.Normal,
+                                                                    color = if (assignedVoiceId == null) IosBlue else primaryInk,
+                                                                    modifier = Modifier.weight(1f)
+                                                                )
+                                                                if (assignedVoiceId == null) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.Check,
+                                                                        contentDescription = null,
+                                                                        tint = IosBlue,
+                                                                        modifier = Modifier.size(14.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            val updatedMap = LinkedHashMap(effectiveCastingConfig.characterVoiceIds)
+                                                            updatedMap.remove(character.name)
+                                                            onUpdateVoiceCastingConfig(
+                                                                effectiveCastingConfig.copy(
+                                                                    engineType = activeEngine,
+                                                                    characterVoiceIds = updatedMap
+                                                                ),
+                                                                false
+                                                            )
+                                                            expandedMenu = false
+                                                        }
+                                                    )
+
+                                                    HorizontalDivider(thickness = 0.6.dp, color = borderCol.copy(alpha = 0.2f))
+
+                                                    sortedVoicesForChar.forEach { voiceOption ->
+                                                        val isSelected = assignedVoiceId == voiceOption.id
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = voiceOption.label,
+                                                                        fontSize = 12.sp,
+                                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                                        color = if (isSelected) IosBlue else primaryInk,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.weight(1f)
+                                                                    )
+                                                                    Text(
+                                                                        text = voiceOption.badge,
+                                                                        fontSize = 9.5.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = if (voiceOption.isCustom) IosOrange else secondaryInk
+                                                                    )
+                                                                    if (isSelected) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Rounded.Check,
+                                                                            contentDescription = null,
+                                                                            tint = IosBlue,
+                                                                            modifier = Modifier.size(14.dp)
+                                                                        )
+                                                                    }
+                                                                }
                                                             },
-                                                            color = if (assignedVoice == v) IosBlue else primaryInk
+                                                            onClick = {
+                                                                val updatedMap = LinkedHashMap(effectiveCastingConfig.characterVoiceIds)
+                                                                updatedMap[character.name] = voiceOption.id
+                                                                onUpdateVoiceCastingConfig(
+                                                                    effectiveCastingConfig.copy(
+                                                                        engineType = activeEngine,
+                                                                        characterVoiceIds = updatedMap
+                                                                    ),
+                                                                    false
+                                                                )
+                                                                expandedMenu = false
+                                                            }
                                                         )
-                                                    },
-                                                    onClick = {
-                                                        draftCharVoices[character.name] = v
-                                                        expandedMenu = false
                                                     }
-                                                )
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                if (idx < scannedCharacters.lastIndex) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = borderCol)
+                                    if (idx < topSevenCharacters.lastIndex) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = borderCol.copy(alpha = 0.2f))
+                                    }
                                 }
                             }
                         }
@@ -831,14 +1220,7 @@ fun ReaderAudioSettingsSheetContent(
                         ) {
                             NeoBrutalistPressBox(
                                 onClick = {
-                                    val finalMap = LinkedHashMap<String, ReaderVoiceProfile>()
-                                    scannedCharacters.forEach { c ->
-                                        val chosen = draftCharVoices[c.name]
-                                        if (chosen != null) {
-                                            finalMap[c.name] = chosen
-                                        }
-                                    }
-                                    onConfirmCharacterAssignments(finalMap)
+                                    onUpdateVoiceCastingConfig(effectiveCastingConfig, true)
                                 },
                                 isPill = true,
                                 shadowOffset = 3.dp,
@@ -1169,3 +1551,154 @@ private fun AudioSectionBlock(
         content()
     }
 }
+
+@Composable
+private fun DefaultGenderVoiceRow(
+    genderLabel: String,
+    accentColor: Color,
+    selectedVoiceId: String,
+    selectedVoiceLabel: String,
+    voices: List<EngineVoiceChoice>,
+    cardBg: Color,
+    itemBg: Color,
+    borderCol: Color,
+    primaryInk: Color,
+    secondaryInk: Color,
+    testTagName: String,
+    onSelectVoice: (String) -> Unit
+) {
+    var expanded by remember(genderLabel, voices.size) { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(cardBg)
+            .border(1.2.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.16f))
+                    .border(1.dp, borderCol.copy(alpha = 0.55f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Person,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = genderLabel,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box {
+            NeoBrutalistPressBox(
+                onClick = { expanded = true },
+                isPill = true,
+                shadowOffset = 2.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.5.dp,
+                containerColor = itemBg,
+                borderColor = borderCol,
+                shadowColor = neoHardShadowColor(),
+                modifier = Modifier
+                    .widthIn(min = 120.dp, max = 165.dp)
+                    .testTag(testTagName)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = selectedVoiceLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Chọn $genderLabel",
+                        tint = accentColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            Neo3DDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                containerColor = itemBg
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 200.dp, max = 250.dp)
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    voices.forEach { voiceOption ->
+                        val isSelected = voiceOption.id == selectedVoiceId
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = voiceOption.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) IosBlue else primaryInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = voiceOption.badge,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (voiceOption.isCustom) IosOrange else secondaryInk
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = IosBlue,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                onSelectVoice(voiceOption.id)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

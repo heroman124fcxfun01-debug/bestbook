@@ -2,15 +2,47 @@ package com.example.audio
 
 import java.util.Locale
 
+enum class CharacterGender(val storageKey: String, val label: String) {
+    MALE("male", "Nam"),
+    FEMALE("female", "Nữ"),
+    UNKNOWN("unknown", "Chưa rõ");
+
+    companion object {
+        fun fromKey(key: String?): CharacterGender {
+            return entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: UNKNOWN
+        }
+    }
+}
+
 data class DetectedCharacter(
     val name: String,
-    val mentionCount: Int
+    val mentionCount: Int,
+    val dialogueCount: Int = 0,
+    val gender: CharacterGender = CharacterGender.UNKNOWN
+) {
+    /** Số lượt hiển thị ưu tiên số lượt thoại thực tế, dự phòng bằng số lần xuất hiện. */
+    val displayTurnCount: Int
+        get() = if (dialogueCount > 0) dialogueCount else mentionCount
+}
+
+data class CharacterScanSummary(
+    val characters: List<DetectedCharacter>,
+    val totalDialogues: Int = 0,
+    val maleDialogues: Int = 0,
+    val femaleDialogues: Int = 0
+)
+
+data class DialogueAttribution(
+    val characterName: String?,
+    val gender: CharacterGender,
+    val isDialogue: Boolean
 )
 
 /**
- * 100% Offline character extraction & dialogue speaker attribution engine.
- * Scans book chapters to identify up to 7 most frequent story characters,
- * and matches spoken dialogue paragraphs to their respective characters.
+ * 100% Offline character extraction, dialogue turn counter & male/female dialogue attribution engine.
+ * - Hỗ trợ quét cuốn sách theo luồng từng chương (streaming) trên nền Dispatchers.Default, không ngốn RAM.
+ * - Phân tích dấu thoại (-, –, —, "...", “...”, «...») và động từ dẫn thoại tiếng Việt.
+ * - Trả về tối đa 7 nhân vật có tần suất thoại cao nhất kèm giới tính Nam/Nữ suy luận.
  */
 object StoryCharacterScanner {
 
@@ -20,6 +52,8 @@ object StoryCharacterScanner {
         "lắc đầu", "mỉm cười", "lạnh giọng", "trầm giọng", "thầm nghĩ", "kêu",
         "thốt lên", "ngập ngừng", "trấn an", "nhắc", "phản bác", "giải thích",
         "tuyên bố", "ra lệnh", "cười nhạt", "cười lạnh", "nói nhỏ", "nói tiếp",
+        "cất tiếng", "lên tiếng", "mở miệng", "gằn giọng", "rít lên", "hừ lạnh",
+        "phán", "dặn", "khuyên", "than", "khen", "mắng", "chửi", "hỏi nhỏ",
         "said", "asked", "replied", "whispered", "shouted", "muttered"
     )
 
@@ -28,13 +62,46 @@ object StoryCharacterScanner {
         """(?<![\p{L}\p{N}])(\p{Lu}\p{Ll}+(?:[\s\-]+\p{Lu}\p{Ll}+){1,3})(?![\p{L}\p{N}])"""
     )
 
-    // Matches a single capitalized word directly followed by a speech verb (e.g. "Minh nói:", "An hỏi")
+    // Case-sensitive capitalized single name followed by optional adverb + case-insensitive speech verb
     private val singleNameBeforeVerbRegex = Regex(
-        """(?<![\p{L}\p{N}])(\p{Lu}\p{Ll}{1,14})\s+(?:khẽ\s+|chậm rãi\s+|lạnh lùng\s+|nhẹ nhàng\s+|vội\s+|liền\s+|bèn\s+|cũng\s+)?(?:${speechVerbs.joinToString("|") { Regex.escape(it) }})(?![\p{L}\p{N}])""",
-        RegexOption.IGNORE_CASE
+        """(?<![\p{L}\p{N}])(\p{Lu}\p{Ll}{1,14})\s+(?i:(?:khẽ\s+|chậm rãi\s+|lạnh lùng\s+|nhẹ nhàng\s+|vội\s+|liền\s+|bèn\s+|cũng\s+|lập tức\s+)?(?:${speechVerbs.joinToString("|") { Regex.escape(it) }}))(?![\p{L}\p{N}])"""
     )
 
-    private val dialogueOpeningMarkers = listOf("\"", "“", "«", "- ", "– ", "— ", "—", "–")
+    private val dialogueOpeningMarkers = listOf("\"", "“", "«", "- ", "– ", "— ", "—", "–", "-")
+
+    private val maleTitleAndPronounCues = listOf(
+        "hắn", "chàng", "anh ấy", "anh ta", "ông ấy", "ông ta", "lão", "lão gia",
+        "lão già", "lão nhân", "thầy", "huynh", "sư huynh", "đại ca", "ca ca",
+        "thiếu gia", "công tử", "tiền bối", "đạo trưởng", "hoàng thượng", "bệ hạ",
+        "vương gia", "thái tử", "tướng quân", "đàn ông", "nam tử", "nam nhân",
+        "thiếu niên", "thanh niên", "cậu ấy", "cậu ta", "chàng trai", "gã",
+        "chú", "bác", "ông", "bố", "ba", "cha", "anh"
+    )
+
+    private val femaleTitleAndPronounCues = listOf(
+        "nàng", "cô ấy", "cô ta", "cô gái", "chị ấy", "bà ấy", "bà ta", "bà lão",
+        "mẹ", "má", "em gái", "muội", "sư muội", "sư tỷ", "tỷ tỷ", "tỉ tỉ",
+        "tiểu thư", "công chúa", "hoàng hậu", "phi tần", "quý phi", "nữ tử",
+        "nữ nhân", "thiếu nữ", "tiên tử", "nữ hiệp", "thị nữ", "a hoàn",
+        "người phụ nữ", "cô nương", "nữ sinh", "cô bé", "chị", "cô", "bà"
+    )
+
+    private val maleMiddleOrGivenTokens = setOf(
+        "văn", "đức", "quang", "hữu", "mạnh", "hoàng", "hùng", "dũng", "cường",
+        "tuấn", "tùng", "nam", "bắc", "phong", "long", "hải", "sơn", "thành",
+        "đạt", "khải", "khoa", "kiệt", "lâm", "minh", "nhật", "phúc", "quân",
+        "thái", "thắng", "thịnh", "toàn", "trí", "trọng", "trung", "vũ", "viêm",
+        "thiên", "hạo", "hàn", "lăng", "tiêu", "diệp", "trần", "vương"
+    )
+
+    private val femaleMiddleOrGivenTokens = setOf(
+        "thị", "ngọc", "thu", "mai", "lan", "hương", "thảo", "linh", "nhi",
+        "nguyệt", "tuyết", "yến", "dao", "vy", "my", "trinh", "trang", "nhung",
+        "oanh", "phượng", "quyên", "quỳnh", "tâm", "thúy", "tiên", "trâm",
+        "trúc", "uyên", "vân", "xuân", "diễm", "dung", "duyên", "hà", "hạnh",
+        "hiền", "hoa", "hồng", "huệ", "huyền", "khánh", "kiều", "lệ", "liên",
+        "ly", "nga", "ngân", "nhã", "như", "nhiên", "nương", "muội", "tỷ"
+    )
 
     private val stopWords = setOf(
         // Structural & headings
@@ -83,62 +150,57 @@ object StoryCharacterScanner {
     )
 
     /**
-     * Scans chapter paragraphs offline and returns up to [maxCharacters] (default 7)
-     * most frequently appearing story characters.
+     * Bộ tích lũy quét từng chương theo luồng (streaming) — tránh nạp toàn bộ sách vào RAM cùng lúc.
      */
-    fun scanTopCharacters(
-        chaptersParagraphs: List<List<String>>,
-        maxCharacters: Int = 7
-    ): List<DetectedCharacter> {
-        if (chaptersParagraphs.isEmpty() || maxCharacters <= 0) return emptyList()
+    class StreamingCharacterAccumulator {
+        private val scoreMap = HashMap<String, Int>()
+        private val mentionMap = HashMap<String, Int>()
+        private val dialogueTurnMap = HashMap<String, Int>()
+        private val maleCueMap = HashMap<String, Int>()
+        private val femaleCueMap = HashMap<String, Int>()
+        private val displayMap = HashMap<String, String>()
+        private var totalParagraphs = 0
+        private var totalDialogues = 0
+        private var maleDialogues = 0
+        private var femaleDialogues = 0
 
-        // Sample up to 80 chapters evenly if the book is massive so scanning stays snappy on 4GB RAM
-        val sampledChapters = if (chaptersParagraphs.size <= 80) {
-            chaptersParagraphs
-        } else {
-            val step = chaptersParagraphs.size.toDouble() / 80.0
-            (0 until 80).map { i -> chaptersParagraphs[(i * step).toInt().coerceAtMost(chaptersParagraphs.lastIndex)] }
-        }
+        fun ingestChapter(paragraphs: List<String>) {
+            var prevTrimmed = ""
+            var prevCandidates = emptyList<String>()
+            var prevHasLeadIn = false
 
-        // Map normalized lowercase key -> (weighted score, raw mention count, preferred display casing)
-        val scoreMap = HashMap<String, Int>()
-        val mentionMap = HashMap<String, Int>()
-        val displayMap = HashMap<String, String>()
-
-        fun registerCandidate(rawName: String, weight: Int) {
-            val cleaned = cleanCandidateName(rawName) ?: return
-            val key = cleaned.lowercase(Locale("vi", "VN"))
-            if (isStopWord(key)) return
-            scoreMap[key] = (scoreMap[key] ?: 0) + weight
-            mentionMap[key] = (mentionMap[key] ?: 0) + 1
-            // Prefer cleaner capitalized display form
-            if (key !in displayMap) {
-                displayMap[key] = cleaned
-            }
-        }
-
-        for (chapter in sampledChapters) {
-            for (paragraph in chapter) {
+            for (paragraph in paragraphs) {
                 if (com.example.data.ReaderMediaToken.isImageParagraph(paragraph)) continue
                 val trimmed = paragraph.trim()
-                if (trimmed.length < 4) continue
-                val hasSpeechCue = speechVerbs.any { trimmed.contains(it, ignoreCase = true) } ||
-                    trimmed.contains('"') || trimmed.contains('“') || trimmed.contains(':')
+                if (trimmed.length < 3) continue
+                totalParagraphs++
+
+                val lower = trimmed.lowercase(Locale("vi", "VN"))
+                val isDialogue = isDialogueParagraph(trimmed)
+                val hasSpeechVerb = containsSpeechVerb(lower)
+                val hasSpeechCue = isDialogue || hasSpeechVerb || trimmed.contains(':')
+
+                val paraCandidates = ArrayList<Pair<String, Int>>() // key -> startIndex
+                val outsideQuotes = if (isDialogue) stripQuotedSegments(trimmed) else trimmed
 
                 // 1. Multi-word proper names (2..4 capitalized words)
                 for (match in multiWordNameRegex.findAll(trimmed)) {
                     val candidate = match.groupValues[1]
                     val startIdx = match.range.first
+                    val cleaned = cleanCandidateName(candidate) ?: continue
+                    val key = cleaned.lowercase(Locale("vi", "VN"))
+                    if (isStopWord(key)) continue
                     val isSentenceStart = startIdx == 0 ||
                         (startIdx >= 2 && trimmed[startIdx - 2] in charArrayOf('.', '!', '?', '…', ':', '"', '“'))
-                    // Boost names appearing mid-sentence or in dialogue/speech-verb paragraphs
                     val weight = when {
                         hasSpeechCue && !isSentenceStart -> 4
                         hasSpeechCue -> 3
                         !isSentenceStart -> 2
                         else -> 1
                     }
-                    registerCandidate(candidate, weight)
+                    registerCandidate(key, cleaned, weight)
+                    paraCandidates.add(key to startIdx)
+                    accumulateContextGender(key, lower, startIdx, cleaned.length)
                 }
 
                 // 2. Single-word proper names directly paired with a speech verb (e.g., "An cười đáp:")
@@ -146,63 +208,275 @@ object StoryCharacterScanner {
                     for (match in singleNameBeforeVerbRegex.findAll(trimmed)) {
                         val single = match.groupValues[1]
                         if (single.length >= 2) {
-                            registerCandidate(single, 3)
+                            val cleaned = cleanCandidateName(single) ?: continue
+                            val key = cleaned.lowercase(Locale("vi", "VN"))
+                            if (isStopWord(key)) continue
+                            registerCandidate(key, cleaned, 4)
+                            paraCandidates.add(key to match.range.first)
+                            accumulateContextGender(key, lower, match.range.first, cleaned.length)
                         }
                     }
                 }
-            }
-        }
 
-        if (scoreMap.isEmpty()) return emptyList()
+                // 3. Dialogue turn attribution & gender dialogue counting
+                if (isDialogue) {
+                    totalDialogues++
+                    var attributedKey: String? = null
 
-        // Merge shorter sub-names into full names if a full name already dominates (e.g. "Nguyễn Minh" absorbs "Minh" only if clearly redundant? Keep distinct unless exact suffix of a much stronger full name)
-        val sortedKeys = scoreMap.entries
-            .filter { (key, score) ->
-                val mentions = mentionMap[key] ?: 0
-                val wordCount = key.split(' ').size
-                // Multi-word names need at least 2 mentions (or 1 strong speech mention in very short test stories)
-                if (sampledChapters.sumOf { it.size } <= 25) {
-                    mentions >= 1 && score >= 2
-                } else {
-                    mentions >= 2 && (wordCount >= 2 || score >= 6)
+                    // 3a. Candidate directly before speech verb or colon inside this paragraph
+                    for ((key, startIdx) in paraCandidates) {
+                        val after = lower.substring((startIdx + key.length).coerceAtMost(lower.length)).take(36)
+                        if (after.startsWith(":") || containsSpeechVerb(after)) {
+                            attributedKey = key
+                            break
+                        }
+                    }
+
+                    // 3b. Candidate outside quotes in this dialogue paragraph
+                    if (attributedKey == null && outsideQuotes.isNotBlank()) {
+                        val outLower = outsideQuotes.lowercase(Locale("vi", "VN"))
+                        for ((key, _) in paraCandidates) {
+                            val idx = outLower.indexOf(key)
+                            if (idx >= 0 && isWholeWordMatch(outLower, idx, key.length)) {
+                                attributedKey = key
+                                break
+                            }
+                        }
+                    }
+
+                    // 3c. Pure dialogue following a lead-in paragraph ("Vương Lâm lạnh giọng nói:")
+                    if (attributedKey == null && prevHasLeadIn && prevCandidates.isNotEmpty()) {
+                        attributedKey = prevCandidates.last()
+                    }
+
+                    if (attributedKey != null) {
+                        dialogueTurnMap[attributedKey] = (dialogueTurnMap[attributedKey] ?: 0) + 1
+                        scoreMap[attributedKey] = (scoreMap[attributedKey] ?: 0) + 5
+                    }
+
+                    // Count overall Male/Female dialogue turns (from outside quotes or lead-in context)
+                    val cueText = if (outsideQuotes.length >= 4) {
+                        outsideQuotes.lowercase(Locale("vi", "VN"))
+                    } else if (prevHasLeadIn) {
+                        prevTrimmed.lowercase(Locale("vi", "VN"))
+                    } else {
+                        lower
+                    }
+                    when (inferGenderFromText(cueText)) {
+                        CharacterGender.MALE -> {
+                            maleDialogues++
+                            if (attributedKey != null) {
+                                maleCueMap[attributedKey] = (maleCueMap[attributedKey] ?: 0) + 2
+                            }
+                        }
+                        CharacterGender.FEMALE -> {
+                            femaleDialogues++
+                            if (attributedKey != null) {
+                                femaleCueMap[attributedKey] = (femaleCueMap[attributedKey] ?: 0) + 2
+                            }
+                        }
+                        CharacterGender.UNKNOWN -> Unit
+                    }
+                } else if (hasSpeechVerb && trimmed.endsWith(":") && paraCandidates.isNotEmpty()) {
+                    // Explicit speech introducer ending in ":" counts as a strong speaking cue
+                    val leadSpeaker = paraCandidates.last().first
+                    dialogueTurnMap[leadSpeaker] = (dialogueTurnMap[leadSpeaker] ?: 0) + 1
+                    scoreMap[leadSpeaker] = (scoreMap[leadSpeaker] ?: 0) + 3
                 }
+
+                prevTrimmed = trimmed
+                prevCandidates = paraCandidates.map { it.first }
+                prevHasLeadIn = trimmed.endsWith(":") || (hasSpeechVerb && !isDialogue)
             }
-            .sortedWith(
-                compareByDescending<Map.Entry<String, Int>> { it.value }
-                    .thenByDescending { mentionMap[it.key] ?: 0 }
-                    .thenBy { it.key }
-            )
-
-        val selected = mutableListOf<DetectedCharacter>()
-        val selectedLower = mutableListOf<String>()
-
-        for (entry in sortedKeys) {
-            if (selected.size >= maxCharacters) break
-            val key = entry.key
-            // Avoid picking both "Tiêu Viêm" and a fragmented duplicate like "Viêm" if already represented
-            val isDuplicateSubToken = selectedLower.any { existing ->
-                val existingParts = existing.split(' ')
-                val keyParts = key.split(' ')
-                (keyParts.size == 1 && existingParts.size >= 2 && key in existingParts) ||
-                    (existingParts.size == 1 && keyParts.size >= 2 && existing in keyParts)
-            }
-            if (isDuplicateSubToken) continue
-
-            selected.add(
-                DetectedCharacter(
-                    name = displayMap[key] ?: key,
-                    mentionCount = mentionMap[key] ?: 1
-                )
-            )
-            selectedLower.add(key)
         }
 
-        return selected
+        private fun registerCandidate(key: String, displayName: String, weight: Int) {
+            scoreMap[key] = (scoreMap[key] ?: 0) + weight
+            mentionMap[key] = (mentionMap[key] ?: 0) + 1
+            if (key !in displayMap) {
+                displayMap[key] = displayName
+            }
+        }
+
+        private fun accumulateContextGender(key: String, lowerParagraph: String, startIdx: Int, length: Int) {
+            val winStart = (startIdx - 28).coerceAtLeast(0)
+            val winEnd = (startIdx + length + 32).coerceAtMost(lowerParagraph.length)
+            if (winStart >= winEnd) return
+            val window = lowerParagraph.substring(winStart, winEnd)
+            when (inferGenderFromText(window)) {
+                CharacterGender.MALE -> maleCueMap[key] = (maleCueMap[key] ?: 0) + 1
+                CharacterGender.FEMALE -> femaleCueMap[key] = (femaleCueMap[key] ?: 0) + 1
+                CharacterGender.UNKNOWN -> Unit
+            }
+        }
+
+        fun buildSummary(maxCharacters: Int = 7): CharacterScanSummary {
+            if (scoreMap.isEmpty() || maxCharacters <= 0) {
+                return CharacterScanSummary(
+                    characters = emptyList(),
+                    totalDialogues = totalDialogues,
+                    maleDialogues = maleDialogues,
+                    femaleDialogues = femaleDialogues
+                )
+            }
+
+            val sortedKeys = scoreMap.entries
+                .filter { (key, score) ->
+                    val mentions = mentionMap[key] ?: 0
+                    val dialogues = dialogueTurnMap[key] ?: 0
+                    val wordCount = key.split(' ').size
+                    if (totalParagraphs <= 25) {
+                        mentions >= 1 && (dialogues >= 1 || score >= 2)
+                    } else {
+                        (dialogues >= 1 && mentions >= 2) || (mentions >= 2 && (wordCount >= 2 || score >= 6))
+                    }
+                }
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, Int>> { dialogueTurnMap[it.key] ?: 0 }
+                        .thenByDescending { it.value }
+                        .thenByDescending { mentionMap[it.key] ?: 0 }
+                        .thenBy { it.key }
+                )
+
+            val selected = mutableListOf<DetectedCharacter>()
+            val selectedLower = mutableListOf<String>()
+
+            for (entry in sortedKeys) {
+                if (selected.size >= maxCharacters) break
+                val key = entry.key
+                val isDuplicateSubToken = selectedLower.any { existing ->
+                    val existingParts = existing.split(' ')
+                    val keyParts = key.split(' ')
+                    (keyParts.size == 1 && existingParts.size >= 2 && key in existingParts) ||
+                        (existingParts.size == 1 && keyParts.size >= 2 && existing in keyParts)
+                }
+                if (isDuplicateSubToken) continue
+
+                val display = displayMap[key] ?: key
+                val dialogues = dialogueTurnMap[key] ?: 0
+                val mentions = mentionMap[key] ?: 1
+                val inferredGender = resolveCharacterGender(
+                    key = key,
+                    maleScore = maleCueMap[key] ?: 0,
+                    femaleScore = femaleCueMap[key] ?: 0
+                )
+
+                selected.add(
+                    DetectedCharacter(
+                        name = display,
+                        mentionCount = mentions,
+                        dialogueCount = dialogues,
+                        gender = inferredGender
+                    )
+                )
+                selectedLower.add(key)
+            }
+
+            return CharacterScanSummary(
+                characters = selected,
+                totalDialogues = totalDialogues,
+                maleDialogues = maleDialogues,
+                femaleDialogues = femaleDialogues
+            )
+        }
+
+        private fun resolveCharacterGender(
+            key: String,
+            maleScore: Int,
+            femaleScore: Int
+        ): CharacterGender {
+            if (maleScore > femaleScore && maleScore >= 1) return CharacterGender.MALE
+            if (femaleScore > maleScore && femaleScore >= 1) return CharacterGender.FEMALE
+            // Tie-breaker using common Vietnamese given/middle name cues
+            val tokens = key.split(' ')
+            var m = 0
+            var f = 0
+            for (t in tokens) {
+                if (t in femaleMiddleOrGivenTokens) f += 1
+                if (t in maleMiddleOrGivenTokens) m += 1
+            }
+            return when {
+                f > m -> CharacterGender.FEMALE
+                m > f -> CharacterGender.MALE
+                else -> CharacterGender.UNKNOWN
+            }
+        }
+    }
+
+    /**
+     * Scans chapter paragraphs offline and returns up to [maxCharacters] (default 7)
+     * most frequently speaking story characters.
+     */
+    fun scanTopCharacters(
+        chaptersParagraphs: List<List<String>>,
+        maxCharacters: Int = 7
+    ): List<DetectedCharacter> {
+        if (chaptersParagraphs.isEmpty() || maxCharacters <= 0) return emptyList()
+        val acc = StreamingCharacterAccumulator()
+        for (chapter in chaptersParagraphs) {
+            acc.ingestChapter(chapter)
+        }
+        return acc.buildSummary(maxCharacters).characters
+    }
+
+    /**
+     * Determines whether [paragraph] is dialogue, which scanned character (if any) is speaking,
+     * and the inferred gender (Nam/Nữ) for both named characters and unnamed/supporting dialogue.
+     */
+    fun detectDialogueSpeakerAndGender(
+        paragraph: String,
+        previousParagraph: String?,
+        characters: List<DetectedCharacter>
+    ): DialogueAttribution {
+        if (com.example.data.ReaderMediaToken.isImageParagraph(paragraph)) {
+            return DialogueAttribution(null, CharacterGender.UNKNOWN, isDialogue = false)
+        }
+        val trimmed = paragraph.trim()
+        if (trimmed.isEmpty()) {
+            return DialogueAttribution(null, CharacterGender.UNKNOWN, isDialogue = false)
+        }
+
+        val isDialogue = isDialogueParagraph(trimmed)
+        val characterNames = characters.map { it.name }
+        val genderByName = characters.associate { it.name.lowercase(Locale("vi", "VN")) to it.gender }
+
+        // 1. Try matching one of the scanned top-7 characters
+        val matchedName = if (characterNames.isNotEmpty()) {
+            detectSpeakerForParagraph(trimmed, previousParagraph, characterNames)
+        } else {
+            null
+        }
+        if (matchedName != null) {
+            val knownGender = genderByName[matchedName.lowercase(Locale("vi", "VN"))]
+                ?: CharacterGender.UNKNOWN
+            val resolvedGender = if (knownGender != CharacterGender.UNKNOWN) {
+                knownGender
+            } else {
+                inferGenderFromDialogueContext(trimmed, previousParagraph)
+            }
+            return DialogueAttribution(
+                characterName = matchedName,
+                gender = resolvedGender,
+                isDialogue = true
+            )
+        }
+
+        // 2. Unnamed / supporting dialogue -> classify Male vs Female gender
+        if (isDialogue) {
+            val inferredGender = inferGenderFromDialogueContext(trimmed, previousParagraph)
+            return DialogueAttribution(
+                characterName = null,
+                gender = inferredGender,
+                isDialogue = true
+            )
+        }
+
+        return DialogueAttribution(null, CharacterGender.UNKNOWN, isDialogue = false)
     }
 
     /**
      * Determines which scanned character (if any) is speaking in [paragraph].
-     * Returns `null` when the paragraph should be read by the Narrator voice.
+     * Returns `null` when the paragraph should be read by the Narrator or gender default voice.
      */
     fun detectSpeakerForParagraph(
         paragraph: String,
@@ -214,8 +488,7 @@ object StoryCharacterScanner {
         val trimmed = paragraph.trim()
         if (trimmed.isEmpty()) return null
 
-        val looksLikeDialogue = dialogueOpeningMarkers.any { trimmed.startsWith(it) } ||
-            trimmed.contains('"') || trimmed.contains('“') || trimmed.contains('«')
+        val looksLikeDialogue = isDialogueParagraph(trimmed)
 
         // Sort longer names first so "Lâm Thanh" matches before "Lâm"
         val orderedNames = characterNames.sortedByDescending { it.length }
@@ -226,8 +499,7 @@ object StoryCharacterScanner {
             if (idx >= 0 && isWholeWordMatch(trimmed, idx, name.length)) {
                 val after = trimmed.substring((idx + name.length).coerceAtMost(trimmed.length))
                 val nearWindow = after.take(36).lowercase(Locale("vi", "VN"))
-                val hasDirectSpeech = nearWindow.startsWith(":") ||
-                    speechVerbs.any { verb -> nearWindow.contains(verb) }
+                val hasDirectSpeech = nearWindow.startsWith(":") || containsSpeechVerb(nearWindow)
                 if (hasDirectSpeech) {
                     return name
                 }
@@ -248,7 +520,7 @@ object StoryCharacterScanner {
 
             // 3. Pure dialogue paragraph ("..." or "— ...") with speaker introduced at the end of previous paragraph
             val prev = previousParagraph?.trim().orEmpty()
-            if (prev.isNotEmpty() && (prev.endsWith(":") || speechVerbs.any { prev.contains(it, ignoreCase = true) })) {
+            if (prev.isNotEmpty() && (prev.endsWith(":") || containsSpeechVerb(prev.lowercase(Locale("vi", "VN"))))) {
                 var bestName: String? = null
                 var bestPos = -1
                 for (name in orderedNames) {
@@ -265,8 +537,62 @@ object StoryCharacterScanner {
         return null
     }
 
+    fun isDialogueParagraph(trimmed: String): Boolean {
+        if (trimmed.isEmpty()) return false
+        if (dialogueOpeningMarkers.any { trimmed.startsWith(it) }) return true
+        if (trimmed.contains('"') || trimmed.contains('“') || trimmed.contains('«')) return true
+        return false
+    }
+
+    private fun containsSpeechVerb(lowerText: String): Boolean {
+        return speechVerbs.any { verb ->
+            val idx = lowerText.indexOf(verb)
+            idx >= 0 && isWholeWordMatch(lowerText, idx, verb.length)
+        }
+    }
+
+    private fun inferGenderFromDialogueContext(
+        trimmedParagraph: String,
+        previousParagraph: String?
+    ): CharacterGender {
+        val outsideQuotes = stripQuotedSegments(trimmedParagraph)
+        if (outsideQuotes.length >= 2) {
+            val fromOutside = inferGenderFromText(outsideQuotes.lowercase(Locale("vi", "VN")))
+            if (fromOutside != CharacterGender.UNKNOWN) return fromOutside
+        }
+        val prev = previousParagraph?.trim().orEmpty()
+        if (prev.isNotEmpty() && (prev.endsWith(":") || containsSpeechVerb(prev.lowercase(Locale("vi", "VN"))))) {
+            val fromPrev = inferGenderFromText(prev.lowercase(Locale("vi", "VN")))
+            if (fromPrev != CharacterGender.UNKNOWN) return fromPrev
+        }
+        return CharacterGender.UNKNOWN
+    }
+
+    private fun inferGenderFromText(lowerText: String): CharacterGender {
+        if (lowerText.isBlank()) return CharacterGender.UNKNOWN
+        var maleHits = 0
+        var femaleHits = 0
+        for (cue in maleTitleAndPronounCues) {
+            val idx = lowerText.indexOf(cue)
+            if (idx >= 0 && isWholeWordMatch(lowerText, idx, cue.length)) {
+                maleHits++
+            }
+        }
+        for (cue in femaleTitleAndPronounCues) {
+            val idx = lowerText.indexOf(cue)
+            if (idx >= 0 && isWholeWordMatch(lowerText, idx, cue.length)) {
+                femaleHits++
+            }
+        }
+        return when {
+            maleHits > femaleHits -> CharacterGender.MALE
+            femaleHits > maleHits -> CharacterGender.FEMALE
+            else -> CharacterGender.UNKNOWN
+        }
+    }
+
     private fun cleanCandidateName(raw: String): String? {
-        var words = raw.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }.toMutableList()
+        val words = raw.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }.toMutableList()
         while (words.isNotEmpty() && words.first().lowercase(Locale("vi", "VN")) in leadingNoiseWords) {
             words.removeAt(0)
         }
@@ -277,7 +603,6 @@ object StoryCharacterScanner {
         val joined = words.joinToString(" ")
         if (joined.length < 2 || joined.length > 32) return null
         if (joined.any { it.isDigit() }) return null
-        // Must start with uppercase letter
         if (!joined.first().isUpperCase()) return null
         return joined
     }

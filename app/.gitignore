@@ -1,1 +1,6 @@
 /build
+*.jks
+*.keystore
+local.properties
+.env
+google-services.json

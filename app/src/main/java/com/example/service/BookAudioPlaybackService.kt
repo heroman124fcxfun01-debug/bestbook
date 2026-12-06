@@ -24,6 +24,8 @@ import com.example.R
 import com.example.audio.AmbientSoundEngine
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.BilingualContextDetector
+import com.example.audio.CharacterGender
+import com.example.audio.DetectedCharacter
 import com.example.audio.DetectedLanguage
 import com.example.audio.StoryCharacterScanner
 import com.example.audio.TtsWordHighlightTracker
@@ -32,6 +34,7 @@ import com.example.audio.vieneu.PronunciationDictionaryManager
 import com.example.audio.vieneu.VieNeuNanoStreamPlayer
 import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.audio.vieneu.VieNeuTurboVoiceRepository
+import com.example.data.BookVoiceCastingConfig
 import com.example.data.LibraryChapterMeta
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
@@ -95,7 +98,8 @@ class BookAudioPlaybackService : Service() {
     private var activeChapterIndex: Int = 0
     private var activeChapterTitle: String = ""
     private var activeParagraphs: List<String> = emptyList()
-    private var activeCharacterVoices: Map<String, ReaderVoiceProfile> = emptyMap()
+    private var activeScannedCharacters: List<DetectedCharacter> = emptyList()
+    private var activeCastingConfig: BookVoiceCastingConfig = BookVoiceCastingConfig()
     private var activePrefs: ReaderPreferences = ReaderPreferences()
 
     // Trạng thái theo dõi hàng đợi câu & đoạn đang đọc (hỗ trợ tô sáng từng chữ & chạm từ bất kỳ)
@@ -193,7 +197,10 @@ class BookAudioPlaybackService : Service() {
             vieNeuPlayer = VieNeuNanoStreamPlayer(applicationContext)
             activePrefs = libraryManager.getReaderPreferences()
             createNotificationChannel()
-            initTtsEngine()
+            // Khóa chặt Engine: CHỈ khởi tạo Android TextToSpeech khi đang dùng TTS Hệ thống
+            if (!activePrefs.ttsEngineType.isVieNeu) {
+                ensureSystemTtsEngineInitialized()
+            }
             // Nạp trước bộ từ điển phiên âm eng_us.txt & nhận diện ngữ cảnh song ngữ Anh–Việt ở nền
             serviceScope.launch {
                 runCatching { BilingualContextDetector.ensureLoaded(applicationContext) }
@@ -275,14 +282,23 @@ class BookAudioPlaybackService : Service() {
                 ACTION_SYNC_SETTINGS -> reloadSettingsAndRefreshActiveAudio()
 
             ACTION_REFRESH_VOICES -> {
-                val engine = ttsEngine
-                if (engine != null && isTtsReady) {
-                    refreshAvailableOfflineVoices(engine)
-                    publishState()
+                // Khóa chặt Engine: không chạm tới Android TextToSpeech khi đang dùng VieNeu-TTS
+                if (!activePrefs.ttsEngineType.isVieNeu) {
+                    ensureSystemTtsEngineInitialized()
+                    val engine = ttsEngine
+                    if (engine != null && isTtsReady) {
+                        refreshAvailableOfflineVoices(engine)
+                        publishState()
+                    }
                 }
             }
 
             ACTION_PREVIEW_VOICE -> {
+                // Khóa chặt Engine: chặn gọi System TTS khi Studio đang chọn VieNeu-TTS
+                if (activePrefs.ttsEngineType.isVieNeu) {
+                    return START_NOT_STICKY
+                }
+                ensureSystemTtsEngineInitialized()
                 val previewTag = intent.getStringExtra(EXTRA_PREVIEW_TAG)
                 // Bấm lại đúng nút đang nghe thử -> dừng ngay lập tức
                 if (isPreviewingVoice && (previewTag == null || activePreviewTag == previewTag)) {
@@ -312,6 +328,10 @@ class BookAudioPlaybackService : Service() {
             }
 
             ACTION_PREVIEW_VIENEU_VOICE -> {
+                // Khóa chặt Engine: chặn gọi VieNeu khi Studio đang chọn TTS Hệ thống
+                if (!activePrefs.ttsEngineType.isVieNeu) {
+                    return START_NOT_STICKY
+                }
                 val previewTag = intent.getStringExtra(EXTRA_PREVIEW_TAG) ?: "vieneu_preview"
                 if (isPreviewingVoice && activePreviewTag == previewTag) {
                     stopVoicePreviewInternal(publish = true)
@@ -385,11 +405,56 @@ class BookAudioPlaybackService : Service() {
     // 1. Khởi tạo Android TTS & Quét / Xếp hạng giọng tiếng Việt Offline chất lượng cao
     // -------------------------------------------------------------------------
 
+    private fun ensureSystemTtsEngineInitialized() {
+        if (activePrefs.ttsEngineType.isVieNeu) return
+        if (ttsEngine != null) return
+        initTtsEngine()
+    }
+
+    private fun shutdownSystemTtsEngine() {
+        pendingStartRequest = null
+        pendingPreviewRequest = null
+        systemWordTickerJob?.cancel()
+        systemRangeStartReceivedForUtterance = null
+        utteranceSentenceMap.clear()
+        val old = ttsEngine
+        ttsEngine = null
+        isTtsReady = false
+        lastAppliedVoiceName = ""
+        if (old != null) {
+            runCatching { old.stop() }
+            runCatching { old.shutdown() }
+        }
+    }
+
+    private fun loadSanitizedCastingForBook(bookId: String): Pair<List<DetectedCharacter>, BookVoiceCastingConfig> {
+        val scanned = libraryManager.loadScannedCharacters(bookId)
+        val vieNeuCatalog = if (activePrefs.ttsEngineType.isVieNeu) {
+            runCatching { VieNeuTurboVoiceRepository.loadVoiceCatalog(applicationContext) }
+                .getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val config = libraryManager.loadBookVoiceCastingConfig(
+            bookId = bookId,
+            activeEngine = activePrefs.ttsEngineType,
+            vieNeuVoices = vieNeuCatalog,
+            globalMaleDefault = activePrefs.defaultMaleVoiceId,
+            globalFemaleDefault = activePrefs.defaultFemaleVoiceId
+        )
+        return scanned to config
+    }
+
     private fun initTtsEngine() {
+        if (activePrefs.ttsEngineType.isVieNeu) return
         var localTts: TextToSpeech? = null
         localTts = runCatching {
             TextToSpeech(applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                if (activePrefs.ttsEngineType.isVieNeu) {
+                    runCatching { localTts?.shutdown() }
+                    return@TextToSpeech
+                }
                 val engine = localTts ?: return@TextToSpeech
                 runCatching {
                     engine.setAudioAttributes(
@@ -676,9 +741,17 @@ class BookAudioPlaybackService : Service() {
         charOffset: Int = 0
     ) {
         val safeCharOffset = charOffset.coerceAtLeast(0)
-        if (activePrefs.ttsEngineType == TtsEngineType.SYSTEM_TTS && !isTtsReady) {
-            pendingStartRequest = PendingStartRequest(bookId, chapterIndex, paragraphIndex, safeCharOffset)
-            return
+        if (activePrefs.ttsEngineType == TtsEngineType.SYSTEM_TTS) {
+            ensureSystemTtsEngineInitialized()
+            if (!isTtsReady) {
+                pendingStartRequest = PendingStartRequest(bookId, chapterIndex, paragraphIndex, safeCharOffset)
+                return
+            }
+        } else {
+            // Đang dùng VieNeu-TTS: đảm bảo tắt hẳn Android TTS nếu còn mở từ trước
+            if (ttsEngine != null) {
+                shutdownSystemTtsEngine()
+            }
         }
         val needReload = activeBookId != bookId ||
             activeChapterIndex != chapterIndex ||
@@ -687,8 +760,14 @@ class BookAudioPlaybackService : Service() {
         if (needReload) {
             loadChapterAndSpeak(bookId, chapterIndex, paragraphIndex, safeCharOffset)
         } else {
-            activeCharacterVoices = libraryManager.loadCharacterVoiceAssignments(bookId)
-            speakParagraphAt(paragraphIndex, startSentenceIndex = 0, startCharOffset = safeCharOffset)
+            serviceScope.launch {
+                val (scannedChars, castingCfg) = loadSanitizedCastingForBook(bookId)
+                withContext(Dispatchers.Main) {
+                    activeScannedCharacters = scannedChars
+                    activeCastingConfig = castingCfg
+                    speakParagraphAt(paragraphIndex, startSentenceIndex = 0, startCharOffset = safeCharOffset)
+                }
+            }
         }
     }
 
@@ -708,7 +787,7 @@ class BookAudioPlaybackService : Service() {
             }
             val safeChap = chapterIndex.coerceIn(0, toc.lastIndex)
             val content = libraryManager.loadChapterContent(bookId, toc[safeChap])
-            val charVoices = libraryManager.loadCharacterVoiceAssignments(bookId)
+            val (scannedChars, castingCfg) = loadSanitizedCastingForBook(bookId)
             val safePara = paragraphIndex.coerceIn(0, (content.paragraphs.size - 1).coerceAtLeast(0))
 
             withContext(Dispatchers.Main) {
@@ -718,7 +797,8 @@ class BookAudioPlaybackService : Service() {
                 activeChapterIndex = safeChap
                 activeChapterTitle = content.title
                 activeParagraphs = content.paragraphs
-                activeCharacterVoices = charVoices
+                activeScannedCharacters = scannedChars
+                activeCastingConfig = castingCfg
                 speakParagraphAt(safePara, startSentenceIndex = 0, startCharOffset = charOffset.coerceAtLeast(0))
             }
         }
@@ -743,7 +823,9 @@ class BookAudioPlaybackService : Service() {
         if (::vieNeuPlayer.isInitialized) {
             vieNeuPlayer.stop()
         }
-        runCatching { ttsEngine?.stop() }
+        if (!useVieNeu) {
+            runCatching { ttsEngine?.stop() }
+        }
         utteranceSentenceMap.clear()
         lastVieNeuChunkCacheKey = ""
         lastVieNeuChunkSpans = emptyList()
@@ -910,11 +992,9 @@ class BookAudioPlaybackService : Service() {
         lastSpokenPrefs = activePrefs
         val safeSentenceStart = startSentenceIndex.coerceIn(0, sentences.lastIndex)
         val remainingSentences = sentences.subList(safeSentenceStart, sentences.size)
-        val (targetProfile, speakerName) = resolveVoiceForParagraph(activeParagraphs, targetIdx)
-        val isCharacterOverride = speakerName != null
 
         // =====================================================================
-        // CHẾ ĐỘ VIENEU-TTS V3 TURBO (48 KHZ) — PREFETCH THÔNG MINH & MÁT MÁY
+        // CHẾ ĐỘ VIENEU-TTS V3 TURBO (48 KHZ) — KHÓA CHẶT 1 ENGINE DUY NHẤT
         // =====================================================================
         if (useVieNeu) {
             val modelsReady = VieNeuTurboModelManager.areAllModelsReady(applicationContext)
@@ -926,12 +1006,22 @@ class BookAudioPlaybackService : Service() {
                 return
             }
 
+            val validVieNeuNames = runCatching {
+                VieNeuTurboVoiceRepository.loadVoiceCatalog(applicationContext).map { it.name }.toSet()
+            }.getOrDefault(emptySet())
+
             val queueUpperBound = (vieNeuBatchEndExclusive ?: activeParagraphs.size)
                 .coerceIn(targetIdx + 1, activeParagraphs.size)
             val chapterQueue = ArrayList<VieNeuNanoStreamPlayer.ChapterParagraphItem>(
                 (queueUpperBound - targetIdx).coerceAtLeast(1)
             )
             val resolvedParagraphMap = HashMap<Int, String>((queueUpperBound - targetIdx).coerceAtLeast(1))
+            val baseVieNeuSpeed = (if (activePrefs.advancedCustomEnabled) {
+                activePrefs.customSpeechRate
+            } else {
+                activePrefs.speechRate
+            }).coerceIn(0.70f, 1.80f)
+
             for (paraIdx in targetIdx until queueUpperBound) {
                 val spokenPara = resolveSpokenParagraph(paraIdx)
                 if (spokenPara.isEmpty()) continue
@@ -945,20 +1035,11 @@ class BookAudioPlaybackService : Service() {
                 val paraSentences = com.example.audio.vieneu.VieNeuTextNormalizer
                     .splitParagraphIntoNaturalSentences(textToSpeak)
                 if (paraSentences.isEmpty()) continue
-                val (paraProfile, paraSpeaker) = if (paraIdx == targetIdx) {
-                    targetProfile to speakerName
-                } else {
-                    resolveVoiceForParagraph(activeParagraphs, paraIdx)
-                }
-                val paraIsCharOverride = paraSpeaker != null
-                val narratorVoice = activePrefs.activeVieNeuVoiceName
-                val paraVieNeuVoice = if (paraIsCharOverride) {
-                    VieNeuTurboVoiceRepository.mapCharacterProfileToVoice(paraProfile, narratorVoice)
-                } else {
-                    narratorVoice
-                }
-                val paraSpeed = activePrefs.resolvePlaybackRate(paraProfile, paraIsCharOverride)
-                    .coerceIn(0.70f, 1.80f)
+                val (paraVieNeuVoice, paraSpeakerLabel) = resolveVieNeuVoiceForParagraph(
+                    paragraphs = activeParagraphs,
+                    paraIndex = paraIdx,
+                    validVieNeuNames = validVieNeuNames
+                )
                 chapterQueue.add(
                     VieNeuNanoStreamPlayer.ChapterParagraphItem(
                         paragraphIndex = paraIdx,
@@ -970,8 +1051,8 @@ class BookAudioPlaybackService : Service() {
                         },
                         paragraphCharOffset = paraCharOffset,
                         voiceName = paraVieNeuVoice,
-                        speakerLabel = paraSpeaker ?: paraVieNeuVoice,
-                        speed = paraSpeed
+                        speakerLabel = paraSpeakerLabel ?: paraVieNeuVoice,
+                        speed = baseVieNeuSpeed
                     )
                 )
             }
@@ -1153,9 +1234,11 @@ class BookAudioPlaybackService : Service() {
         }
 
         // =====================================================================
-        // CHẾ ĐỘ GIỌNG HỆ THỐNG (ANDROID TTS OFFLINE)
+        // CHẾ ĐỘ GIỌNG HỆ THỐNG (ANDROID TTS OFFLINE) — KHÓA CHẶT 1 ENGINE DUY NHẤT
         // =====================================================================
         val sysEngine = engine ?: return
+        val (targetProfile, speakerName) = resolveSystemVoiceForParagraph(activeParagraphs, targetIdx)
+        val isCharacterOverride = speakerName != null
 
         val generation = reuseGeneration ?: run {
             activeParagraphGeneration += 1L
@@ -1521,22 +1604,38 @@ class BookAudioPlaybackService : Service() {
     private fun reloadSettingsAndRefreshActiveAudio() {
         val prevSpokenPrefs = lastSpokenPrefs
         activePrefs = libraryManager.getReaderPreferences()
+
+        // Đồng bộ chặt 1 Engine duy nhất khi đổi qua lại giữa VieNeu-TTS và TTS Hệ thống
+        if (activePrefs.ttsEngineType.isVieNeu) {
+            if (ttsEngine != null) {
+                shutdownSystemTtsEngine()
+            }
+        } else {
+            if (::vieNeuPlayer.isInitialized) {
+                vieNeuPlayer.stop()
+            }
+            ensureSystemTtsEngineInitialized()
+        }
+
         val bookId = activeBookId
         if (bookId != null) {
             serviceScope.launch {
-                val loadedChars = libraryManager.loadCharacterVoiceAssignments(bookId)
+                val (scannedChars, castingCfg) = loadSanitizedCastingForBook(bookId)
                 withContext(Dispatchers.Main) {
-                    activeCharacterVoices = loadedChars
+                    activeScannedCharacters = scannedChars
+                    activeCastingConfig = castingCfg
                     syncAmbientPlayback()
                     publishState()
-                    val engine = ttsEngine
-                    if (engine != null && isTtsReady) {
-                        applyVoiceConfiguration(
-                            engine = engine,
-                            profile = activePrefs.voiceProfile,
-                            isCharacterOverride = false,
-                            force = true
-                        )
+                    if (!activePrefs.ttsEngineType.isVieNeu) {
+                        val engine = ttsEngine
+                        if (engine != null && isTtsReady) {
+                            applyVoiceConfiguration(
+                                engine = engine,
+                                profile = activePrefs.voiceProfile,
+                                isCharacterOverride = false,
+                                force = true
+                            )
+                        }
                     }
                     if (isPlaying && speakingParagraphIndex >= 0) {
                         val switchedTranslationSource = prevSpokenPrefs != null &&
@@ -1547,13 +1646,21 @@ class BookAudioPlaybackService : Service() {
                             prevSpokenPrefs.copy(translationMode = activePrefs.translationMode) == activePrefs
 
                         if (!onlySwitchedBetweenBilingualAndReplace) {
-                            // Nếu vừa bật/tắt dịch giữa lúc nghe -> chuyển nguồn văn bản ngay tại đoạn đang đọc
                             val targetSentence = if (switchedTranslationSource) {
                                 0
                             } else {
                                 speakingSentenceIndex.coerceAtLeast(0)
                             }
-                            speakParagraphAt(speakingParagraphIndex, targetSentence)
+                            if (!activePrefs.ttsEngineType.isVieNeu && !isTtsReady) {
+                                pendingStartRequest = PendingStartRequest(
+                                    bookId = bookId,
+                                    chapterIndex = activeChapterIndex,
+                                    paragraphIndex = speakingParagraphIndex,
+                                    charOffset = 0
+                                )
+                            } else {
+                                speakParagraphAt(speakingParagraphIndex, targetSentence)
+                            }
                         } else {
                             lastSpokenPrefs = activePrefs
                         }
@@ -1561,14 +1668,16 @@ class BookAudioPlaybackService : Service() {
                 }
             }
         } else {
-            val engine = ttsEngine
-            if (engine != null && isTtsReady) {
-                applyVoiceConfiguration(
-                    engine = engine,
-                    profile = activePrefs.voiceProfile,
-                    isCharacterOverride = false,
-                    force = true
-                )
+            if (!activePrefs.ttsEngineType.isVieNeu) {
+                val engine = ttsEngine
+                if (engine != null && isTtsReady) {
+                    applyVoiceConfiguration(
+                        engine = engine,
+                        profile = activePrefs.voiceProfile,
+                        isCharacterOverride = false,
+                        force = true
+                    )
+                }
             }
             syncAmbientPlayback()
             publishState()
@@ -1652,8 +1761,9 @@ class BookAudioPlaybackService : Service() {
 
     /**
      * Nghe thử trực tiếp cụm từ thay thế trong bảng "Sửa cách đọc".
-     * Ưu tiên dùng giọng VieNeu-TTS đang chọn (khi mô hình đã sẵn sàng),
-     * tự động dự phòng bằng giọng Hệ thống nếu máy đang ở chế độ TTS hệ thống hoặc chưa tải model AI.
+     * Khóa chặt 1 Engine duy nhất đang chọn trong Studio:
+     * - Khi chọn VieNeu-TTS: chỉ dùng VieNeu-TTS (tuyệt đối không gọi Android TextToSpeech).
+     * - Khi chọn TTS Hệ thống: chỉ dùng Android TextToSpeech.
      */
     private fun previewPronunciationPhraseSample(
         phraseText: String,
@@ -1662,9 +1772,13 @@ class BookAudioPlaybackService : Service() {
         val cleanPhrase = phraseText.trim()
         if (cleanPhrase.isEmpty()) return
 
-        val canUseTurbo = VieNeuTurboModelManager.areAllModelsReady(applicationContext)
-
-        if (canUseTurbo) {
+        if (activePrefs.ttsEngineType.isVieNeu) {
+            val canUseTurbo = VieNeuTurboModelManager.areAllModelsReady(applicationContext)
+            if (!canUseTurbo) {
+                lastPlaybackNotice = "Vui lòng tải bộ mô hình VieNeu v3 Turbo (48 kHz) trước khi nghe thử cụm từ."
+                publishState()
+                return
+            }
             if (isPlaying) {
                 pausePlayback()
             }
@@ -1714,13 +1828,10 @@ class BookAudioPlaybackService : Service() {
             return
         }
 
+        ensureSystemTtsEngineInitialized()
         val engine = ttsEngine
         if (engine == null || !isTtsReady) {
-            lastPlaybackNotice = if (activePrefs.ttsEngineType.isVieNeu) {
-                "Vui lòng tải 4 tệp mô hình VieNeu v3 Nano trước khi nghe thử cụm từ."
-            } else {
-                "Bộ đọc giọng hệ thống đang khởi tạo, vui lòng thử lại."
-            }
+            lastPlaybackNotice = "Bộ đọc giọng hệ thống đang khởi tạo, vui lòng thử lại."
             publishState()
             return
         }
@@ -1857,26 +1968,117 @@ class BookAudioPlaybackService : Service() {
     // 3. Chọn giọng gốc trên thiết bị & Fallback thông minh cho 6 hồ sơ Nam/Nữ
     // -------------------------------------------------------------------------
 
-    private fun resolveVoiceForParagraph(
+    /**
+     * Phân vai cho Engine VieNeu-TTS: chỉ sử dụng danh sách giọng VieNeu (có sẵn + tự tạo).
+     * Thứ tự ưu tiên:
+     * 1. Giọng riêng đã gán cho nhân vật trong Top 7.
+     * 2. Giọng Nam / Giọng Nữ mặc định (Phần 1) nếu nhân vật để mặc định theo giới tính hoặc là thoại nam/nữ phụ.
+     * 3. Giọng dẫn truyện VieNeu mặc định.
+     */
+    private fun resolveVieNeuVoiceForParagraph(
+        paragraphs: List<String>,
+        paraIndex: Int,
+        validVieNeuNames: Set<String>
+    ): Pair<String, String?> {
+        val narratorVoice = activePrefs.activeVieNeuVoiceName
+        if (!activePrefs.characterVoicesEnabled || paraIndex !in paragraphs.indices) {
+            return narratorVoice to null
+        }
+
+        fun pickValidVieNeu(candidate: String?): String? {
+            if (candidate.isNullOrBlank()) return null
+            if (validVieNeuNames.isEmpty()) {
+                return if (ReaderVoiceProfile.entries.none { it.storageKey == candidate }) candidate else null
+            }
+            return candidate.takeIf { it in validVieNeuNames }
+        }
+
+        val maleDefault = pickValidVieNeu(activeCastingConfig.defaultMaleVoiceId)
+            ?: pickValidVieNeu(activePrefs.defaultMaleVoiceId)
+            ?: narratorVoice
+        val femaleDefault = pickValidVieNeu(activeCastingConfig.defaultFemaleVoiceId)
+            ?: pickValidVieNeu(activePrefs.defaultFemaleVoiceId)
+            ?: narratorVoice
+
+        val attribution = StoryCharacterScanner.detectDialogueSpeakerAndGender(
+            paragraph = paragraphs[paraIndex],
+            previousParagraph = paragraphs.getOrNull(paraIndex - 1),
+            characters = activeScannedCharacters
+        )
+
+        val charName = attribution.characterName
+        if (charName != null) {
+            val explicitVoice = pickValidVieNeu(activeCastingConfig.characterVoiceIds[charName])
+            if (explicitVoice != null) {
+                return explicitVoice to charName
+            }
+            return when (attribution.gender) {
+                CharacterGender.MALE -> maleDefault to charName
+                CharacterGender.FEMALE -> femaleDefault to charName
+                CharacterGender.UNKNOWN -> narratorVoice to null
+            }
+        }
+
+        if (attribution.isDialogue) {
+            return when (attribution.gender) {
+                CharacterGender.MALE -> maleDefault to "Thoại Nam"
+                CharacterGender.FEMALE -> femaleDefault to "Thoại Nữ"
+                CharacterGender.UNKNOWN -> narratorVoice to null
+            }
+        }
+
+        return narratorVoice to null
+    }
+
+    /**
+     * Phân vai cho Engine TTS Hệ thống: chỉ sử dụng các hồ sơ [ReaderVoiceProfile] của Hệ thống.
+     */
+    private fun resolveSystemVoiceForParagraph(
         paragraphs: List<String>,
         paraIndex: Int
     ): Pair<ReaderVoiceProfile, String?> {
-        if (activePrefs.characterVoicesEnabled &&
-            activeCharacterVoices.isNotEmpty() &&
-            paraIndex in paragraphs.indices
-        ) {
-            val detectedSpeaker = StoryCharacterScanner.detectSpeakerForParagraph(
-                paragraph = paragraphs[paraIndex],
-                previousParagraph = paragraphs.getOrNull(paraIndex - 1),
-                characterNames = activeCharacterVoices.keys.toList()
-            )
-            if (detectedSpeaker != null) {
-                val charVoice = activeCharacterVoices[detectedSpeaker]
-                if (charVoice != null) {
-                    return charVoice to detectedSpeaker
-                }
+        if (!activePrefs.characterVoicesEnabled || paraIndex !in paragraphs.indices) {
+            return activePrefs.voiceProfile to null
+        }
+
+        val maleDefault = ReaderVoiceProfile.fromKey(
+            activeCastingConfig.defaultMaleVoiceId.ifBlank {
+                activePrefs.defaultMaleVoiceId.ifBlank { ReaderVoiceProfile.MALE_1.storageKey }
+            }
+        )
+        val femaleDefault = ReaderVoiceProfile.fromKey(
+            activeCastingConfig.defaultFemaleVoiceId.ifBlank {
+                activePrefs.defaultFemaleVoiceId.ifBlank { ReaderVoiceProfile.FEMALE_1.storageKey }
+            }
+        )
+
+        val attribution = StoryCharacterScanner.detectDialogueSpeakerAndGender(
+            paragraph = paragraphs[paraIndex],
+            previousParagraph = paragraphs.getOrNull(paraIndex - 1),
+            characters = activeScannedCharacters
+        )
+
+        val charName = attribution.characterName
+        if (charName != null) {
+            val explicitKey = activeCastingConfig.characterVoiceIds[charName]
+            if (!explicitKey.isNullOrBlank() && ReaderVoiceProfile.entries.any { it.storageKey == explicitKey }) {
+                return ReaderVoiceProfile.fromKey(explicitKey) to charName
+            }
+            return when (attribution.gender) {
+                CharacterGender.MALE -> maleDefault to charName
+                CharacterGender.FEMALE -> femaleDefault to charName
+                CharacterGender.UNKNOWN -> activePrefs.voiceProfile to null
             }
         }
+
+        if (attribution.isDialogue) {
+            return when (attribution.gender) {
+                CharacterGender.MALE -> maleDefault to "Thoại Nam"
+                CharacterGender.FEMALE -> femaleDefault to "Thoại Nữ"
+                CharacterGender.UNKNOWN -> activePrefs.voiceProfile to null
+            }
+        }
+
         return activePrefs.voiceProfile to null
     }
 

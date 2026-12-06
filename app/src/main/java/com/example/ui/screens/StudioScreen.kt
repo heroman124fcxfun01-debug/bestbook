@@ -147,9 +147,11 @@ fun StudioScreen(
         }
     }
 
-    // Tự động nạp danh sách giọng Offline trên máy khi mở Studio
-    LaunchedEffect(Unit) {
-        BookAudioPlaybackService.refreshDeviceVoices(context)
+    // Khóa chặt Engine: CHỈ nạp danh sách giọng Android Offline khi đang chọn TTS Hệ thống
+    LaunchedEffect(readerPrefs.ttsEngineType) {
+        if (!readerPrefs.ttsEngineType.isVieNeu) {
+            BookAudioPlaybackService.refreshDeviceVoices(context)
+        }
     }
 
     val paperBg = neoPaperSurfaceColor()
@@ -261,12 +263,11 @@ fun StudioScreen(
                     onChangeSpeechRate = onAdvancedRateChanged,
                     onChangeSentencePauseMs = onSentencePauseChanged
                 )
-            }
-
+            } else {
             // =================================================================
-            // 1. KHỐI CÀI ĐẶT GIỌNG HỆ THỐNG OFFLINE
+            // 1. KHỐI CÀI ĐẶT GIỌNG HỆ THỐNG OFFLINE (CHỈ HIỂN THỊ KHI CHỌN TTS HỆ THỐNG)
             // =================================================================
-            var systemSectionExpanded by remember { mutableStateOf(readerPrefs.ttsEngineType == TtsEngineType.SYSTEM_TTS) }
+            var systemSectionExpanded by remember { mutableStateOf(true) }
 
             Column(
                 modifier = Modifier
@@ -551,6 +552,7 @@ fun StudioScreen(
                         )
                     }
                 }
+            }
             }
 
             // =================================================================

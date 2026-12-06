@@ -2522,6 +2522,16 @@ class LibraryManager(
 
     fun getReaderPreferences(): ReaderPreferences {
         val p = prefs ?: return ReaderPreferences()
+        // Một lần duy nhất khi cập nhật bản mới: áp giao diện đọc mặc định mới (font, độ đậm, nền giấy, dãn dòng).
+        if (p.getInt(KEY_READER_STYLE_VERSION, 0) < READER_STYLE_VERSION) {
+            p.edit()
+                .putString(KEY_FONT_ID, DEFAULT_FONT_ID)
+                .putString(KEY_FONT_WEIGHT, ReaderFontWeight.REGULAR.storageKey)
+                .putString(KEY_PAPER_THEME, ReaderPaperTheme.BOOK_BROWN.storageKey)
+                .putFloat(KEY_LINE_HEIGHT_MULT, DEFAULT_LINE_HEIGHT_MULT)
+                .putInt(KEY_READER_STYLE_VERSION, READER_STYLE_VERSION)
+                .apply()
+        }
         val pitchMap = LinkedHashMap<String, Float>()
         val pitchJson = p.getString(KEY_CUSTOM_VOICE_PITCHES, null)
         if (!pitchJson.isNullOrBlank()) {
@@ -3249,6 +3259,8 @@ class LibraryManager(
 
         private const val PREFS_NAME = "epub_clean_book_reader_prefs"
         private const val KEY_FONT_SIZE = "reader_font_size_sp"
+        private const val KEY_READER_STYLE_VERSION = "reader_style_version"
+        private const val READER_STYLE_VERSION = 1
         private const val KEY_FONT_ID = "reader_font_id"
         private const val KEY_FONT_WEIGHT = "reader_font_weight"
         private const val KEY_PAPER_THEME = "reader_paper_theme"

@@ -1710,7 +1710,7 @@ fun BookReaderScreen(
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = inkColor,
                                                         style = TextStyle(
-                                                            shadow = if (isDarkReaderPaper) null else ReaderPaperTextureCache.LetterpressInkShadow,
+                                                            shadow = null, // bỏ bóng đổ "in nổi": làm nét chữ dày và nhòe
                                                             platformStyle = PlatformTextStyle(includeFontPadding = false)
                                                         ),
                                                         modifier = Modifier
@@ -3136,9 +3136,8 @@ private fun ReaderParagraphBox(
         }
     }
 
-    val letterpressShadow = remember(isDarkPaper) {
-        if (isDarkPaper) null else ReaderPaperTextureCache.LetterpressInkShadow
-    }
+    // Bỏ bóng đổ "in nổi" (LetterpressInkShadow): nó làm nét chữ dày gấp đôi và nhòe. Chữ vẽ thẳng, sắc nét.
+    val letterpressShadow: androidx.compose.ui.graphics.Shadow? = null
     val justifiedParagraphStyle = remember(paragraphIndent, letterpressShadow) {
         TextStyle(
             textAlign = TextAlign.Justify,

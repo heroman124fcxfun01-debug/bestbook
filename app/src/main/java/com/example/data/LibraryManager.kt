@@ -495,7 +495,7 @@ data class CustomAmbientTrack(
 data class ReaderPreferences(
     val fontSizeSp: Float = 18f,
     val fontId: String = LibraryManager.DEFAULT_FONT_ID,
-    val fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR,
+    val fontWeight: ReaderFontWeight = ReaderFontWeight.LIGHT,
     val paperTheme: ReaderPaperTheme = ReaderPaperTheme.BOOK_BROWN,
     val customPaperBgPath: String? = null,
     val customPaperBgUpdatedAt: Long = 0L,
@@ -2526,7 +2526,7 @@ class LibraryManager(
         if (p.getInt(KEY_READER_STYLE_VERSION, 0) < READER_STYLE_VERSION) {
             p.edit()
                 .putString(KEY_FONT_ID, DEFAULT_FONT_ID)
-                .putString(KEY_FONT_WEIGHT, ReaderFontWeight.REGULAR.storageKey)
+                .putString(KEY_FONT_WEIGHT, ReaderFontWeight.LIGHT.storageKey)
                 .putString(KEY_PAPER_THEME, ReaderPaperTheme.BOOK_BROWN.storageKey)
                 .putFloat(KEY_LINE_HEIGHT_MULT, DEFAULT_LINE_HEIGHT_MULT)
                 .putInt(KEY_READER_STYLE_VERSION, READER_STYLE_VERSION)

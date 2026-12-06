@@ -47,6 +47,7 @@ object ReaderFontRegistry {
     private val customFontCache = ConcurrentHashMap<String, FontFamily>()
     private val customTypefaceCache = ConcurrentHashMap<String, Typeface>()
     private val customVariableFlagCache = ConcurrentHashMap<String, Boolean>()
+    private val opticalVariableFamilyCache = ConcurrentHashMap<String, FontFamily>()
 
     @OptIn(ExperimentalTextApi::class)
     private fun buildVariableSerifFontFamily(
@@ -133,10 +134,10 @@ object ReaderFontRegistry {
         buildVariableSerifFontFamily(
             regularRes = R.font.crimson_pro,
             italicRes = R.font.crimson_pro_italic,
-            lightWeight = 220,
-            normalWeight = 380,
-            semiBoldWeight = 580,
-            boldWeight = 680
+            lightWeight = 235,
+            normalWeight = 330,
+            semiBoldWeight = 500,
+            boldWeight = 630
         )
     }
 
@@ -145,10 +146,66 @@ object ReaderFontRegistry {
             regularRes = R.font.eb_garamond,
             italicRes = R.font.eb_garamond_italic,
             lightWeight = 400,
-            normalWeight = 460,
-            semiBoldWeight = 600,
-            boldWeight = 700
+            normalWeight = 420,
+            semiBoldWeight = 560,
+            boldWeight = 680
         )
+    }
+
+    /**
+     * Điều chỉnh trục độ dày `wght` theo cỡ chữ (`fontSizeSp`) cho font biến thiên để khi phóng to chữ
+     * (24sp–40sp) nét chữ vẫn thanh mảnh, sắc nét như sách in cổ điển chứ không bị thô dày.
+     */
+    fun resolveFontFamilyForSize(
+        fontId: String,
+        fontSizeSp: Float,
+        customFonts: List<CustomImportedFont>
+    ): FontFamily {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && fontId == "crimson_pro") {
+            val sizeBucket = (fontSizeSp.coerceIn(12f, 44f) / 2f).toInt()
+            val cacheKey = "crimson_pro_$sizeBucket"
+            return opticalVariableFamilyCache.getOrPut(cacheKey) {
+                val bucketSp = sizeBucket * 2f
+                val thinDelta = ((bucketSp - 17f).coerceAtLeast(0f) * 4.5f).toInt().coerceIn(0, 75)
+                buildVariableSerifFontFamily(
+                    regularRes = R.font.crimson_pro,
+                    italicRes = R.font.crimson_pro_italic,
+                    lightWeight = (255 - thinDelta).coerceIn(200, 255),
+                    normalWeight = (340 - thinDelta).coerceIn(250, 340),
+                    semiBoldWeight = (510 - thinDelta / 2).coerceIn(440, 510),
+                    boldWeight = (630 - thinDelta / 2).coerceIn(560, 630)
+                )
+            }
+        }
+        return resolveFontFamily(fontId, customFonts)
+    }
+
+    /**
+     * Tính độ đậm hiển thị tối ưu theo cỡ chữ: khi người dùng phóng to cỡ chữ (>= 22sp) ở mức Thường/Mảnh,
+     * các font tĩnh đa độ đậm (Literata, Noto Serif, Merriweather, Be Vietnam Pro, Roboto) tự động ưu tiên
+     * biến thể Light (300) giúp nét chữ luôn mảnh đẹp, thoáng mắt như sách in.
+     */
+    fun resolveEffectiveBodyFontWeight(
+        fontId: String,
+        weight: ReaderFontWeight,
+        fontSizeSp: Float
+    ): FontWeight = when (weight) {
+        ReaderFontWeight.LIGHT -> FontWeight(300)
+        ReaderFontWeight.REGULAR -> {
+            val supportsLightStatic = fontId in setOf(
+                "literata",
+                "noto_serif",
+                "merriweather",
+                "be_vietnam_pro",
+                "roboto"
+            )
+            if (supportsLightStatic && fontSizeSp >= 22f) {
+                FontWeight(300)
+            } else {
+                FontWeight(400)
+            }
+        }
+        ReaderFontWeight.SEMI_BOLD -> FontWeight(600)
     }
 
     private fun buildMultiWeightFontFamily(

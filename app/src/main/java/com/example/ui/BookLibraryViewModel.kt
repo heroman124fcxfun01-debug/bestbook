@@ -2210,9 +2210,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun importCustomReaderBackground(uri: Uri) {
+    fun importCustomReaderBackground(uri: Uri, sourceContext: android.content.Context? = null) {
         viewModelScope.launch {
-            val result = libraryManager.importCustomReaderBackgroundFromUri(getApplication(), uri)
+            val result = libraryManager.importCustomReaderBackgroundFromUri(sourceContext ?: getApplication(), uri)
             result.onSuccess { (savedPath, updatedAt) ->
                 com.example.ui.components.ReaderPaperTextureCache.clearCustomBackgroundCache()
                 val updated = _readerPrefs.value.copy(
@@ -2899,11 +2899,14 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         // Khi đổi Engine -> tự động đặt lại toàn bộ ô chọn giọng Nam/Nữ và nhân vật về giọng hợp lệ của Engine mới
         val openBook = _readerState.value.book
         if (prevEngine != engineType) {
+            val prevCasting = _readerState.value.voiceCastingConfig
             val resetCasting = BookVoiceCastingConfig(
                 engineType = engineType,
                 defaultMaleVoiceId = updated.defaultMaleVoiceId,
                 defaultFemaleVoiceId = updated.defaultFemaleVoiceId,
-                characterVoiceIds = emptyMap()
+                characterVoiceIds = emptyMap(),
+                part1GenderVoicesEnabled = prevCasting.part1GenderVoicesEnabled,
+                part2CharacterVoicesEnabled = prevCasting.part2CharacterVoicesEnabled
             )
             _readerState.update { state ->
                 state.copy(

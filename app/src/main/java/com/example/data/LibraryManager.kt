@@ -6,10 +6,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.example.audio.AmbientSoundTrack
@@ -35,6 +37,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
 
@@ -315,7 +318,9 @@ data class BookVoiceCastingConfig(
     val engineType: TtsEngineType = TtsEngineType.SYSTEM_TTS,
     val defaultMaleVoiceId: String = ReaderVoiceProfile.MALE_1.storageKey,
     val defaultFemaleVoiceId: String = ReaderVoiceProfile.FEMALE_1.storageKey,
-    val characterVoiceIds: Map<String, String> = emptyMap()
+    val characterVoiceIds: Map<String, String> = emptyMap(),
+    val part1GenderVoicesEnabled: Boolean = true,
+    val part2CharacterVoicesEnabled: Boolean = true
 ) {
     val hasAnyCustomAssignment: Boolean
         get() = characterVoiceIds.values.any { it.isNotBlank() }
@@ -416,7 +421,9 @@ data class BookVoiceCastingConfig(
                     engineType = activeEngine,
                     defaultMaleVoiceId = validFallbackMale,
                     defaultFemaleVoiceId = validFallbackFemale,
-                    characterVoiceIds = emptyMap()
+                    characterVoiceIds = emptyMap(),
+                    part1GenderVoicesEnabled = config.part1GenderVoicesEnabled,
+                    part2CharacterVoicesEnabled = config.part2CharacterVoicesEnabled
                 )
             }
 
@@ -440,7 +447,9 @@ data class BookVoiceCastingConfig(
                 engineType = activeEngine,
                 defaultMaleVoiceId = safeMale,
                 defaultFemaleVoiceId = safeFemale,
-                characterVoiceIds = safeChars
+                characterVoiceIds = safeChars,
+                part1GenderVoicesEnabled = config.part1GenderVoicesEnabled,
+                part2CharacterVoicesEnabled = config.part2CharacterVoicesEnabled
             )
         }
     }
@@ -2410,6 +2419,8 @@ class LibraryManager(
                 val savedEngine = TtsEngineType.fromKey(obj.optString("engineType", null))
                 val maleId = obj.optString("defaultMaleVoiceId", "").trim()
                 val femaleId = obj.optString("defaultFemaleVoiceId", "").trim()
+                val part1Enabled = obj.optBoolean("part1Enabled", true)
+                val part2Enabled = obj.optBoolean("part2Enabled", true)
                 val charsObj = obj.optJSONObject("characters")
                 val charMap = LinkedHashMap<String, String>()
                 if (charsObj != null) {
@@ -2426,7 +2437,9 @@ class LibraryManager(
                     engineType = savedEngine,
                     defaultMaleVoiceId = maleId,
                     defaultFemaleVoiceId = femaleId,
-                    characterVoiceIds = charMap
+                    characterVoiceIds = charMap,
+                    part1GenderVoicesEnabled = part1Enabled,
+                    part2CharacterVoicesEnabled = part2Enabled
                 )
             } else {
                 // Legacy flat map (stored System TTS ReaderVoiceProfile keys)
@@ -2475,6 +2488,8 @@ class LibraryManager(
                 put("engineType", config.engineType.storageKey)
                 put("defaultMaleVoiceId", config.defaultMaleVoiceId)
                 put("defaultFemaleVoiceId", config.defaultFemaleVoiceId)
+                put("part1Enabled", config.part1GenderVoicesEnabled)
+                put("part2Enabled", config.part2CharacterVoicesEnabled)
                 put("characters", charsObj)
             }
             file.writeText(root.toString(), Charsets.UTF_8)
@@ -2700,11 +2715,12 @@ class LibraryManager(
     }
 
     /**
-     * Sao chép & nén chuẩn ảnh nền đọc sách do người dùng chọn từ bộ nhớ máy (`ActivityResultContracts.GetContent`):
-     * - Đọc kích thước bằng `inJustDecodeBounds = true`, tính `inSampleSize` an toàn tránh `OutOfMemoryError`.
+     * Sao chép & nén chuẩn ảnh nền đọc sách do người dùng chọn từ bộ nhớ máy (`PickVisualMedia` / `GetContent`):
+     * - Đọc luồng URI **1 lần duy nhất** (kèm dự phòng `openAssetFileDescriptor` / `openFileDescriptor` / `file://`)
+     *   ra tệp tạm cục bộ để tránh lỗi stream dùng 1 lần hoặc mất quyền URI trên Xiaomi/Samsung/Android 11–15.
+     * - Giải mã bằng `ImageDecoder` (Android 9+, hỗ trợ cả HEIC/HEIF/AVIF/WebP & tự xoay EXIF) với dự phòng `BitmapFactory`.
      * - Thu nhỏ tỷ lệ về tối đa chiều dài 1920px để giữ ảnh sắc nét mà nhẹ RAM.
-     * - Lưu cố định vào `File(context.filesDir, "custom_reader_bg.jpg")` kèm thời điểm cập nhật `bgUpdatedAt`
-     *   để không bao giờ mất quyền URI và giao diện nạp lại ngay ảnh mới.
+     * - Lưu cố định vào `File(context.filesDir, "custom_reader_bg.jpg")` kèm thời điểm cập nhật `bgUpdatedAt`.
      */
     suspend fun importCustomReaderBackgroundFromUri(
         context: Context,
@@ -2712,75 +2728,135 @@ class LibraryManager(
     ): Result<Pair<String, Long>> = withContext(Dispatchers.IO) {
         runCatching {
             val appCtx = context.applicationContext
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            appCtx.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: error("Không thể mở ảnh đã chọn từ bộ nhớ thiết bị.")
-
-            val srcW = boundsOpts.outWidth
-            val srcH = boundsOpts.outHeight
-            if (srcW <= 0 || srcH <= 0) {
-                error("Tệp đã chọn không phải hình ảnh hợp lệ.")
-            }
-
             val maxDim = CUSTOM_READER_BG_MAX_PX
-            var sampleSize = 1
-            while ((srcW / (sampleSize * 2)) >= maxDim || (srcH / (sampleSize * 2)) >= maxDim) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val decoded = appCtx.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: error("Không thể giải mã hình ảnh đã chọn.")
+            val cacheDirSafe = (appCtx.cacheDir ?: appCtx.filesDir).apply { mkdirs() }
+            val rawTempFile = File(cacheDirSafe, "custom_reader_bg_raw_${System.currentTimeMillis()}.tmp")
 
-            val longest = maxOf(decoded.width, decoded.height)
-            val finalBitmap = if (longest > maxDim) {
-                val scale = maxDim.toFloat() / longest.toFloat()
-                val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
-                val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
-                    if (it !== decoded) decoded.recycle()
-                }
-            } else {
-                decoded
-            }
-
-            val targetDir = appCtx.filesDir.apply { mkdirs() }
-            val outFile = File(targetDir, CUSTOM_READER_BG_FILE_NAME)
-            val tempFile = File(targetDir, "$CUSTOM_READER_BG_FILE_NAME.tmp")
             try {
-                FileOutputStream(tempFile).use { fos ->
-                    val ok = finalBitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
-                    fos.flush()
-                    if (!ok) error("Không thể nén ảnh nền đọc sách.")
+                // 1. Chép luồng ảnh từ URI vào tệp tạm cục bộ chỉ trong 1 lần mở duy nhất
+                var copiedBytes = 0L
+                val openers: List<() -> java.io.InputStream?> = listOf(
+                    { runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() },
+                    { runCatching { appCtx.contentResolver.openInputStream(uri) }.getOrNull() },
+                    { runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.createInputStream() }.getOrNull() },
+                    {
+                        runCatching {
+                            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                            if (pfd != null) ParcelFileDescriptor.AutoCloseInputStream(pfd) else null
+                        }.getOrNull()
+                    },
+                    {
+                        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                            runCatching { FileInputStream(File(uri.path!!)) }.getOrNull()
+                        } else {
+                            null
+                        }
+                    }
+                )
+                for (opener in openers) {
+                    val stream = opener() ?: continue
+                    stream.use { input ->
+                        FileOutputStream(rawTempFile).use { output ->
+                            copiedBytes = input.copyTo(output, bufferSize = 32 * 1024)
+                            output.flush()
+                        }
+                    }
+                    if (copiedBytes > 0L) break
                 }
-                if (outFile.exists()) {
-                    outFile.delete()
-                }
-                if (!tempFile.renameTo(outFile)) {
-                    tempFile.copyTo(outFile, overwrite = true)
-                    tempFile.delete()
-                }
-            } finally {
-                finalBitmap.recycle()
-                if (tempFile.exists()) runCatching { tempFile.delete() }
-            }
 
-            // Dọn các tệp ảnh nền cũ (nếu có từ phiên bản trước trong book_library/)
-            if (libraryRootDir.isDirectory) {
-                libraryRootDir.listFiles()?.forEach { existing ->
-                    if (existing.isFile && existing.name.startsWith("custom_reader_bg")) {
-                        runCatching { existing.delete() }
+                if (copiedBytes <= 0L || !rawTempFile.exists() || rawTempFile.length() <= 0L) {
+                    error("Không thể đọc ảnh đã chọn từ thiết bị. Vui lòng thử chọn ảnh khác trong Thư viện.")
+                }
+
+                // 2. Giải mã từ tệp cục bộ: ưu tiên ImageDecoder (API 28+, hỗ trợ HEIC/HEIF/WebP/EXIF), dự phòng BitmapFactory
+                var decoded: Bitmap? = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    decoded = runCatching {
+                        val source = ImageDecoder.createSource(rawTempFile)
+                        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            val srcW = info.size.width.coerceAtLeast(1)
+                            val srcH = info.size.height.coerceAtLeast(1)
+                            val longestSrc = maxOf(srcW, srcH)
+                            if (longestSrc > maxDim) {
+                                val scale = maxDim.toFloat() / longestSrc.toFloat()
+                                decoder.setTargetSize(
+                                    (srcW * scale).toInt().coerceAtLeast(1),
+                                    (srcH * scale).toInt().coerceAtLeast(1)
+                                )
+                            }
+                        }
+                    }.getOrNull()
+                }
+
+                if (decoded == null) {
+                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(rawTempFile.absolutePath, boundsOpts)
+                    val srcW = boundsOpts.outWidth
+                    val srcH = boundsOpts.outHeight
+                    if (srcW <= 0 || srcH <= 0) {
+                        error("Tệp đã chọn không phải hình ảnh hợp lệ hoặc định dạng không hỗ trợ.")
+                    }
+                    var sampleSize = 1
+                    while ((srcW / (sampleSize * 2)) >= maxDim || (srcH / (sampleSize * 2)) >= maxDim) {
+                        sampleSize *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    decoded = BitmapFactory.decodeFile(rawTempFile.absolutePath, decodeOpts)
+                }
+
+                val safeBitmap = decoded ?: error("Không thể giải mã hình ảnh đã chọn.")
+                val longest = maxOf(safeBitmap.width, safeBitmap.height)
+                val finalBitmap = if (longest > maxDim) {
+                    val scale = maxDim.toFloat() / longest.toFloat()
+                    val dstW = (safeBitmap.width * scale).toInt().coerceAtLeast(1)
+                    val dstH = (safeBitmap.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(safeBitmap, dstW, dstH, true).also {
+                        if (it !== safeBitmap) safeBitmap.recycle()
+                    }
+                } else {
+                    safeBitmap
+                }
+
+                val targetDir = appCtx.filesDir.apply { mkdirs() }
+                val outFile = File(targetDir, CUSTOM_READER_BG_FILE_NAME)
+                val tempFile = File(targetDir, "$CUSTOM_READER_BG_FILE_NAME.tmp")
+                try {
+                    FileOutputStream(tempFile).use { fos ->
+                        val ok = finalBitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                        fos.flush()
+                        if (!ok) error("Không thể nén ảnh nền đọc sách.")
+                    }
+                    if (outFile.exists()) {
+                        outFile.delete()
+                    }
+                    if (!tempFile.renameTo(outFile)) {
+                        tempFile.copyTo(outFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                } finally {
+                    finalBitmap.recycle()
+                    if (tempFile.exists()) runCatching { tempFile.delete() }
+                }
+
+                // Dọn các tệp ảnh nền cũ (nếu có từ phiên bản trước trong book_library/)
+                if (libraryRootDir.isDirectory) {
+                    libraryRootDir.listFiles()?.forEach { existing ->
+                        if (existing.isFile && existing.name.startsWith("custom_reader_bg")) {
+                            runCatching { existing.delete() }
+                        }
                     }
                 }
-            }
 
-            val updatedAt = System.currentTimeMillis()
-            outFile.setLastModified(updatedAt)
-            outFile.absolutePath to updatedAt
+                val updatedAt = System.currentTimeMillis()
+                outFile.setLastModified(updatedAt)
+                outFile.absolutePath to updatedAt
+            } finally {
+                if (rawTempFile.exists()) runCatching { rawTempFile.delete() }
+            }
         }
     }
 

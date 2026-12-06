@@ -795,14 +795,21 @@ fun ReaderAudioSettingsSheetContent(
                             color = primaryInk
                         )
                         Text(
-                            text = if (readerPrefs.characterVoicesEnabled) {
-                                "Đang bật — Tự đổi giọng Nam/Nữ & 7 nhân vật ($engineLockTitle)"
-                            } else {
-                                "Đang tắt — Chỉ dùng giọng người dẫn truyện"
+                            text = when {
+                                !readerPrefs.characterVoicesEnabled ->
+                                    "Đang tắt — Toàn bộ dùng giọng người dẫn truyện"
+                                effectiveCastingConfig.part1GenderVoicesEnabled && effectiveCastingConfig.part2CharacterVoicesEnabled ->
+                                    "Đang bật — Phần 1 (Nam/Nữ) & Phần 2 (Nhân vật) • $engineLockTitle"
+                                effectiveCastingConfig.part1GenderVoicesEnabled ->
+                                    "Đang bật — Chỉ Phần 1: Thoại Nam / Thoại Nữ • $engineLockTitle"
+                                effectiveCastingConfig.part2CharacterVoicesEnabled ->
+                                    "Đang bật — Chỉ Phần 2: Đổi giọng nhân vật đã cài • $engineLockTitle"
+                                else ->
+                                    "Phần 1 & Phần 2 đang tắt — Toàn bộ dùng giọng dẫn truyện"
                             },
                             fontSize = 10.sp,
                             color = secondaryInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -868,76 +875,151 @@ fun ReaderAudioSettingsSheetContent(
                             )
                         }
 
+                        // Ghi chú cơ chế hoạt động của Phần 1 & Phần 2
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(cardBg)
+                                .border(1.dp, borderCol.copy(alpha = 0.30f), RoundedCornerShape(9.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Nguyên tắc đổi giọng (bật/tắt độc lập Phần 1 & Phần 2):",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk
+                            )
+                            Text(
+                                text = "• Bình thường toàn bộ truyện đọc bằng giọng dẫn truyện.\n" +
+                                    "• Bật Phần 1: đến lời nhân vật nam nói giọng nam, nhân vật nữ nói giọng nữ.\n" +
+                                    "• Tắt Phần 1 & bật Phần 2: giữ giọng dẫn truyện, chỉ đến lời nhân vật đã cài đặt giọng mới đổi sang giọng nhân vật đó.",
+                                fontSize = 9.5.sp,
+                                lineHeight = 13.5.sp,
+                                color = secondaryInk
+                            )
+                        }
+
                         // ---------------------------------------------------------
                         // PHẦN 1: GIỌNG NAM VÀ GIỌNG NỮ MẶC ĐỊNH (ĐÚNG 2 LỰA CHỌN)
                         // ---------------------------------------------------------
+                        val isPart1On = effectiveCastingConfig.part1GenderVoicesEnabled
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("voice_casting_part1_gender_defaults"),
                             verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(
-                                    text = "Phần 1 • Giọng Nam và Giọng Nữ mặc định",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = primaryInk
-                                )
-                                Text(
-                                    text = "Áp dụng cho lời thoại nhân vật phụ hoặc không nêu rõ tên",
-                                    fontSize = 9.5.sp,
-                                    color = secondaryInk
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Text(
+                                        text = "Phần 1 • Giọng Nam và Giọng Nữ mặc định",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = primaryInk
+                                    )
+                                    Text(
+                                        text = if (isPart1On) {
+                                            "Đang bật — Thoại nhân vật nam nói giọng nam, nữ nói giọng nữ"
+                                        } else {
+                                            "Đang tắt — Không tự đổi theo giới tính Nam/Nữ"
+                                        },
+                                        fontSize = 9.5.sp,
+                                        color = if (isPart1On) IosBlue else secondaryInk
+                                    )
+                                }
+                                Switch(
+                                    checked = isPart1On,
+                                    onCheckedChange = { checked ->
+                                        onUpdateVoiceCastingConfig(
+                                            effectiveCastingConfig.copy(
+                                                engineType = activeEngine,
+                                                part1GenderVoicesEnabled = checked
+                                            ),
+                                            false
+                                        )
+                                        if (checked && !readerPrefs.characterVoicesEnabled) {
+                                            onToggleCharacterVoicesEnabled(true)
+                                        }
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = IosBlue,
+                                        uncheckedThumbColor = Color.White,
+                                        uncheckedTrackColor = Color(0xFFD1D1D6),
+                                        uncheckedBorderColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier
+                                        .scale(0.75f)
+                                        .height(26.dp)
+                                        .testTag("voice_casting_part1_toggle")
                                 )
                             }
 
-                            // Ô 1: Giọng Nam mặc định
-                            DefaultGenderVoiceRow(
-                                genderLabel = "Giọng Nam",
-                                accentColor = IosBlue,
-                                selectedVoiceId = effectiveCastingConfig.defaultMaleVoiceId,
-                                selectedVoiceLabel = voiceShortLabelForId(effectiveCastingConfig.defaultMaleVoiceId),
-                                voices = orderedVoicesForGender(CharacterGender.MALE),
-                                cardBg = cardBg,
-                                itemBg = itemBg,
-                                borderCol = borderCol,
-                                primaryInk = primaryInk,
-                                secondaryInk = secondaryInk,
-                                testTagName = "default_male_voice_selector",
-                                onSelectVoice = { chosenId ->
-                                    onUpdateVoiceCastingConfig(
-                                        effectiveCastingConfig.copy(
-                                            engineType = activeEngine,
-                                            defaultMaleVoiceId = chosenId
-                                        ),
-                                        false
-                                    )
-                                }
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (isPart1On) 1f else 0.50f),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                // Ô 1: Giọng Nam mặc định
+                                DefaultGenderVoiceRow(
+                                    genderLabel = "Giọng Nam",
+                                    accentColor = IosBlue,
+                                    selectedVoiceId = effectiveCastingConfig.defaultMaleVoiceId,
+                                    selectedVoiceLabel = voiceShortLabelForId(effectiveCastingConfig.defaultMaleVoiceId),
+                                    voices = orderedVoicesForGender(CharacterGender.MALE),
+                                    cardBg = cardBg,
+                                    itemBg = itemBg,
+                                    borderCol = borderCol,
+                                    primaryInk = primaryInk,
+                                    secondaryInk = secondaryInk,
+                                    testTagName = "default_male_voice_selector",
+                                    onSelectVoice = { chosenId ->
+                                        onUpdateVoiceCastingConfig(
+                                            effectiveCastingConfig.copy(
+                                                engineType = activeEngine,
+                                                defaultMaleVoiceId = chosenId
+                                            ),
+                                            false
+                                        )
+                                    }
+                                )
 
-                            // Ô 2: Giọng Nữ mặc định
-                            DefaultGenderVoiceRow(
-                                genderLabel = "Giọng Nữ",
-                                accentColor = IosOrange,
-                                selectedVoiceId = effectiveCastingConfig.defaultFemaleVoiceId,
-                                selectedVoiceLabel = voiceShortLabelForId(effectiveCastingConfig.defaultFemaleVoiceId),
-                                voices = orderedVoicesForGender(CharacterGender.FEMALE),
-                                cardBg = cardBg,
-                                itemBg = itemBg,
-                                borderCol = borderCol,
-                                primaryInk = primaryInk,
-                                secondaryInk = secondaryInk,
-                                testTagName = "default_female_voice_selector",
-                                onSelectVoice = { chosenId ->
-                                    onUpdateVoiceCastingConfig(
-                                        effectiveCastingConfig.copy(
-                                            engineType = activeEngine,
-                                            defaultFemaleVoiceId = chosenId
-                                        ),
-                                        false
-                                    )
-                                }
-                            )
+                                // Ô 2: Giọng Nữ mặc định
+                                DefaultGenderVoiceRow(
+                                    genderLabel = "Giọng Nữ",
+                                    accentColor = IosOrange,
+                                    selectedVoiceId = effectiveCastingConfig.defaultFemaleVoiceId,
+                                    selectedVoiceLabel = voiceShortLabelForId(effectiveCastingConfig.defaultFemaleVoiceId),
+                                    voices = orderedVoicesForGender(CharacterGender.FEMALE),
+                                    cardBg = cardBg,
+                                    itemBg = itemBg,
+                                    borderCol = borderCol,
+                                    primaryInk = primaryInk,
+                                    secondaryInk = secondaryInk,
+                                    testTagName = "default_female_voice_selector",
+                                    onSelectVoice = { chosenId ->
+                                        onUpdateVoiceCastingConfig(
+                                            effectiveCastingConfig.copy(
+                                                engineType = activeEngine,
+                                                defaultFemaleVoiceId = chosenId
+                                            ),
+                                            false
+                                        )
+                                    }
+                                )
+                            }
                         }
 
                         HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.25f))
@@ -945,27 +1027,70 @@ fun ReaderAudioSettingsSheetContent(
                         // ---------------------------------------------------------
                         // PHẦN 2: 7 GIỌNG NHÂN VẬT XUẤT HIỆN NHIỀU NHẤT TRONG TRUYỆN
                         // ---------------------------------------------------------
+                        val isPart2On = effectiveCastingConfig.part2CharacterVoicesEnabled
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("voice_casting_part2_top_characters"),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(
-                                    text = "Phần 2 • 7 giọng nhân vật xuất hiện nhiều nhất",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = primaryInk
-                                )
-                                Text(
-                                    text = if (topSevenCharacters.isNotEmpty()) {
-                                        "Sắp xếp theo tần suất thoại cao nhất • Chỉ hiển thị giọng $engineLockTitle"
-                                    } else {
-                                        "Bấm \"Quét giọng nhân vật và giọng nam nữ\" để thống kê 7 nhân vật chính"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Text(
+                                        text = "Phần 2 • 7 giọng nhân vật xuất hiện nhiều nhất",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = primaryInk
+                                    )
+                                    Text(
+                                        text = when {
+                                            !isPart2On ->
+                                                "Đang tắt — Không dùng giọng riêng từng nhân vật"
+                                            topSevenCharacters.isNotEmpty() && !isPart1On ->
+                                                "Đang bật — Chỉ đổi giọng khi đến lời nhân vật đã cài đặt bên dưới"
+                                            topSevenCharacters.isNotEmpty() ->
+                                                "Đang bật — Ưu tiên giọng nhân vật đã cài • $engineLockTitle"
+                                            else ->
+                                                "Bấm \"Quét giọng nhân vật và giọng nam nữ\" để thống kê 7 nhân vật chính"
+                                        },
+                                        fontSize = 9.5.sp,
+                                        color = if (isPart2On) IosBlue else secondaryInk
+                                    )
+                                }
+                                Switch(
+                                    checked = isPart2On,
+                                    onCheckedChange = { checked ->
+                                        onUpdateVoiceCastingConfig(
+                                            effectiveCastingConfig.copy(
+                                                engineType = activeEngine,
+                                                part2CharacterVoicesEnabled = checked
+                                            ),
+                                            false
+                                        )
+                                        if (checked && !readerPrefs.characterVoicesEnabled) {
+                                            onToggleCharacterVoicesEnabled(true)
+                                        }
                                     },
-                                    fontSize = 9.5.sp,
-                                    color = secondaryInk
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = IosBlue,
+                                        uncheckedThumbColor = Color.White,
+                                        uncheckedTrackColor = Color(0xFFD1D1D6),
+                                        uncheckedBorderColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier
+                                        .scale(0.75f)
+                                        .height(26.dp)
+                                        .testTag("voice_casting_part2_toggle")
                                 )
                             }
 
@@ -973,6 +1098,7 @@ fun ReaderAudioSettingsSheetContent(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .alpha(if (isPart2On) 1f else 0.50f)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(cardBg)
                                         .border(1.dp, borderCol.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
@@ -989,10 +1115,14 @@ fun ReaderAudioSettingsSheetContent(
                                     var expandedMenu by remember(character.name, activeEngine) { mutableStateOf(false) }
                                     val assignedVoiceId = effectiveCastingConfig.characterVoiceIds[character.name]
                                         ?.takeIf { it.isNotBlank() }
-                                    val fallbackGenderLabel = when (character.gender) {
-                                        CharacterGender.MALE -> "Mặc định (Nam)"
-                                        CharacterGender.FEMALE -> "Mặc định (Nữ)"
-                                        CharacterGender.UNKNOWN -> "Theo Nam/Nữ"
+                                    val fallbackGenderLabel = if (!isPart1On) {
+                                        "Giọng dẫn truyện"
+                                    } else {
+                                        when (character.gender) {
+                                            CharacterGender.MALE -> "Mặc định (Nam)"
+                                            CharacterGender.FEMALE -> "Mặc định (Nữ)"
+                                            CharacterGender.UNKNOWN -> "Theo Nam/Nữ"
+                                        }
                                     }
                                     val buttonText = if (assignedVoiceId != null) {
                                         voiceShortLabelForId(assignedVoiceId)
@@ -1006,6 +1136,7 @@ fun ReaderAudioSettingsSheetContent(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .alpha(if (isPart2On) 1f else 0.50f)
                                             .padding(vertical = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1121,7 +1252,11 @@ fun ReaderAudioSettingsSheetContent(
                                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                             ) {
                                                                 Text(
-                                                                    text = "Mặc định (theo giọng Nam/Nữ)",
+                                                                    text = if (isPart1On) {
+                                                                        "Mặc định (theo giọng Nam/Nữ)"
+                                                                    } else {
+                                                                        "Mặc định (Giọng dẫn truyện)"
+                                                                    },
                                                                     fontSize = 11.5.sp,
                                                                     fontWeight = if (assignedVoiceId == null) FontWeight.Bold else FontWeight.Normal,
                                                                     color = if (assignedVoiceId == null) IosBlue else primaryInk,

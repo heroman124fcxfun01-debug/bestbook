@@ -245,10 +245,11 @@ object WdeScraperEngine {
         ".apk", ".xapk", ".apks", ".exe", ".msi", ".bat", ".sh", ".scr", ".jar"
     )
 
-    // Tài nguyên nặng bị chặn hoàn toàn khi bật Quét siêu tốc (tăng tốc độ tải trang gấp 3–5 lần)
+    // Tài nguyên nặng bị chặn hoàn toàn khi bật Quét siêu tốc (tăng tốc độ tải trang gấp 3–5 lần).
+    // Giữ lại .css để không làm lộ các popup/modal ẩn (display:none) và không vỡ bố cục chạm lật trang.
     private val turboBlockedExtensions = listOf(
         ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".ico", ".bmp", ".avif",
-        ".css", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
         ".mp4", ".webm", ".m3u8", ".mp3", ".wav", ".ogg", ".avi", ".mov"
     )
 
@@ -277,8 +278,8 @@ object WdeScraperEngine {
     }
 
     /**
-     * Chặn tài nguyên nặng (.jpg, .png, .webp, .gif, .css, .woff, .mp4, khung quảng cáo)
-     * trong chế độ Quét siêu tốc mà không đụng tới khung HTML chính, API chữ hay thách thức bảo mật.
+     * Chặn tài nguyên nặng (.jpg, .png, .webp, .gif, .woff, .mp4, khung quảng cáo)
+     * trong chế độ Quét siêu tốc mà không đụng tới khung HTML/CSS, API chữ hay thách thức bảo mật.
      */
     private fun shouldBlockTurboSubresource(request: WebResourceRequest): Boolean {
         if (request.isForMainFrame) return false
@@ -291,15 +292,15 @@ object WdeScraperEngine {
         if (turboEssentialChallengeKeywords.any { fullUrl.contains(it) }) {
             return false
         }
-        // Chặn theo phần mở rộng tệp nặng (.jpg, .png, .webp, .gif, .css, .woff, .mp4...)
+        // Chặn theo phần mở rộng tệp nặng (.jpg, .png, .webp, .gif, .woff, .mp4...)
         if (turboBlockedExtensions.any { ext -> path.endsWith(ext) }) {
             return true
         }
-        // Chặn theo Accept header cho ảnh / stylesheet / font / video
+        // Chặn theo Accept header cho ảnh / video / audio (giữ lại text/css)
         val accept = request.requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value?.lowercase().orEmpty()
-        if (accept.startsWith("image/") || accept.startsWith("text/css") || accept.startsWith("video/") || accept.startsWith("audio/")) {
+        if (accept.startsWith("image/") || accept.startsWith("video/") || accept.startsWith("audio/")) {
             return true
         }
         // Chặn khung/script quảng cáo & bộ theo dõi
@@ -595,10 +596,24 @@ object WdeScraperEngine {
                     error: WebResourceError?
                 ) {
                     if (request?.isForMainFrame == true) {
+                        val reqHost = request.url?.host
+                        if (isBlockedAdRedirectHost(reqHost)) {
+                            // Hủy điều hướng quảng cáo popunder — không coi là lỗi trang truyện
+                            return
+                        }
                         val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                             error?.description?.toString().orEmpty()
                         } else {
                             ""
+                        }
+                        val upperDesc = desc.uppercase()
+                        // Bỏ qua các lỗi hủy tải tạm thời do chuyển trang nhanh hoặc chặn quảng cáo
+                        if (upperDesc.contains("ERR_ABORTED") ||
+                            upperDesc.contains("ERR_BLOCKED_BY_RESPONSE") ||
+                            upperDesc.contains("ERR_BLOCKED_BY_CLIENT") ||
+                            upperDesc.contains("ERR_CACHE_MISS")
+                        ) {
+                            return
                         }
                         lastMainFrameError = "Không thể tải trang web (${desc.ifBlank { "Lỗi kết nối" }})."
                     }
@@ -610,6 +625,7 @@ object WdeScraperEngine {
                     errorResponse: WebResourceResponse?
                 ) {
                     if (request?.isForMainFrame == true) {
+                        if (isBlockedAdRedirectHost(request.url?.host)) return
                         val code = errorResponse?.statusCode ?: 0
                         if (code >= 400) {
                             lastMainFrameError = "Trang web trả về mã lỗi HTTP $code."
@@ -2568,6 +2584,9 @@ object WdeScraperEngine {
             setWebViewTurboMode(wv, turboEnabled)
 
             try {
+                var consecutiveSameContentCount = 0
+                var consecutiveNoAdvanceCount = 0
+
                 while (collectedChapters.size < effectiveLimit) {
                     val pageCycleStartMs = SystemClock.elapsedRealtime()
 
@@ -2581,8 +2600,15 @@ object WdeScraperEngine {
 
                     val mainErr = lastMainFrameError
                     if (!mainErr.isNullOrBlank()) {
-                        pauseForObstacle(ctx, "$mainErr Vui lòng tải lại hoặc kiểm tra trang web rồi tiếp tục.")
-                        return@launch
+                        // Kiểm tra lại DOM: nếu trang truyện vẫn còn nội dung đọc được (ví dụ chỉ bị hủy chuyển hướng quảng cáo ngầm)
+                        // thì xóa cờ lỗi giả và tiếp tục quét thay vì dừng oan!
+                        val recoveryProbe = probeSmartDomText(wv)
+                        if (recoveryProbe.textLen >= 160) {
+                            lastMainFrameError = null
+                        } else {
+                            pauseForObstacle(ctx, "$mainErr Vui lòng tải lại hoặc kiểm tra trang web rồi tiếp tục.")
+                            return@launch
+                        }
                     }
 
                     // 1b. Cuộn nhanh để lộ nút chuyển chương cuối trang (siêu tốc: 1 lệnh tức thì thay vì 920ms)
@@ -2604,73 +2630,127 @@ object WdeScraperEngine {
                         }
                     }
 
-                    // 2. Chạy bộ phân tích toàn bộ trang
-                    val rawJson = evaluateJsSuspend(wv, WdeDomExtractorJs.ANALYZE_AND_EXTRACT_JS)
-                    val parsed = parseJsonObject(rawJson)
-                    if (parsed == null) {
-                        pauseForObstacle(ctx, "Không đọc được cấu trúc trang web hiện tại.")
-                        return@launch
-                    }
+                    // 2. Chạy bộ phân tích toàn bộ trang kèm tự động đóng quảng cáo mềm & thử lại tối đa 3 lần
+                    var parsed: JSONObject? = null
+                    var cleaned: CleanedWebChapter? = null
+                    var lastObstacleReason = ""
+                    var isHardCaptchaObstacle = false
 
-                    val ok = parsed.optBoolean("ok", false)
-                    val obstacle = parsed.optString("obstacle").trim()
-                    if (!ok || obstacle.isNotEmpty()) {
-                        pauseForObstacle(
-                            ctx,
-                            obstacle.ifBlank { "Trang web gặp sự cố cản trở quá trình quét." }
-                        )
-                        return@launch
-                    }
-
-                    val pageUrl = parsed.optString("url").trim().ifBlank { wv.url.orEmpty() }
-                    val normalizedUrlKey = normalizeUrlKey(pageUrl)
-
-                    val rawChapterTitle = parsed.optString("chapterTitle")
-                    val rawContentHtml = parsed.optString("contentHtml")
-                    val fallbackArr = parsed.optJSONArray("fallbackParagraphs")
-                    val fallbackList = buildList {
-                        if (fallbackArr != null) {
-                            for (i in 0 until fallbackArr.length()) {
-                                val s = fallbackArr.optString(i).trim()
-                                if (s.isNotEmpty()) add(s)
+                    for (extractAttempt in 0..2) {
+                        val rawJson = evaluateJsSuspend(wv, WdeDomExtractorJs.ANALYZE_AND_EXTRACT_JS)
+                        val candidateObj = parseJsonObject(rawJson)
+                        if (candidateObj == null) {
+                            if (extractAttempt < 2) {
+                                delay(450L)
+                                continue
                             }
+                            lastObstacleReason = "Không đọc được cấu trúc trang web hiện tại."
+                            break
+                        }
+
+                        val ok = candidateObj.optBoolean("ok", false)
+                        val obstacle = candidateObj.optString("obstacle").trim()
+                        val isSoftAd = candidateObj.optBoolean("isSoftAd", false)
+
+                        if (!ok || obstacle.isNotEmpty()) {
+                            lastObstacleReason = obstacle.ifBlank { "Trang web gặp sự cố cản trở quá trình quét." }
+                            if (!isSoftAd) {
+                                // Captcha / Cloudflare thật -> dừng để người dùng xác minh
+                                isHardCaptchaObstacle = true
+                                break
+                            }
+                            // Quảng cáo mềm / lớp phủ tạm -> tự đóng hoặc ẩn rồi thử trích xuất lại
+                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                            if (extractAttempt == 1 && turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
+                                performPointTap(wv, 0.90f, 0.50f)
+                            }
+                            delay(if (extractAttempt == 0) 450L else 700L)
+                            continue
+                        }
+
+                        val rawChapTitle = candidateObj.optString("chapterTitle")
+                        val rawHtml = candidateObj.optString("contentHtml")
+                        val fbArr = candidateObj.optJSONArray("fallbackParagraphs")
+                        val fbList = buildList {
+                            if (fbArr != null) {
+                                for (i in 0 until fbArr.length()) {
+                                    val s = fbArr.optString(i).trim()
+                                    if (s.isNotEmpty()) add(s)
+                                }
+                            }
+                        }
+                        val nextSeqNumProbe = (appendTarget?.existingChapterCount ?: 0) + collectedChapters.size + 1
+                        val cleanedCandidate = withContext(Dispatchers.Default) {
+                            WdeContentCleaner.cleanExtractedChapter(
+                                rawChapterTitle = rawChapTitle,
+                                rawContentHtml = rawHtml,
+                                rawFallbackParagraphs = fbList,
+                                chapterIndex = nextSeqNumProbe
+                            )
+                        }
+                        val charsCount = cleanedCandidate.paragraphs.sumOf { it.length }
+
+                        parsed = candidateObj
+                        cleaned = cleanedCandidate
+
+                        if (cleanedCandidate.paragraphs.isNotEmpty() && charsCount >= 60) {
+                            // Nếu có lớp phủ quảng cáo mềm đang nổi bên trên nhưng chữ vẫn trích xuất được -> âm thầm dọn trước khi lật trang
+                            if (candidateObj.optBoolean("hasSoftOverlay", false)) {
+                                evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                            }
+                            break
+                        }
+
+                        // Chữ chưa kịp hiển thị (SPA đang chuyển trang hoặc bị lớp phủ che tạm) -> dọn quảng cáo & đợi thêm
+                        if (extractAttempt < 2) {
+                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                            delay(if (extractAttempt == 0) 500L else 800L)
                         }
                     }
 
-                    val hasNextElement = parsed.optBoolean("hasNextElement", false)
-                    val hasNextSelect = parsed.optBoolean("hasNextSelect", false)
-                    val nextHref = parsed.optString("nextHref").trim()
-                    val nextStrategy = parsed.optString("nextStrategy", "none")
-                    val nextDisabled = parsed.optBoolean("nextDisabled", false)
-                    val rightEdgeSafe = parsed.optBoolean("rightEdgeSafe", true)
-
-                    // Trích xuất & kiểm tra trùng bằng dấu vân tay nội dung (hỗ trợ cả web lật trang cùng 1 URL)
-                    val nextSeqNum = (appendTarget?.existingChapterCount ?: 0) + collectedChapters.size + 1
-                    val cleaned = withContext(Dispatchers.Default) {
-                        WdeContentCleaner.cleanExtractedChapter(
-                            rawChapterTitle = rawChapterTitle,
-                            rawContentHtml = rawContentHtml,
-                            rawFallbackParagraphs = fallbackList,
-                            chapterIndex = nextSeqNum
+                    if (isHardCaptchaObstacle || parsed == null) {
+                        pauseForObstacle(
+                            ctx,
+                            lastObstacleReason.ifBlank { "Trang web gặp sự cố cản trở quá trình quét." }
                         )
+                        return@launch
                     }
 
-                    val totalChars = cleaned.paragraphs.sumOf { it.length }
-                    val fingerprint = if (cleaned.paragraphs.isNotEmpty()) {
-                        buildContentFingerprint(cleaned.paragraphs)
+                    val parsedObj = parsed!!
+                    val cleanedChap = cleaned!!
+                    val pageUrl = parsedObj.optString("url").trim().ifBlank { wv.url.orEmpty() }
+                    val normalizedUrlKey = normalizeUrlKey(pageUrl)
+                    val rawChapterTitle = parsedObj.optString("chapterTitle")
+
+                    val hasNextElement = parsedObj.optBoolean("hasNextElement", false)
+                    val hasNextSelect = parsedObj.optBoolean("hasNextSelect", false)
+                    val nextHref = parsedObj.optString("nextHref").trim()
+                    val nextStrategy = parsedObj.optString("nextStrategy", "none")
+                    val nextDisabled = parsedObj.optBoolean("nextDisabled", false)
+                    val rightEdgeSafe = parsedObj.optBoolean("rightEdgeSafe", true)
+
+                    val nextSeqNum = (appendTarget?.existingChapterCount ?: 0) + collectedChapters.size + 1
+                    val totalChars = cleanedChap.paragraphs.sumOf { it.length }
+                    val fingerprint = if (cleanedChap.paragraphs.isNotEmpty()) {
+                        buildContentFingerprint(cleanedChap.paragraphs)
                     } else {
                         0
                     }
                     val alreadyScrapedSameContent = fingerprint != 0 && fingerprint in seenContentFingerprints
 
                     if (!alreadyScrapedSameContent) {
-                        if (cleaned.paragraphs.isEmpty() || totalChars < 60) {
+                        if (cleanedChap.paragraphs.isEmpty() || totalChars < 60) {
                             pauseForObstacle(
                                 ctx,
-                                "Không trích xuất được nội dung truyện sạch trên trang này (có thể đang bị che quảng cáo, yêu cầu đăng nhập hoặc tải lỗi)."
+                                lastObstacleReason.ifBlank {
+                                    "Không trích xuất được nội dung truyện sạch trên trang này (có thể đang bị che quảng cáo, yêu cầu đăng nhập hoặc tải lỗi)."
+                                }
                             )
                             return@launch
                         }
+
+                        consecutiveSameContentCount = 0
+                        consecutiveNoAdvanceCount = 0
 
                         seenContentFingerprints.add(fingerprint)
                         if (normalizedUrlKey.isNotEmpty()) {
@@ -2679,7 +2759,7 @@ object WdeScraperEngine {
                         lastAnalyzedUrlScraped = normalizedUrlKey
 
                         val currentBookTitle = _state.value.bookTitle
-                        val detectedBookTitle = parsed.optString("bookTitle").trim()
+                        val detectedBookTitle = parsedObj.optString("bookTitle").trim()
                         val host = runCatching { Uri.parse(pageUrl).host.orEmpty() }.getOrDefault("")
                         val updatedBookTitle = if (appendTarget == null && collectedChapters.isEmpty() && currentBookTitle.startsWith("Truyện từ") && detectedBookTitle.isNotBlank()) {
                             WdeContentCleaner.cleanBookTitle(detectedBookTitle, host)
@@ -2689,11 +2769,11 @@ object WdeScraperEngine {
 
                         val resolvedChapterTitle = when {
                             collectedChapters.isNotEmpty() &&
-                                collectedChapters.last().title.equals(cleaned.title, ignoreCase = true) ->
-                                "${cleaned.title} (Trang ${collectedChapters.size + 1})"
-                            cfg.unit == WdeScanUnit.PAGES && cleaned.title.startsWith("Chương ") && rawChapterTitle.isBlank() ->
+                                collectedChapters.last().title.equals(cleanedChap.title, ignoreCase = true) ->
+                                "${cleanedChap.title} (Trang ${collectedChapters.size + 1})"
+                            cfg.unit == WdeScanUnit.PAGES && cleanedChap.title.startsWith("Chương ") && rawChapterTitle.isBlank() ->
                                 "Trang $nextSeqNum"
-                            else -> cleaned.title
+                            else -> cleanedChap.title
                         }
 
                         collectedChapters.add(
@@ -2701,7 +2781,7 @@ object WdeScraperEngine {
                                 index = collectedChapters.size,
                                 sourceUrl = pageUrl,
                                 title = resolvedChapterTitle,
-                                paragraphs = cleaned.paragraphs
+                                paragraphs = cleanedChap.paragraphs
                             )
                         )
 
@@ -2733,6 +2813,14 @@ object WdeScraperEngine {
                                 stopReason = "Tự động lưu điểm dừng ($count/$effectiveLimit $unitLabel)"
                             )
                         }
+                    } else {
+                        consecutiveSameContentCount++
+                        // Nếu lần chạm trước chỉ mới đóng lớp phủ quảng cáo nên vẫn ở cùng trang -> dọn quảng cáo rồi chạm lại
+                        evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                        if (consecutiveSameContentCount >= 4) {
+                            // Đã thử lật nhiều lần mà nội dung vẫn không đổi -> coi như đã tới trang cuối truyện
+                            break
+                        }
                     }
 
                     // Đạt đúng giới hạn số Chương / số Trang người dùng nhập -> dừng ngay lập tức không lật dư!
@@ -2759,22 +2847,39 @@ object WdeScraperEngine {
                             _state.update {
                                 it.copy(statusMessage = "Chạm cạnh phải chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                             }
+                            // Lần chạm 1 (như autoclick)
                             performRightEdgeTap(wv)
                             advanced = waitForNavigationOrDomChange(
                                 wv = wv,
                                 prevSeq = prevSeq,
                                 prevUrl = prevUrl,
                                 prevProbeHash = prevProbeHash,
-                                timeoutMs = 3_600L
+                                timeoutMs = 2_800L
                             )
-                            if (!advanced && lastMainFrameError.isNullOrBlank()) {
-                                evaluateJsSuspend(wv, WdeDomExtractorJs.tapAtPointJs(0.90f, 0.50f))
+                            // Nếu chạm 1 bị lớp phủ quảng cáo/popunder vô hình nuốt mất -> dọn overlay & chạm lần 2 giống autoclick!
+                            if (!advanced) {
+                                lastMainFrameError = null
+                                evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                                delay(160L)
+                                performPointTap(wv, 0.88f, 0.50f)
                                 advanced = waitForNavigationOrDomChange(
                                     wv = wv,
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
                                     prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_200L
+                                    timeoutMs = 3_000L
+                                )
+                            }
+                            if (!advanced) {
+                                lastMainFrameError = null
+                                evaluateJsSuspend(wv, WdeDomExtractorJs.tapAtPointJs(0.92f, 0.45f))
+                                performPointTap(wv, 0.92f, 0.45f)
+                                advanced = waitForNavigationOrDomChange(
+                                    wv = wv,
+                                    prevSeq = prevSeq,
+                                    prevUrl = prevUrl,
+                                    prevProbeHash = prevProbeHash,
+                                    timeoutMs = 3_000L
                                 )
                             }
                             if (!advanced && lastMainFrameError.isNullOrBlank()) {
@@ -2784,7 +2889,7 @@ object WdeScraperEngine {
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
                                     prevProbeHash = prevProbeHash,
-                                    timeoutMs = 2_800L
+                                    timeoutMs = 2_600L
                                 )
                             }
                             if (!advanced && lastMainFrameError.isNullOrBlank()) {
@@ -2794,7 +2899,7 @@ object WdeScraperEngine {
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
                                     prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_000L
+                                    timeoutMs = 2_800L
                                 )
                             }
                         }
@@ -2834,17 +2939,20 @@ object WdeScraperEngine {
                                             prevSeq = prevSeq,
                                             prevUrl = prevUrl,
                                             prevProbeHash = prevProbeHash,
-                                            timeoutMs = if (hasValidCustomHref) 5_500L else 9_000L
+                                            timeoutMs = if (hasValidCustomHref) 4_800L else 7_000L
                                         )
 
-                                        if (!advanced && lastMainFrameError.isNullOrBlank()) {
+                                        if (!advanced) {
+                                            lastMainFrameError = null
+                                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                                            delay(150L)
                                             performPointTap(wv, rectRelX, rectRelY)
                                             advanced = waitForNavigationOrDomChange(
                                                 wv = wv,
                                                 prevSeq = prevSeq,
                                                 prevUrl = prevUrl,
                                                 prevProbeHash = prevProbeHash,
-                                                timeoutMs = 4_500L
+                                                timeoutMs = 3_800L
                                             )
                                         }
 
@@ -2875,8 +2983,21 @@ object WdeScraperEngine {
                                             prevSeq = prevSeq,
                                             prevUrl = prevUrl,
                                             prevProbeHash = prevProbeHash,
-                                            timeoutMs = 4_500L
+                                            timeoutMs = 3_500L
                                         )
+                                        if (!advanced) {
+                                            lastMainFrameError = null
+                                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                                            delay(160L)
+                                            performPointTap(wv, savedCustomTarget.relX, savedCustomTarget.relY)
+                                            advanced = waitForNavigationOrDomChange(
+                                                wv = wv,
+                                                prevSeq = prevSeq,
+                                                prevUrl = prevUrl,
+                                                prevProbeHash = prevProbeHash,
+                                                timeoutMs = 3_500L
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2902,12 +3023,13 @@ object WdeScraperEngine {
                                             prevSeq = prevSeq,
                                             prevUrl = prevUrl,
                                             prevProbeHash = prevProbeHash,
-                                            timeoutMs = if (hasValidNextHref) 6_000L else 14_000L
+                                            timeoutMs = if (hasValidNextHref) 6_000L else 12_000L
                                         )
                                     }
                                 }
 
                                 if (!advanced && hasValidNextHref) {
+                                    lastMainFrameError = null
                                     val refererHeaders = if (prevUrl.startsWith("http")) {
                                         mapOf("Referer" to prevUrl)
                                     } else {
@@ -2928,7 +3050,7 @@ object WdeScraperEngine {
                                 }
                             }
 
-                            // 3b. Ở chế độ AUTO: dự phòng chạm cạnh phải nếu không tìm thấy nút Chương sau
+                            // 3b. Ở chế độ AUTO: dự phòng chạm cạnh phải (tự động thử 2 nhịp giống autoclick nếu nhịp 1 chạm trúng lớp phủ quảng cáo)
                             if (turnMode == WdePageTurnMode.AUTO &&
                                 !advanced && !nextDisabled && !customTargetDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()
                             ) {
@@ -2941,8 +3063,21 @@ object WdeScraperEngine {
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
                                     prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_800L
+                                    timeoutMs = 2_800L
                                 )
+                                if (!advanced) {
+                                    lastMainFrameError = null
+                                    evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                                    delay(160L)
+                                    performPointTap(wv, 0.88f, 0.50f)
+                                    advanced = waitForNavigationOrDomChange(
+                                        wv = wv,
+                                        prevSeq = prevSeq,
+                                        prevUrl = prevUrl,
+                                        prevProbeHash = prevProbeHash,
+                                        timeoutMs = 3_000L
+                                    )
+                                }
                             }
 
                             // 3c. Dự phòng phím mũi tên phải (ArrowRight)
@@ -2953,7 +3088,7 @@ object WdeScraperEngine {
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
                                     prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_000L
+                                    timeoutMs = 2_800L
                                 )
                             }
 
@@ -2967,7 +3102,7 @@ object WdeScraperEngine {
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
                                     prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_200L
+                                    timeoutMs = 3_000L
                                 )
                             }
                         }
@@ -2978,7 +3113,16 @@ object WdeScraperEngine {
                             pauseForObstacle(ctx, lastMainFrameError!!)
                             return@launch
                         }
+                        consecutiveNoAdvanceCount++
                         val hadNoNextAtAll = !hasValidNextHref && !hasNextElement && !hasNextSelect
+                        val hasCustomTarget = customNextTargetsByHost[normalizeHost(pageUrl)] != null
+                        val isTapLikeMode = turnMode == WdePageTurnMode.TAP_RIGHT_EDGE || hasCustomTarget
+                        // Trong chế độ chạm màn hình, nếu 1 nhịp không qua trang do mạng chậm hoặc quảng cáo vô hình -> thử thêm 1 nhịp nữa trước khi dừng
+                        if (isTapLikeMode && !nextDisabled && !customTargetDisabled && consecutiveNoAdvanceCount < 2) {
+                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                            delay(400L)
+                            continue
+                        }
                         if (nextDisabled || customTargetDisabled || (hadNoNextAtAll && collectedChapters.size >= 2)) {
                             break
                         } else {
@@ -2988,6 +3132,8 @@ object WdeScraperEngine {
                             )
                             return@launch
                         }
+                    } else {
+                        consecutiveNoAdvanceCount = 0
                     }
 
                     // Độ trễ tối thiểu tùy chỉnh (0.2s–3.0s) thay thế cho lệnh chờ cứng 650ms–3000ms trước đây

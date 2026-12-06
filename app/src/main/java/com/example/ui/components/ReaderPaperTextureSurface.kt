@@ -113,22 +113,23 @@ data class ReaderPaperPalette(
  */
 object ReaderPaperTextureCache {
 
-    val DeepEspressoInk = Color(0xFF1A140E)
+    val DeepEspressoInk = Color(0xFF2B2115)
     val DeepBlackInk = DeepEspressoInk
-    val DepthPaperCenter = Color(0xFFF3ECDC)
-    val DepthPaperMid = Color(0xFFECE2CE)
-    val DepthPaperEdge = Color(0xFFDDD0B8)
-    val DepthPaperCorner = Color(0xFFC7B693)
-    val FiberFleckBase = Color(0xFFB5A27E)
+    val DepthPaperCenter = Color(0xFFEBE2CC)
+    val DepthPaperMid = Color(0xFFE4D8BE)
+    val DepthPaperEdge = Color(0xFFD6C5A3)
+    val DepthPaperCorner = Color(0xFFC2AD85)
+    val FiberFleckBase = Color(0xFF9C845D)
     val ClassicSampleBg = DepthPaperCenter
 
     /**
-     * Đổ bóng sáng vi mô ngay dưới chân nét chữ tạo hiệu ứng chữ in nổi (letterpress) trên nền giấy có chiều sâu.
+     * Đổ bóng mềm sâu phía dưới-phải nét chữ tạo chiều sâu nổi rõ rệt như chữ lơ lửng
+     * cách mặt giấy cổ một khoảng nhỏ, sắc nét và dịu mắt như trang sách in thủ công.
      */
     val LetterpressInkShadow = Shadow(
-        color = Color(0x38FFFFFF),
-        offset = Offset(0f, 1.2f),
-        blurRadius = 0.6f
+        color = Color(0x5222160A),
+        offset = Offset(1.35f, 2.35f),
+        blurRadius = 3.1f
     )
 
     @Volatile
@@ -175,9 +176,9 @@ object ReaderPaperTextureCache {
                 cachedDepthPageBitmap ?: renderDepthAntiquePaperBitmap(
                     widthPx = 720,
                     heightPx = 1280,
-                    grainCount = 7200,
-                    fleckCount = 190,
-                    veinCount = 46,
+                    grainCount = 8600,
+                    fleckCount = 260,
+                    veinCount = 115,
                     seed = 20261206L
                 ).also { cachedDepthPageBitmap = it }
             }
@@ -194,9 +195,9 @@ object ReaderPaperTextureCache {
                 cachedDepthSwatchBitmap ?: renderDepthAntiquePaperBitmap(
                     widthPx = 360,
                     heightPx = 120,
-                    grainCount = 900,
-                    fleckCount = 34,
-                    veinCount = 12,
+                    grainCount = 1100,
+                    fleckCount = 48,
+                    veinCount = 24,
                     seed = 20261209L
                 ).also { cachedDepthSwatchBitmap = it }
             }
@@ -226,15 +227,14 @@ object ReaderPaperTextureCache {
             val w = size.width
             val h = size.height
 
-            // 1. Tạo chiều sâu 3D viền & 4 góc bằng Brush.radialGradient tỏa từ trung tâm kem ngà #F3ECDC
-            //    lan dần ra cạnh #DDD0B8 tới 4 góc #C7B693
-            val center = Offset(w * 0.50f, h * 0.47f)
-            val radialRadius = hypot(w * 0.58f, h * 0.58f).coerceAtLeast(1f)
+            // 1. Nền giấy cổ ngà vàng ấm có chiều sâu viền & 4 góc tự nhiên
+            val center = Offset(w * 0.50f, h * 0.48f)
+            val radialRadius = hypot(w * 0.60f, h * 0.60f).coerceAtLeast(1f)
             drawRect(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
                         0.00f to DepthPaperCenter,
-                        0.46f to DepthPaperMid,
+                        0.45f to DepthPaperMid,
                         0.76f to DepthPaperEdge,
                         1.00f to DepthPaperCorner
                     ),
@@ -243,43 +243,71 @@ object ReaderPaperTextureCache {
                 )
             )
 
-            // 1b. Chiều sâu gáy/mép giấy rất nhẹ hai bên trái phải tạo cảm giác trang giấy cong tự nhiên
+            // 1b. Mảng loang ố vàng tự nhiên & vùng sáng/tối không đều giống giấy in cổ lâu năm
+            val cloudCount = (fleckCount / 4).coerceAtLeast(18)
+            val stainCloudWarm = Color(0xFF9E8153)
+            val stainCloudDeep = Color(0xFF7D6137)
+            val bleachedCloud = Color(0xFFFFF8E8)
+            repeat(cloudCount) { idx ->
+                val cx = rng.nextFloat() * w
+                val cy = rng.nextFloat() * h
+                val radius = (minOf(w, h) * (0.09f + rng.nextFloat() * 0.22f)).coerceAtLeast(18f)
+                val isLight = (idx % 3 == 0)
+                val cloudColor = when {
+                    isLight -> bleachedCloud.copy(alpha = 0.08f + rng.nextFloat() * 0.08f)
+                    idx % 2 == 0 -> stainCloudWarm.copy(alpha = 0.065f + rng.nextFloat() * 0.065f)
+                    else -> stainCloudDeep.copy(alpha = 0.050f + rng.nextFloat() * 0.055f)
+                }
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to cloudColor,
+                            0.55f to cloudColor.copy(alpha = cloudColor.alpha * 0.45f),
+                            1.0f to Color.Transparent
+                        ),
+                        center = Offset(cx, cy),
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = Offset(cx, cy)
+                )
+            }
+
+            // 1c. Chiều sâu gáy/mép giấy hai bên trái phải và trên dưới
             drawRect(
                 brush = Brush.horizontalGradient(
                     colorStops = arrayOf(
-                        0.00f to Color(0x1AB09A74),
-                        0.09f to Color(0x06B5A27E),
+                        0.00f to Color(0x289B8157),
+                        0.09f to Color(0x0B9B8157),
                         0.50f to Color.Transparent,
-                        0.91f to Color(0x06B5A27E),
-                        1.00f to Color(0x18B09A74)
+                        0.91f to Color(0x0B9B8157),
+                        1.00f to Color(0x249B8157)
                     )
                 )
             )
-
-            // 1c. Chiều sâu nhẹ ở mép trên & mép dưới trang
             drawRect(
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to Color(0x14B09A74),
+                        0.00f to Color(0x209B8157),
                         0.08f to Color.Transparent,
                         0.91f to Color.Transparent,
-                        1.00f to Color(0x18AA946E)
+                        1.00f to Color(0x24957A4F)
                     )
                 )
             )
 
-            // 2. Lớp hạt giấy siêu mịn (fine paper grain) phủ đều khắp mặt trang
-            val warmLightGrain = Color(0xFFFFFDF7)
-            val warmDarkGrain = Color(0xFF8C7754)
+            // 2. Lớp hạt giấy mịn sần (matte paper tooth) phủ đều khắp mặt trang
+            val warmLightGrain = Color(0xFFFFFCF2)
+            val warmDarkGrain = Color(0xFF7B6340)
             repeat(grainCount) { idx ->
                 val x = rng.nextFloat() * w
                 val y = rng.nextFloat() * h
-                val radius = 0.55f + rng.nextFloat() * 0.95f
+                val radius = 0.55f + rng.nextFloat() * 1.05f
                 val isLightSpeck = (idx and 1) == 0
                 val alpha = if (isLightSpeck) {
-                    0.030f + rng.nextFloat() * 0.035f
+                    0.055f + rng.nextFloat() * 0.065f
                 } else {
-                    0.025f + rng.nextFloat() * 0.035f
+                    0.048f + rng.nextFloat() * 0.068f
                 }
                 drawCircle(
                     color = (if (isLightSpeck) warmLightGrain else warmDarkGrain).copy(alpha = alpha),
@@ -288,50 +316,74 @@ object ReaderPaperTextureCache {
                 )
             }
 
-            // 3. Các đốm xơ giấy hữu cơ mờ (#B5A27E, alpha = 0.04f..0.07f) tạo chiều sâu vật liệu giấy cổ
-            repeat(fleckCount) {
+            // 3. Các đốm ố cũ (foxing spots) & chấm sạn nâu li ti rõ tự nhiên trên mặt giấy
+            val foxingBase = Color(0xFF8C6B3D)
+            val gritDark = Color(0xFF5A4020)
+            repeat(fleckCount) { idx ->
                 val cx = rng.nextFloat() * w
                 val cy = rng.nextFloat() * h
-                val rx = 6f + rng.nextFloat() * 26f
-                val ry = rx * (0.45f + rng.nextFloat() * 0.85f)
-                val alpha = 0.040f + rng.nextFloat() * 0.030f // 0.04f .. 0.07f
+                val rx = 4f + rng.nextFloat() * 22f
+                val ry = rx * (0.45f + rng.nextFloat() * 0.80f)
+                val alpha = 0.060f + rng.nextFloat() * 0.065f
                 drawOval(
-                    color = FiberFleckBase.copy(alpha = alpha),
+                    color = foxingBase.copy(alpha = alpha),
                     topLeft = Offset(cx - rx, cy - ry),
                     size = Size(rx * 2f, ry * 2f)
                 )
-                // Nhân xơ nhỏ bên trong một số đốm để bề mặt tự nhiên hơn
-                if (rng.nextFloat() < 0.35f) {
-                    val innerR = (rx * 0.28f).coerceAtLeast(1.8f)
+                if (rng.nextFloat() < 0.55f) {
+                    val speckR = 0.8f + rng.nextFloat() * 1.6f
                     drawCircle(
-                        color = Color(0xFF9F8B66).copy(alpha = alpha * 0.85f),
-                        radius = innerR,
-                        center = Offset(cx + (rng.nextFloat() - 0.5f) * rx * 0.4f, cy + (rng.nextFloat() - 0.5f) * ry * 0.4f)
+                        color = gritDark.copy(alpha = 0.10f + rng.nextFloat() * 0.12f),
+                        radius = speckR,
+                        center = Offset(
+                            cx + (rng.nextFloat() - 0.5f) * rx * 0.6f,
+                            cy + (rng.nextFloat() - 0.5f) * ry * 0.6f
+                        )
+                    )
+                }
+                if (idx % 2 == 0) {
+                    // Chấm sạn giấy rời rạc rất chân thật
+                    drawCircle(
+                        color = gritDark.copy(alpha = 0.09f + rng.nextFloat() * 0.13f),
+                        radius = 0.7f + rng.nextFloat() * 1.1f,
+                        center = Offset(rng.nextFloat() * w, rng.nextFloat() * h)
                     )
                 }
             }
 
-            // 4. Vài đường gân sợi giấy mảnh ngẫu nhiên (organic paper fiber veins)
-            repeat(veinCount) {
+            // 4. Vết xước mảnh, sợi giấy cũ và vết nhăn gấp mờ nổi rõ như trang giấy cổ thật
+            val scratchDark = Color(0xFF6A4E2A)
+            val scratchLight = Color(0xFFFFFAEC)
+            repeat(veinCount) { idx ->
                 val startX = rng.nextFloat() * w
                 val startY = rng.nextFloat() * h
                 val angle = rng.nextFloat() * (Math.PI.toFloat() * 2f)
-                val length = 14f + rng.nextFloat() * 44f
+                val length = if (idx % 4 == 0) 36f + rng.nextFloat() * 95f else 14f + rng.nextFloat() * 48f
                 val endX = startX + cos(angle) * length
                 val endY = startY + sin(angle) * length
-                val bend = (rng.nextFloat() - 0.5f) * length * 0.55f
+                val bend = (rng.nextFloat() - 0.5f) * length * 0.42f
                 val ctrlX = (startX + endX) * 0.5f - sin(angle) * bend
                 val ctrlY = (startY + endY) * 0.5f + cos(angle) * bend
 
-                val veinPath = Path().apply {
+                val scratchPath = Path().apply {
                     moveTo(startX, startY)
                     quadraticTo(ctrlX, ctrlY, endX, endY)
                 }
-                val alpha = 0.042f + rng.nextFloat() * 0.028f // 0.042f .. 0.070f
-                val strokeW = 0.65f + rng.nextFloat() * 0.70f
+                val highlightPath = Path().apply {
+                    moveTo(startX + 0.9f, startY + 0.9f)
+                    quadraticTo(ctrlX + 0.9f, ctrlY + 0.9f, endX + 0.9f, endY + 0.9f)
+                }
+                val alpha = 0.095f + rng.nextFloat() * 0.095f
+                val strokeW = 0.65f + rng.nextFloat() * 0.85f
+                // Đường bắt sáng mảnh song song tạo rãnh vết xước 3D trên thớ giấy
                 drawPath(
-                    path = veinPath,
-                    color = FiberFleckBase.copy(alpha = alpha),
+                    path = highlightPath,
+                    color = scratchLight.copy(alpha = alpha * 1.15f),
+                    style = Stroke(width = strokeW * 0.9f, cap = StrokeCap.Round)
+                )
+                drawPath(
+                    path = scratchPath,
+                    color = scratchDark.copy(alpha = alpha),
                     style = Stroke(width = strokeW, cap = StrokeCap.Round)
                 )
             }
@@ -679,21 +731,46 @@ object ReaderPaperTextureCache {
             )
         }
 
-        // Thêm vài xơ bột giấy cực ngắn rất nhẹ giúp bề mặt có độ sần giấy thật
-        repeat(28) {
+        // Thêm các vết xước giấy mảnh, đốm ố nhẹ và xơ bột giấy ngắn tạo cảm giác giấy cổ thật
+        val scratchDark = Color(0xFF614724)
+        val scratchLight = Color(0xFFFFFAEE)
+        repeat(16) {
+            val cx = rng.nextFloat() * tileF
+            val cy = rng.nextFloat() * tileF
+            val rx = 12f + rng.nextFloat() * 24f
+            val ry = rx * (0.55f + rng.nextFloat() * 0.7f)
+            val stainAlpha = 0.22f + rng.nextFloat() * 0.26f
+            drawWrapped(tileF, cx, cy, maxOf(rx, ry) + 2f) { ox, oy ->
+                drawOval(
+                    color = scratchDark.copy(alpha = stainAlpha),
+                    topLeft = Offset(ox - rx, oy - ry),
+                    size = Size(rx * 2f, ry * 2f)
+                )
+            }
+        }
+        repeat(42) {
             val sx = rng.nextFloat() * tileF
             val sy = rng.nextFloat() * tileF
             val angle = rng.nextFloat() * (Math.PI.toFloat() * 2f)
-            val len = 5f + rng.nextFloat() * 9f
+            val len = 10f + rng.nextFloat() * 28f
             val ex = sx + cos(angle) * len
             val ey = sy + sin(angle) * len
-            val col = darkSpeck.copy(alpha = 0.34f + rng.nextFloat() * 0.28f)
-            drawWrapped(tileF, sx, sy, len + 2f) { ox, oy ->
+            val a = 0.42f + rng.nextFloat() * 0.36f
+            drawWrapped(tileF, sx, sy, len + 3f) { ox, oy ->
+                val dx = ex - sx
+                val dy = ey - sy
                 drawLine(
-                    color = col,
+                    color = scratchLight.copy(alpha = a * 0.9f),
+                    start = Offset(ox + 0.8f, oy + 0.8f),
+                    end = Offset(ox + dx + 0.8f, oy + dy + 0.8f),
+                    strokeWidth = 0.75f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = scratchDark.copy(alpha = a),
                     start = Offset(ox, oy),
-                    end = Offset(ox + (ex - sx), oy + (ey - sy)),
-                    strokeWidth = 0.65f,
+                    end = Offset(ox + dx, oy + dy),
+                    strokeWidth = 0.75f,
                     cap = StrokeCap.Round
                 )
             }
@@ -724,60 +801,60 @@ object ReaderPaperTextureCache {
 
     fun resolvePalette(theme: ReaderPaperTheme): ReaderPaperPalette = when (theme) {
         ReaderPaperTheme.CLASSIC_SAMPLE -> ReaderPaperPalette(
-            bgColor = DepthPaperCenter,      // #F3ECDC -> #DDD0B8 -> #C7B693 Giấy cổ chiều sâu
-            inkColor = DeepEspressoInk,      // #1A140E
-            vignetteColor = Color(0x36C7B693),
+            bgColor = DepthPaperCenter,      // #EBE2CC -> #D6C5A3 -> #C2AD85 Giấy cổ chiều sâu
+            inkColor = DeepEspressoInk,
+            vignetteColor = Color(0x3AC2AD85),
             isDark = false,
             hasProceduralGrain = true,
             midColor = DepthPaperMid,
             edgeColor = DepthPaperEdge,
             cornerColor = DepthPaperCorner,
             textureKind = ReaderPaperTextureKind.DEPTH_ANTIQUE,
-            pageTextureAlpha = 0.08f,
-            swatchTextureAlpha = 0.14f,
-            edgeShadeAlpha = 0.14f
+            pageTextureAlpha = 0.24f,
+            swatchTextureAlpha = 0.30f,
+            edgeShadeAlpha = 0.16f
         )
         ReaderPaperTheme.BOOK_BROWN -> ReaderPaperPalette(
             bgColor = ReaderBrownPaper,      // #D8C8A8 Cổ điển
-            inkColor = DeepEspressoInk,      // #1A140E
-            vignetteColor = Color(0x22A89066),
+            inkColor = DeepEspressoInk,
+            vignetteColor = Color(0x28A89066),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFD2C19E),
             edgeColor = Color(0xFFC4B089),
             cornerColor = Color(0xFFB49D73),
             textureKind = ReaderPaperTextureKind.FINE_GRAIN_LIGHT,
-            pageTextureAlpha = 0.075f,
-            swatchTextureAlpha = 0.145f,
-            edgeShadeAlpha = 0.06f
+            pageTextureAlpha = 0.21f,
+            swatchTextureAlpha = 0.28f,
+            edgeShadeAlpha = 0.10f
         )
         ReaderPaperTheme.WARM_CREAM -> ReaderPaperPalette(
             bgColor = ReaderCreamPaper,      // #E5D5B5 Vàng ấm
-            inkColor = DeepEspressoInk,      // #1A140E
-            vignetteColor = Color(0x20B89E72),
+            inkColor = DeepEspressoInk,
+            vignetteColor = Color(0x26B89E72),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFE0CEA9),
             edgeColor = Color(0xFFD3BE94),
             cornerColor = Color(0xFFC4AC7E),
             textureKind = ReaderPaperTextureKind.FINE_GRAIN_LIGHT,
-            pageTextureAlpha = 0.074f,
-            swatchTextureAlpha = 0.145f,
-            edgeShadeAlpha = 0.06f
+            pageTextureAlpha = 0.20f,
+            swatchTextureAlpha = 0.27f,
+            edgeShadeAlpha = 0.10f
         )
         ReaderPaperTheme.PURE_WHITE -> ReaderPaperPalette(
             bgColor = ReaderWhitePaper,      // #E8E2D2 Ngà sáng
-            inkColor = DeepEspressoInk,      // #1A140E
-            vignetteColor = Color(0x1AB8AD94),
+            inkColor = DeepEspressoInk,
+            vignetteColor = Color(0x20B8AD94),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFE4DDD0),
             edgeColor = Color(0xFFD8D0BC),
             cornerColor = Color(0xFFCBC1A8),
             textureKind = ReaderPaperTextureKind.FINE_GRAIN_LIGHT,
-            pageTextureAlpha = 0.068f,
-            swatchTextureAlpha = 0.135f,
-            edgeShadeAlpha = 0.05f
+            pageTextureAlpha = 0.16f,
+            swatchTextureAlpha = 0.24f,
+            edgeShadeAlpha = 0.08f
         )
         ReaderPaperTheme.DARK_NIGHT -> ReaderPaperPalette(
             bgColor = ReaderDarkPaper,       // Tối kèm hạt mịn mờ
@@ -789,93 +866,93 @@ object ReaderPaperTextureCache {
             edgeColor = Color(0xFF12110F),
             cornerColor = Color(0xFF0C0B0A),
             textureKind = ReaderPaperTextureKind.FINE_GRAIN_DARK,
-            pageTextureAlpha = 0.065f,
-            swatchTextureAlpha = 0.115f,
+            pageTextureAlpha = 0.10f,
+            swatchTextureAlpha = 0.15f,
             edgeShadeAlpha = 0.0f
         )
         ReaderPaperTheme.VINTAGE_FLORAL -> ReaderPaperPalette(
-            bgColor = Color(0xFFE3D7BF),     // Kem cổ (sạn + nhăn + đốm ố + viền sâu)
+            bgColor = Color(0xFFE3D7BF),     // Kem cổ (sạn + xước + nhăn + đốm ố rõ + viền sâu)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x2EB29C76),
+            vignetteColor = Color(0x32B29C76),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFDDD0B5),
             edgeColor = Color(0xFFCEBE9E),
             cornerColor = Color(0xFFBCAA85),
             textureKind = ReaderPaperTextureKind.ANTIQUE_CREASES,
-            pageTextureAlpha = 0.082f,
-            swatchTextureAlpha = 0.155f,
-            edgeShadeAlpha = 0.13f
+            pageTextureAlpha = 0.25f,
+            swatchTextureAlpha = 0.32f,
+            edgeShadeAlpha = 0.15f
         )
         ReaderPaperTheme.OLD_BOOK_PAPER -> ReaderPaperPalette(
-            bgColor = Color(0xFFE5D7BD),     // Giấy cũ (sạn + nhăn + đốm ố + viền sâu)
+            bgColor = Color(0xFFE5D7BD),     // Giấy cũ (sạn + xước + nhăn + đốm ố rõ + viền sâu)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x32AE9368),
+            vignetteColor = Color(0x36AE9368),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFDFCEB0),
             edgeColor = Color(0xFFD0BA94),
             cornerColor = Color(0xFFBEA479),
             textureKind = ReaderPaperTextureKind.ANTIQUE_CREASES,
-            pageTextureAlpha = 0.085f,
-            swatchTextureAlpha = 0.16f,
-            edgeShadeAlpha = 0.14f
+            pageTextureAlpha = 0.27f,
+            swatchTextureAlpha = 0.34f,
+            edgeShadeAlpha = 0.16f
         )
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> ReaderPaperPalette(
-            bgColor = Color(0xFFECE3CE),     // Ngả vàng (hạt giấy mịn + chuyển sắc tối nhẹ 4 góc)
+            bgColor = Color(0xFFECE3CE),     // Ngả vàng (vết xước mịn + đốm ố nhẹ + chuyển sắc tối 4 góc)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x1EC2B088),
+            vignetteColor = Color(0x24C2B088),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFE7DCBF),
             edgeColor = Color(0xFFDCCEA9),
             cornerColor = Color(0xFFCEBD93),
             textureKind = ReaderPaperTextureKind.FINE_GRAIN_LIGHT,
-            pageTextureAlpha = 0.074f,
-            swatchTextureAlpha = 0.145f,
-            edgeShadeAlpha = 0.06f
+            pageTextureAlpha = 0.20f,
+            swatchTextureAlpha = 0.27f,
+            edgeShadeAlpha = 0.10f
         )
         ReaderPaperTheme.AGED_BOOK_PAPER -> ReaderPaperPalette(
-            bgColor = Color(0xFFDDC494),     // Sách tuổi (sạn + nhăn + đốm ố + viền sâu)
+            bgColor = Color(0xFFDDC494),     // Sách tuổi (sạn + xước + nhăn + đốm ố rõ + viền sâu)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x34A6854C),
+            vignetteColor = Color(0x38A6854C),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFD5B983),
             edgeColor = Color(0xFFC4A368),
             cornerColor = Color(0xFFB08C4E),
             textureKind = ReaderPaperTextureKind.ANTIQUE_CREASES,
-            pageTextureAlpha = 0.086f,
-            swatchTextureAlpha = 0.165f,
-            edgeShadeAlpha = 0.15f
+            pageTextureAlpha = 0.28f,
+            swatchTextureAlpha = 0.35f,
+            edgeShadeAlpha = 0.17f
         )
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> ReaderPaperPalette(
             bgColor = Color(0xFFF5F0E4),     // Dâu tằm (nền trắng ngà + sợi tơ uốn cong đan xen + hạt nhám mịn)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x1AC8BA9D),
+            vignetteColor = Color(0x22C8BA9D),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFF1EADC),
             edgeColor = Color(0xFFE7DEC9),
             cornerColor = Color(0xFFDDD1B8),
             textureKind = ReaderPaperTextureKind.MULBERRY_SILK,
-            pageTextureAlpha = 0.085f,
-            swatchTextureAlpha = 0.16f,
-            edgeShadeAlpha = 0.08f
+            pageTextureAlpha = 0.23f,
+            swatchTextureAlpha = 0.30f,
+            edgeShadeAlpha = 0.11f
         )
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> ReaderPaperPalette(
-            bgColor = Color(0xFFE0C89E),     // Sách cổ (sạn + nhăn + đốm ố + viền sâu)
+            bgColor = Color(0xFFE0C89E),     // Sách cổ (sạn + xước + nhăn + đốm ố rõ + viền sâu)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x36A88550),
+            vignetteColor = Color(0x3AA88550),
             isDark = false,
             hasProceduralGrain = true,
             midColor = Color(0xFFD9BC8E),
             edgeColor = Color(0xFFC8A672),
             cornerColor = Color(0xFFB38F59),
             textureKind = ReaderPaperTextureKind.ANTIQUE_CREASES,
-            pageTextureAlpha = 0.088f,
-            swatchTextureAlpha = 0.17f,
-            edgeShadeAlpha = 0.16f
+            pageTextureAlpha = 0.28f,
+            swatchTextureAlpha = 0.35f,
+            edgeShadeAlpha = 0.18f
         )
         ReaderPaperTheme.CUSTOM_IMAGE -> ReaderPaperPalette(
             bgColor = DepthPaperCenter,

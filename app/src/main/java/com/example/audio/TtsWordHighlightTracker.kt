@@ -201,22 +201,37 @@ object TtsWordHighlightTracker {
         spans: List<WordSpan>,
         progressFraction: Float
     ): WordSpan? {
-        if (spans.isEmpty()) return null
-        if (spans.size == 1) return spans[0]
-        val clamped = progressFraction.coerceIn(0f, 0.9999f)
+        val localIdx = resolveWordIndexAtProgress(spans, progressFraction)
+        return spans.getOrNull(localIdx)
+    }
+
+    /**
+     * Resolves the 0-based local index inside [spans] corresponding to [progressFraction] in [0f..1f]
+     * using weighted spoken-syllable timing (Vietnamese tone/length weighted).
+     */
+    fun resolveWordIndexAtProgress(
+        spans: List<WordSpan>,
+        progressFraction: Float
+    ): Int {
+        if (spans.isEmpty()) return -1
+        if (spans.size == 1) return 0
+        val clamped = progressFraction.coerceIn(0f, 1f)
+        if (clamped <= 0.001f) return 0
+        if (clamped >= 0.999f) return spans.lastIndex
+
         var totalWeight = 0f
         for (s in spans) {
             totalWeight += s.weight.coerceAtLeast(0.2f)
         }
-        if (totalWeight <= 0f) return spans[0]
+        if (totalWeight <= 0f) return 0
 
         val target = clamped * totalWeight
         var accum = 0f
-        for (s in spans) {
-            accum += s.weight.coerceAtLeast(0.2f)
-            if (target < accum) return s
+        for (idx in spans.indices) {
+            accum += spans[idx].weight.coerceAtLeast(0.2f)
+            if (target < accum) return idx
         }
-        return spans.last()
+        return spans.lastIndex
     }
 
     /**

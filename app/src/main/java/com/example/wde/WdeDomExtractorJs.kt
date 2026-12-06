@@ -67,6 +67,127 @@ object WdeDomExtractorJs {
         """.trimIndent()
     }
 
+    /**
+     * Tự động đóng hoặc ẩn nhẹ các popup/banner/lớp phủ quảng cáo mềm che màn hình
+     * (tuyệt đối không chạm vào khung Captcha/Cloudflare hoặc khối chứa nội dung truyện).
+     */
+    val DISMISS_SOFT_ADS_JS: String = """
+        (function() {
+          try {
+            var doc = document;
+            var body = doc.body;
+            if (!body) return 'NO_BODY';
+            var dismissed = 0;
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
+
+            var captchaRegex = /recaptcha|hcaptcha|turnstile|cloudflare|cf-challenge|challenge-form/i;
+            var adTokenRegex = /(?:^|[\s_\-])(ad|ads|advert|adsense|adbox|adbanner|adslot|adwrap|popup|popunder|modal|overlay|interstitial|promo|banner|quangcao|sponsor|float-ad|floating-ad|sticky-ad|backdrop)(?:$|[\s_\-])/i;
+            var closeTextRegex = /^(?:x|×|✕|✖|đóng|tắt|bỏ qua|bỏ qua quảng cáo|đóng quảng cáo|tắt quảng cáo|skip|skip ad|skip ads|close|close ad|dismiss)$/i;
+
+            function hasStoryContainer(el) {
+              if (!el || !el.querySelector) return false;
+              if (el.querySelector('#chapter-c, #chapter-content, .chapter-c, .chapter-content, #vung_doc, .reading-content, .nh-read__content, article, main')) {
+                return true;
+              }
+              return false;
+            }
+
+            // 1. Click safe close/skip buttons inside fixed/modal/ad wrappers
+            var closeCandidates = doc.querySelectorAll(
+              'button, a, span[role="button"], div[role="button"], .close, .btn-close, .close-btn, .modal-close, .popup-close, .ad-close, .skip-ad, [id*="skip-ad"], [class*="skip-ad"], [class*="close-ad"], [aria-label*="close" i], [aria-label*="đóng" i]'
+            );
+            for (var i = 0; i < closeCandidates.length; i++) {
+              var btn = closeCandidates[i];
+              if (!btn || btn.id === 'wde-paper-backdrop') continue;
+              var st = window.getComputedStyle(btn);
+              if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) continue;
+              var r = btn.getBoundingClientRect();
+              if (r.width < 6 || r.height < 6 || r.width > vw * 0.7 || r.height > 120) continue;
+
+              var txt = (btn.innerText || btn.textContent || '').trim();
+              var meta = ((btn.id || '') + ' ' + (typeof btn.className === 'string' ? btn.className : '') + ' ' + (btn.getAttribute('aria-label') || '')).toLowerCase();
+              if (captchaRegex.test(meta)) continue;
+
+              // Only click if button itself or an ancestor is an overlay/popup/ad container
+              var inOverlayOrAd = adTokenRegex.test(meta) || /skip-ad|close-ad|ad-close|popup-close|modal-close/.test(meta);
+              var anc = btn.parentElement;
+              for (var d = 0; d < 5 && anc && !inOverlayOrAd; d++) {
+                var aMeta = ((anc.id || '') + ' ' + (typeof anc.className === 'string' ? anc.className : '')).toLowerCase();
+                var aSt = window.getComputedStyle(anc);
+                if (adTokenRegex.test(aMeta) || (aSt && (aSt.position === 'fixed' || aSt.position === 'sticky') && parseInt(aSt.zIndex || '0', 10) >= 50)) {
+                  inOverlayOrAd = true;
+                }
+                anc = anc.parentElement;
+              }
+              if (!inOverlayOrAd) continue;
+
+              var isCloseAction = closeTextRegex.test(txt) ||
+                txt.toLowerCase().indexOf('bỏ qua quảng cáo') !== -1 ||
+                txt.toLowerCase().indexOf('đóng quảng cáo') !== -1 ||
+                txt.toLowerCase().indexOf('skip ad') !== -1 ||
+                /close-ad|ad-close|popup-close|modal-close|skip-ad/.test(meta);
+              if (isCloseAction) {
+                try { btn.click(); dismissed++; } catch (e) {}
+              }
+            }
+
+            // 2. Hide fixed/sticky/absolute ad overlays, popunders & ad iframes that block taps
+            var nodes = doc.querySelectorAll('div, section, aside, iframe, ins');
+            for (var n = 0; n < nodes.length; n++) {
+              var el = nodes[n];
+              if (!el || el === body || el.id === 'wde-paper-backdrop' || el.id === 'wde-web-reader-style') continue;
+              var elSt = window.getComputedStyle(el);
+              if (!elSt || elSt.display === 'none' || elSt.visibility === 'hidden') continue;
+              var pos = elSt.position;
+              if (pos !== 'fixed' && pos !== 'sticky' && pos !== 'absolute') continue;
+              var z = parseInt(elSt.zIndex || '0', 10);
+              if (isNaN(z) || z < 100) continue;
+
+              var idCls = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('src') || '')).toLowerCase();
+              if (captchaRegex.test(idCls)) continue;
+              if (hasStoryContainer(el)) continue;
+
+              var rect = el.getBoundingClientRect();
+              var areaRatio = (rect.width * rect.height) / Math.max(1, vw * vh);
+              var elText = (el.innerText || '').trim();
+              // Never hide real long story text containers
+              if (elText.length > 450 && el.tagName.toLowerCase() !== 'iframe') continue;
+
+              var isTransparentShield =
+                areaRatio >= 0.45 &&
+                elText.length < 30 &&
+                (pos === 'fixed' || pos === 'absolute') &&
+                z >= 500 &&
+                el.querySelectorAll('p, article, h1, h2').length === 0;
+
+              var isAdOverlay =
+                (el.tagName.toLowerCase() === 'iframe' && areaRatio >= 0.25) ||
+                (el.tagName.toLowerCase() === 'ins' && areaRatio >= 0.15) ||
+                (adTokenRegex.test(idCls) && areaRatio >= 0.25) ||
+                isTransparentShield;
+
+              if (isAdOverlay) {
+                el.style.setProperty('display', 'none', 'important');
+                el.style.setProperty('pointer-events', 'none', 'important');
+                el.style.setProperty('visibility', 'hidden', 'important');
+                dismissed++;
+              }
+            }
+
+            if (dismissed > 0) {
+              try {
+                if (doc.documentElement) doc.documentElement.style.overflow = 'auto';
+                if (body) body.style.overflow = 'auto';
+              } catch (e) {}
+            }
+            return 'DISMISSED:' + dismissed;
+          } catch (e) {
+            return 'ERR';
+          }
+        })();
+    """.trimIndent()
+
     val ANALYZE_AND_EXTRACT_JS: String = """
         (function() {
           try {
@@ -77,30 +198,35 @@ object WdeDomExtractorJs {
             if (!body) {
               return JSON.stringify({
                 ok: false,
+                isSoftAd: true,
                 obstacle: 'Trang chưa tải xong nội dung.',
                 url: curUrl
               });
             }
 
-            // 1. Detect Captcha / Cloudflare / Bot Verification obstacles
+            // 1. Detect genuine Captcha / Cloudflare / Bot Verification obstacles
             var lowerTitle = docTitle.toLowerCase();
-            var bodyTextSample = (body.innerText || '').slice(0, 1800).toLowerCase();
+            var fullBodyText = (body.innerText || '').trim();
+            var bodyTextSample = fullBodyText.slice(0, 1800).toLowerCase();
             var hasCaptchaIframe = !!doc.querySelector(
               'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="cloudflare"], .g-recaptcha, .h-captcha, #cf-challenge-running, #challenge-running, #challenge-form, .cf-browser-verification'
             );
-            var isCloudflareChallenge =
+            var isCloudflareTitle =
               lowerTitle.indexOf('just a moment') !== -1 ||
               lowerTitle.indexOf('attention required') !== -1 ||
-              lowerTitle.indexOf('access denied') !== -1 ||
-              bodyTextSample.indexOf('verify you are human') !== -1 ||
-              bodyTextSample.indexOf('checking your browser') !== -1 ||
-              bodyTextSample.indexOf('xác minh bạn là con người') !== -1 ||
-              bodyTextSample.indexOf('vui lòng xác minh') !== -1 ||
-              bodyTextSample.indexOf('chứng minh bạn không phải robot') !== -1;
+              (lowerTitle.indexOf('access denied') !== -1 && fullBodyText.length < 1500);
+            var isCloudflareBody =
+              fullBodyText.length < 1400 && (
+                bodyTextSample.indexOf('verify you are human') !== -1 ||
+                bodyTextSample.indexOf('checking your browser') !== -1 ||
+                bodyTextSample.indexOf('xác minh bạn là con người') !== -1 ||
+                bodyTextSample.indexOf('chứng minh bạn không phải robot') !== -1
+              );
 
-            if (hasCaptchaIframe || isCloudflareChallenge) {
+            if (hasCaptchaIframe || isCloudflareTitle || isCloudflareBody) {
               return JSON.stringify({
                 ok: false,
+                isSoftAd: false,
                 obstacle: 'Trang yêu cầu xác minh Captcha hoặc bảo mật trình duyệt.',
                 url: curUrl,
                 pageTitle: docTitle
@@ -118,10 +244,14 @@ object WdeDomExtractorJs {
               return r.width >= 2 && r.height >= 2;
             }
 
-            // 2. Detect blocking Ad Overlay / "Bỏ qua quảng cáo" / Skip Ad button
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
+
+            // 2. Inspect soft Ad Overlays / Skip-Ad buttons (do NOT abort yet — extract story content first!)
+            var softObstacleReason = '';
             var skipAdKeywords = [
               'bỏ qua quảng cáo', 'skip ad', 'skip ads', 'đóng quảng cáo',
-              'close ad', 'tắt quảng cáo', 'bỏ qua sau', 'quảng cáo kết thúc'
+              'close ad', 'bỏ qua sau', 'quảng cáo kết thúc'
             ];
             var interactiveEls = doc.querySelectorAll('a, button, div[role="button"], span[role="button"], .skip-ad, [id*="skip-ad"], [class*="skip-ad"]');
             for (var i = 0; i < interactiveEls.length; i++) {
@@ -131,48 +261,42 @@ object WdeDomExtractorJs {
               if (txt.length > 0 && txt.length <= 45) {
                 for (var k = 0; k < skipAdKeywords.length; k++) {
                   if (txt.indexOf(skipAdKeywords[k]) !== -1) {
-                    return JSON.stringify({
-                      ok: false,
-                      obstacle: 'Phát hiện màn hình quảng cáo ("' + txt + '") đang che nội dung.',
-                      url: curUrl,
-                      pageTitle: docTitle
-                    });
+                    softObstacleReason = 'Phát hiện màn hình quảng cáo ("' + txt + '") đang che nội dung.';
+                    break;
                   }
                 }
               }
+              if (softObstacleReason) break;
             }
 
-            // Detect large fixed fullscreen modal/ad popup covering > 55% of viewport
-            var vw = window.innerWidth || 360;
-            var vh = window.innerHeight || 640;
-            var adTokenRegex = /(?:^|[\s_\-])(ad|ads|advert|adsense|adbox|adbanner|popup|modal|overlay|interstitial|promo|banner|quangcao|sponsor|captcha|verify|login|signin|subscribe|paywall)(?:$|[\s_\-])/i;
-            var fixedNodes = doc.querySelectorAll('div, section, aside, iframe');
-            for (var f = 0; f < fixedNodes.length; f++) {
-              var fn = fixedNodes[f];
-              if (fn.id === 'wde-paper-backdrop') continue;
-              var st = window.getComputedStyle(fn);
-              if (!st || (st.position !== 'fixed' && st.position !== 'sticky')) continue;
-              var z = parseInt(st.zIndex || '0', 10);
-              if (isNaN(z) || z < 900) continue;
-              if (!isVisible(fn)) continue;
-              var rect = fn.getBoundingClientRect();
-              var areaRatio = (rect.width * rect.height) / Math.max(1, vw * vh);
-              if (areaRatio >= 0.55) {
-                var idCls = ((fn.id || '') + ' ' + (typeof fn.className === 'string' ? fn.className : '')).toLowerCase();
-                var fnText = (fn.innerText || '').trim().toLowerCase();
-                var looksLikeAdOrGate =
-                  adTokenRegex.test(idCls) ||
-                  fnText.indexOf('quảng cáo') !== -1 ||
-                  fnText.indexOf('bỏ qua quảng cáo') !== -1 ||
-                  fnText.indexOf('đăng nhập để tiếp tục') !== -1 ||
-                  fn.tagName.toLowerCase() === 'iframe';
-                if (looksLikeAdOrGate) {
-                  return JSON.stringify({
-                    ok: false,
-                    obstacle: 'Phát hiện popup quảng cáo hoặc lớp phủ che toàn màn hình.',
-                    url: curUrl,
-                    pageTitle: docTitle
-                  });
+            if (!softObstacleReason) {
+              var adTokenRegex = /(?:^|[\s_\-])(ad|ads|advert|adsense|adbox|adbanner|popup|popunder|modal|overlay|interstitial|promo|banner|quangcao|sponsor|paywall)(?:$|[\s_\-])/i;
+              var fixedNodes = doc.querySelectorAll('div, section, aside, iframe');
+              for (var f = 0; f < fixedNodes.length; f++) {
+                var fn = fixedNodes[f];
+                if (fn.id === 'wde-paper-backdrop') continue;
+                var st = window.getComputedStyle(fn);
+                if (!st || (st.position !== 'fixed' && st.position !== 'sticky')) continue;
+                var z = parseInt(st.zIndex || '0', 10);
+                if (isNaN(z) || z < 900) continue;
+                if (!isVisible(fn)) continue;
+                var rect = fn.getBoundingClientRect();
+                var areaRatio = (rect.width * rect.height) / Math.max(1, vw * vh);
+                if (areaRatio >= 0.55) {
+                  var idCls = ((fn.id || '') + ' ' + (typeof fn.className === 'string' ? fn.className : '')).toLowerCase();
+                  var fnText = (fn.innerText || '').trim().toLowerCase();
+                  // Skip if this fixed container actually wraps the main story content itself
+                  if (fnText.length > 600 && fn.tagName.toLowerCase() !== 'iframe') continue;
+                  var looksLikeAdOrGate =
+                    adTokenRegex.test(idCls) ||
+                    fnText.indexOf('quảng cáo') !== -1 ||
+                    fnText.indexOf('bỏ qua quảng cáo') !== -1 ||
+                    fnText.indexOf('đăng nhập để tiếp tục') !== -1 ||
+                    fn.tagName.toLowerCase() === 'iframe';
+                  if (looksLikeAdOrGate) {
+                    softObstacleReason = 'Phát hiện popup quảng cáo hoặc lớp phủ che toàn màn hình.';
+                    break;
+                  }
                 }
               }
             }
@@ -681,8 +805,26 @@ object WdeDomExtractorJs {
               rightEdgeSafe = true;
             }
 
+            var extractedTextLen = 0;
+            for (var fl = 0; fl < fallbackParagraphs.length; fl++) {
+              extractedTextLen += fallbackParagraphs[fl].length;
+            }
+            // Only fail with soft-ad obstacle when NO readable story content was extracted!
+            if (softObstacleReason && extractedTextLen < 120) {
+              return JSON.stringify({
+                ok: false,
+                isSoftAd: true,
+                obstacle: softObstacleReason,
+                url: curUrl,
+                pageTitle: docTitle
+              });
+            }
+
             return JSON.stringify({
               ok: true,
+              isSoftAd: false,
+              hasSoftOverlay: !!softObstacleReason,
+              softObstacleReason: softObstacleReason,
               obstacle: '',
               url: curUrl,
               pageTitle: docTitle,

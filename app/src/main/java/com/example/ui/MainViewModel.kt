@@ -1878,21 +1878,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Upgrade 1.2: Batch-applies every saved Personal Quick-Replace Rule across all chapters
-     * in 1 tap, with full Undo snapshot support.
+     * Thay thế hàng loạt toàn sách từ cặp (Ô nhập -> Thay thế thành) trong chế độ Sửa
+     * và tự động lưu luôn cặp quy tắc này vào Thư viện thay thế (có hỗ trợ Hoàn tác).
      */
-    fun applyAllCustomReplaceRulesToBook() {
+    fun bulkReplaceAndSaveToLibrary(findText: String, replaceText: String) {
         val cur = _manualEditorState.value
-        val rules = _customReplaceRules.value
-        if (cur.chapters.isEmpty() || rules.isEmpty()) return
+        if (findText.isEmpty()) {
+            _manualEditorState.value = cur.copy(
+                feedbackMessage = "Vui lòng nhập từ cần thay thế"
+            )
+            return
+        }
 
+        // Luôn lưu vào Thư viện thay thế ngay khi ấn
+        addCustomReplaceRule(findText, replaceText)
+
+        if (cur.chapters.isEmpty()) return
+
+        val singleRule = listOf(
+            CustomReplaceRule(findText = findText, replaceText = replaceText)
+        )
         val (updatedChapters, totalReplaced) = CustomReplaceManager.applyRulesToChapters(
             chapters = cur.chapters,
-            rules = rules
+            rules = singleRule
         )
+
         if (totalReplaced <= 0) {
             _manualEditorState.value = cur.copy(
-                feedbackMessage = "Không tìm thấy từ nào khớp bộ thay thế nhanh"
+                feedbackMessage = "Đã lưu vào Thư viện thay thế (0 vị trí khớp trong sách này)"
             )
             return
         }
@@ -1913,7 +1926,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeMatchIndex = if (refreshedMatches.isEmpty()) -1 else 0,
             canUndo = manualUndoStack.isNotEmpty(),
             manualEditCount = cur.manualEditCount + totalReplaced,
-            feedbackMessage = "Đã thay nhanh $totalReplaced vị trí toàn sách"
+            feedbackMessage = "Đã thay $totalReplaced vị trí & lưu vào Thư viện thay thế"
+        )
+    }
+
+    /**
+     * Upgrade 1.2: Batch-applies every saved Personal Quick-Replace Rule across all chapters
+     * in 1 tap, with full Undo snapshot support.
+     */
+    fun applyAllCustomReplaceRulesToBook() {
+        val cur = _manualEditorState.value
+        val rules = _customReplaceRules.value
+        if (cur.chapters.isEmpty()) return
+        if (rules.isEmpty()) {
+            _manualEditorState.value = cur.copy(
+                feedbackMessage = "Thư viện thay thế đang trống"
+            )
+            return
+        }
+
+        val (updatedChapters, totalReplaced) = CustomReplaceManager.applyRulesToChapters(
+            chapters = cur.chapters,
+            rules = rules
+        )
+        if (totalReplaced <= 0) {
+            _manualEditorState.value = cur.copy(
+                feedbackMessage = "Không tìm thấy từ nào khớp Thư viện thay thế"
+            )
+            return
+        }
+
+        pushUndoSnapshot(cur.chapters)
+        lastUndoChapterIdx = -1
+        lastUndoParaIdx = -1
+
+        val refreshedMatches = if (cur.searchQuery.isNotBlank()) {
+            computeSearchMatches(updatedChapters, cur.searchQuery)
+        } else {
+            emptyList()
+        }
+
+        _manualEditorState.value = cur.copy(
+            chapters = updatedChapters,
+            searchMatches = refreshedMatches,
+            activeMatchIndex = if (refreshedMatches.isEmpty()) -1 else 0,
+            canUndo = manualUndoStack.isNotEmpty(),
+            manualEditCount = cur.manualEditCount + totalReplaced,
+            feedbackMessage = "Đã áp dụng Thư viện thay thế: sửa $totalReplaced vị trí toàn sách"
         )
     }
 

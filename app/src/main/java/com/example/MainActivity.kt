@@ -302,13 +302,13 @@ private fun EpubCleanNavHost(
     var pendingExportBookSpec by remember { mutableStateOf<com.example.data.ExportableBookSpec?>(null) }
     var pendingCrashReport by remember { mutableStateOf<String?>(null) }
 
-    // Bộ chọn ảnh nền đọc sách đặt cố định ở cấp màn hình gốc (PHẦN 1) bằng GetContent("image/*")
-    // để không bao giờ bị hủy vòng đời khi hộp thoại Cài đặt đóng/mở.
+    // Bộ chọn ảnh nền đọc sách đặt cố định ở cấp màn hình gốc (PHẦN 1) bằng Android Photo Picker (zero-permission)
+    // để không bao giờ bị hủy vòng đời hoặc lỗi quyền URI khi hộp thoại Cài đặt đóng/mở.
     val customReaderBgPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            libraryViewModel.importCustomReaderBackground(uri)
+            libraryViewModel.importCustomReaderBackground(uri, context)
         }
     }
 
@@ -1188,7 +1188,7 @@ private fun EpubCleanNavHost(
                 onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
                 onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
                 onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
-                onImportCustomPaperBgUri = { uri -> libraryViewModel.importCustomReaderBackground(uri) },
+                onImportCustomPaperBgUri = { uri -> libraryViewModel.importCustomReaderBackground(uri, context) },
                 onClearCustomPaperBg = { libraryViewModel.clearCustomReaderBackground() },
                 onSetCustomPaperBgOverlayAlpha = { alpha -> libraryViewModel.setCustomPaperBgOverlayAlpha(alpha) },
                 onSetCustomPaperBgOverlayDark = { isDarkOverlay -> libraryViewModel.setCustomPaperBgOverlayDark(isDarkOverlay) },
@@ -1363,6 +1363,7 @@ private fun EpubCleanNavHost(
                 onAddCustomReplaceRule = { find, repl -> viewModel.addCustomReplaceRule(find, repl) },
                 onDeleteCustomReplaceRule = { id -> viewModel.deleteCustomReplaceRule(id) },
                 onApplyAllCustomReplaceRules = { viewModel.applyAllCustomReplaceRulesToBook() },
+                onBulkReplaceAndSaveRule = { find, repl -> viewModel.bulkReplaceAndSaveToLibrary(find, repl) },
                 onClearFeedback = { viewModel.clearManualFeedbackMessage() },
                 onPickSaveFolderClick = { saveFolderPickerLauncher.launch(null) },
                 onSaveWithMode = { mode -> viewModel.saveFromManualEditor(mode) },
@@ -1756,7 +1757,9 @@ private fun EpubCleanNavHost(
             onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
             onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
             onImportCustomPaperBgClick = {
-                customReaderBgPickerLauncher.launch("image/*")
+                customReaderBgPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
             },
             onClearCustomPaperBg = { libraryViewModel.clearCustomReaderBackground() },
             onSetCustomPaperBgOverlayAlpha = { alpha -> libraryViewModel.setCustomPaperBgOverlayAlpha(alpha) },

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -168,6 +169,7 @@ import androidx.core.content.ContextCompat
 import android.net.Uri
 import com.example.R
 import com.example.audio.AmbientSoundTrack
+import com.example.audio.TtsWordHighlightTracker
 import com.example.audio.vieneu.PronunciationDictionaryManager
 import com.example.audio.vieneu.PronunciationScope
 import com.example.audio.vieneu.VieNeuModelDownloadState
@@ -325,9 +327,9 @@ fun BookReaderScreen(
     onAddNote: (chapterIndex: Int, chapterTitle: String, paragraphIndex: Int, excerpt: String, noteText: String) -> Unit = { _, _, _, _, _ -> },
     onDeleteNote: (String) -> Unit = {}
 ) {
-    // Khai báo bộ chọn ảnh nền cố định ở cấp Composable ngoài cùng của PHẦN 2 (không đặt trong menu `+`)
+    // Khai báo bộ chọn ảnh nền cố định ở cấp Composable ngoài cùng của PHẦN 2 bằng Android Photo Picker (không cần quyền lưu trữ)
     val customReaderBgPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             onImportCustomPaperBgUri(uri)
@@ -381,8 +383,8 @@ fun BookReaderScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val activeFontFamily = remember(readerPrefs.fontId, customFonts) {
-        ReaderFontRegistry.resolveFontFamily(readerPrefs.fontId, customFonts)
+    val activeFontFamily = remember(readerPrefs.fontId, readerPrefs.fontSizeSp, customFonts) {
+        ReaderFontRegistry.resolveFontFamilyForSize(readerPrefs.fontId, readerPrefs.fontSizeSp, customFonts)
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -464,9 +466,24 @@ fun BookReaderScreen(
     } else {
         -1
     }
+    val speakingWordIndex = if (
+        isThisBookActiveInService &&
+        audioPlaybackState.chapterIndex == readerState.currentChapterIndex
+    ) {
+        audioPlaybackState.activeWordIndex
+    } else {
+        -1
+    }
+    val speakingInBreathPause = isThisBookActiveInService &&
+        audioPlaybackState.chapterIndex == readerState.currentChapterIndex &&
+        audioPlaybackState.isInBreathPause
     val activeSpeakerName = if (isThisBookActiveInService) audioPlaybackState.activeSpeakerName else null
-    val activeBodyFontWeight = remember(readerPrefs.fontWeight) {
-        ReaderFontRegistry.toComposeFontWeight(readerPrefs.fontWeight)
+    val activeBodyFontWeight = remember(readerPrefs.fontId, readerPrefs.fontWeight, readerPrefs.fontSizeSp) {
+        ReaderFontRegistry.resolveEffectiveBodyFontWeight(
+            fontId = readerPrefs.fontId,
+            weight = readerPrefs.fontWeight,
+            fontSizeSp = readerPrefs.fontSizeSp
+        )
     }
     val useFakeBoldForCustomFont = remember(readerPrefs.fontId, readerPrefs.fontWeight, customFonts) {
         ReaderFontRegistry.needsFakeBoldEmulation(readerPrefs.fontId, readerPrefs.fontWeight, customFonts)
@@ -971,6 +988,8 @@ fun BookReaderScreen(
                                         activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
                                         activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
                                         activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
+                                        activeWordIndex = if (isSpeakingThis) speakingWordIndex else -1,
+                                        isInBreathPause = isSpeakingThis && speakingInBreathPause,
                                         sliceStartCharInParagraph = 0,
                                         isDarkPaper = isDarkReaderPaper,
                                         onClickAtCharOffset = { charOff -> handleParagraphTap(index, charOff) },
@@ -1617,6 +1636,8 @@ fun BookReaderScreen(
                                                             activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
                                                             activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
                                                             activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
+                                                            activeWordIndex = if (isSpeakingThis) speakingWordIndex else -1,
+                                                            isInBreathPause = isSpeakingThis && speakingInBreathPause,
                                                             sliceStartCharInParagraph = slice.startCharInParagraph,
                                                             isDarkPaper = isDarkReaderPaper,
                                                             horizontalMarginPx = pageHorizontalMarginPx,
@@ -2078,7 +2099,9 @@ fun BookReaderScreen(
                 onIncreaseLetterSpacing = { onAdjustLetterSpacing(0.25f) },
                 onSelectTheme = onSelectPaperTheme,
                 onImportCustomPaperBgClick = {
-                    customReaderBgPickerLauncher.launch("image/*")
+                    customReaderBgPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
                 },
                 onClearCustomPaperBg = onClearCustomPaperBg,
                 onSetCustomPaperBgOverlayAlpha = onSetCustomPaperBgOverlayAlpha,
@@ -2816,6 +2839,8 @@ private fun ReaderParagraphBox(
     activeSentenceText: String? = null,
     activeWordStartInParagraph: Int = -1,
     activeWordEndInParagraph: Int = -1,
+    activeWordIndex: Int = -1,
+    isInBreathPause: Boolean = false,
     sliceStartCharInParagraph: Int = 0,
     isDarkPaper: Boolean = false,
     horizontalMarginPx: Float = 0f,
@@ -2826,9 +2851,9 @@ private fun ReaderParagraphBox(
 ) {
     // Vệt sáng từng chữ sắc nét (tông vàng hổ phách nổi bật trên cả nền sáng và nền tối), không tô đen/xanh cả đoạn
     val wordHighlightBg = if (isDarkPaper) {
-        Color(0x78F5B82E)
+        if (isInBreathPause) Color(0x6AF5B82E) else Color(0x78F5B82E)
     } else {
-        Color(0x7AF5B82E)
+        if (isInBreathPause) Color(0x6CF5B82E) else Color(0x7AF5B82E)
     }
     val fallbackSentenceHighlightBg = IosOrange.copy(alpha = 0.24f)
 
@@ -2846,63 +2871,99 @@ private fun ReaderParagraphBox(
         else -> effectiveSingleText
     }
 
+    // Ánh xạ chỉ số từ gốc trên đoạn đang đọc để đồng bộ tuyệt đối 1-1 với bộ tách ngữ nghĩa PHẦN 5
+    val cachedTargetWordSpans = remember(highlightTargetText, highlighted, sliceStartCharInParagraph) {
+        if (highlighted && sliceStartCharInParagraph == 0 && highlightTargetText.isNotEmpty()) {
+            TtsWordHighlightTracker.extractWordSpans(highlightTargetText)
+        } else {
+            emptyList()
+        }
+    }
+
+    // Tính dải ký tự cục bộ của từ đang phát (ưu tiên chỉ số từ gốc -> biên ký tự gốc -> fallback câu)
+    val resolvedLocalHighlightRange = remember(
+        highlightTargetText,
+        highlighted,
+        cachedTargetWordSpans,
+        activeWordIndex,
+        activeWordStartInParagraph,
+        activeWordEndInParagraph,
+        sliceStartCharInParagraph
+    ) {
+        if (!highlighted || highlightTargetText.isEmpty()) {
+            null
+        } else {
+            val indexedSpan = if (sliceStartCharInParagraph == 0 && activeWordIndex in cachedTargetWordSpans.indices) {
+                cachedTargetWordSpans[activeWordIndex]
+            } else {
+                null
+            }
+            if (indexedSpan != null &&
+                indexedSpan.startInParagraph in 0 until highlightTargetText.length &&
+                indexedSpan.endInParagraph > indexedSpan.startInParagraph
+            ) {
+                val safeStart = indexedSpan.startInParagraph.coerceIn(0, highlightTargetText.length)
+                val safeEnd = indexedSpan.endInParagraph.coerceIn(safeStart, highlightTargetText.length)
+                if (safeEnd > safeStart) safeStart to safeEnd else null
+            } else {
+                val localWordStart = activeWordStartInParagraph - sliceStartCharInParagraph
+                val localWordEnd = activeWordEndInParagraph - sliceStartCharInParagraph
+                if (activeWordStartInParagraph >= 0 &&
+                    localWordEnd > localWordStart &&
+                    localWordStart < highlightTargetText.length &&
+                    localWordEnd > 0
+                ) {
+                    val safeStart = localWordStart.coerceIn(0, highlightTargetText.length)
+                    val safeEnd = localWordEnd.coerceIn(safeStart, highlightTargetText.length)
+                    if (safeEnd > safeStart) safeStart to safeEnd else null
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
     val annotated = remember(
         highlightTargetText,
         highlighted,
         activeSentenceText,
-        activeWordStartInParagraph,
-        activeWordEndInParagraph,
-        sliceStartCharInParagraph,
+        resolvedLocalHighlightRange,
         wordHighlightBg,
         fallbackSentenceHighlightBg
     ) {
         if (!highlighted || highlightTargetText.isEmpty()) {
             null
-        } else {
-            val localWordStart = activeWordStartInParagraph - sliceStartCharInParagraph
-            val localWordEnd = activeWordEndInParagraph - sliceStartCharInParagraph
-            if (activeWordStartInParagraph >= 0 &&
-                localWordEnd > localWordStart &&
-                localWordStart < highlightTargetText.length &&
-                localWordEnd > 0
-            ) {
-                val safeStart = localWordStart.coerceIn(0, highlightTargetText.length)
-                val safeEnd = localWordEnd.coerceIn(safeStart, highlightTargetText.length)
-                if (safeEnd > safeStart) {
-                    buildAnnotatedString {
-                        append(highlightTargetText)
-                        addStyle(
-                            style = SpanStyle(
-                                background = wordHighlightBg,
-                                fontWeight = FontWeight.ExtraBold
-                            ),
-                            start = safeStart,
-                            end = safeEnd
-                        )
-                    }
-                } else {
-                    null
-                }
-            } else if (!activeSentenceText.isNullOrBlank()) {
-                val matchRange = findActiveSentenceRange(highlightTargetText, activeSentenceText)
-                if (matchRange != null) {
-                    buildAnnotatedString {
-                        append(highlightTargetText)
-                        addStyle(
-                            style = SpanStyle(
-                                background = fallbackSentenceHighlightBg,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            start = matchRange.first,
-                            end = matchRange.last + 1
-                        )
-                    }
-                } else {
-                    null
+        } else if (resolvedLocalHighlightRange != null) {
+            buildAnnotatedString {
+                append(highlightTargetText)
+                addStyle(
+                    style = SpanStyle(
+                        background = wordHighlightBg,
+                        fontWeight = FontWeight.ExtraBold
+                    ),
+                    start = resolvedLocalHighlightRange.first,
+                    end = resolvedLocalHighlightRange.second
+                )
+            }
+        } else if (!activeSentenceText.isNullOrBlank()) {
+            val matchRange = findActiveSentenceRange(highlightTargetText, activeSentenceText)
+            if (matchRange != null) {
+                buildAnnotatedString {
+                    append(highlightTargetText)
+                    addStyle(
+                        style = SpanStyle(
+                            background = fallbackSentenceHighlightBg,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        start = matchRange.first,
+                        end = matchRange.last + 1
+                    )
                 }
             } else {
                 null
             }
+        } else {
+            null
         }
     }
 
@@ -2935,33 +2996,20 @@ private fun ReaderParagraphBox(
         highlightTargetText,
         highlighted,
         activeSentenceText,
-        activeWordStartInParagraph,
-        activeWordEndInParagraph,
-        sliceStartCharInParagraph,
+        resolvedLocalHighlightRange,
         wordHighlightBg,
         fallbackSentenceHighlightBg
     ) {
         if (!highlighted || highlightTargetText.isEmpty()) {
             Triple(-1, -1, Color.Transparent)
+        } else if (resolvedLocalHighlightRange != null) {
+            Triple(resolvedLocalHighlightRange.first, resolvedLocalHighlightRange.second, wordHighlightBg)
+        } else if (!activeSentenceText.isNullOrBlank()) {
+            val matchRange = findActiveSentenceRange(highlightTargetText, activeSentenceText)
+            if (matchRange != null) Triple(matchRange.first, matchRange.last + 1, fallbackSentenceHighlightBg)
+            else Triple(-1, -1, Color.Transparent)
         } else {
-            val localWordStart = activeWordStartInParagraph - sliceStartCharInParagraph
-            val localWordEnd = activeWordEndInParagraph - sliceStartCharInParagraph
-            if (activeWordStartInParagraph >= 0 &&
-                localWordEnd > localWordStart &&
-                localWordStart < highlightTargetText.length &&
-                localWordEnd > 0
-            ) {
-                val safeStart = localWordStart.coerceIn(0, highlightTargetText.length)
-                val safeEnd = localWordEnd.coerceIn(safeStart, highlightTargetText.length)
-                if (safeEnd > safeStart) Triple(safeStart, safeEnd, wordHighlightBg)
-                else Triple(-1, -1, Color.Transparent)
-            } else if (!activeSentenceText.isNullOrBlank()) {
-                val matchRange = findActiveSentenceRange(highlightTargetText, activeSentenceText)
-                if (matchRange != null) Triple(matchRange.first, matchRange.last + 1, fallbackSentenceHighlightBg)
-                else Triple(-1, -1, Color.Transparent)
-            } else {
-                Triple(-1, -1, Color.Transparent)
-            }
+            Triple(-1, -1, Color.Transparent)
         }
     }
 

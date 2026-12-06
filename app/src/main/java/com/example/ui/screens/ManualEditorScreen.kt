@@ -148,6 +148,7 @@ import com.example.ui.components.SepiaBg
 import com.example.ui.components.SepiaBorder
 import com.example.ui.components.SepiaCard
 import com.example.ui.components.SepiaChrome
+import com.example.ui.components.SepiaEditBulkReplacePanel
 import com.example.ui.components.SepiaFindReplaceBar
 import com.example.ui.components.SepiaInk
 import com.example.ui.components.SepiaInkMuted
@@ -199,6 +200,7 @@ fun ManualEditorScreen(
     onAddCustomReplaceRule: (findText: String, replaceText: String) -> Unit,
     onDeleteCustomReplaceRule: (id: String) -> Unit,
     onApplyAllCustomReplaceRules: () -> Unit,
+    onBulkReplaceAndSaveRule: (findText: String, replaceText: String) -> Unit = { _, _ -> },
     onClearFeedback: () -> Unit,
     onPickSaveFolderClick: () -> Unit,
     onSaveWithMode: (SaveMode) -> Unit,
@@ -225,6 +227,9 @@ fun ManualEditorScreen(
     var showUndoDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var showCustomReplaceDialog by remember { mutableStateOf(false) }
+    var bulkFindInput by remember { mutableStateOf("") }
+    var bulkReplaceInput by remember { mutableStateOf("") }
+    var bulkPanelExpanded by remember(editorState.isEditMode) { mutableStateOf(true) }
 
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -621,6 +626,32 @@ fun ManualEditorScreen(
                     isEditMode = editorState.isEditMode,
                     isCompareMode = editorState.isCompareMode,
                     onSplitChapterClick = onSplitChapterAtActiveParagraph
+                )
+            }
+
+            // 3b. Edit Mode Bulk Replace (2 inputs -> auto-save to Replacement Library) + Apply-All Replacement Library
+            AnimatedVisibility(
+                visible = editorState.isEditMode,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                SepiaEditBulkReplacePanel(
+                    findText = bulkFindInput,
+                    replaceText = bulkReplaceInput,
+                    libraryRuleCount = customReplaceRules.size,
+                    expanded = bulkPanelExpanded,
+                    onToggleExpanded = { bulkPanelExpanded = !bulkPanelExpanded },
+                    onFindTextChange = { bulkFindInput = it },
+                    onReplaceTextChange = { bulkReplaceInput = it },
+                    onBulkReplaceAndSave = {
+                        focusManager.clearFocus()
+                        onBulkReplaceAndSaveRule(bulkFindInput, bulkReplaceInput)
+                    },
+                    onApplyAllLibraryRules = {
+                        focusManager.clearFocus()
+                        onApplyAllCustomReplaceRules()
+                    },
+                    onOpenLibraryDialog = { showCustomReplaceDialog = true }
                 )
             }
 

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -39,6 +40,8 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Upload
@@ -84,6 +87,7 @@ import com.example.ui.components.neoSecondaryPaperColor
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
+import com.example.ui.theme.IosRed
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoInkLight
@@ -121,7 +125,9 @@ fun SyncSettingsScreen(
     onRefreshRemoteFiles: () -> Unit,
     onExportBackupToDevice: (includeStudioData: Boolean) -> Unit = {},
     onExportBackupToCloud: (includeStudioData: Boolean) -> Unit = {},
-    onImportBackupFromDevice: () -> Unit = {}
+    onImportBackupFromDevice: () -> Unit = {},
+    onBackupJsonToGoogleDrive: () -> Unit = {},
+    onRestoreJsonFromGoogleDrive: () -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
     var openedDialogProvider by remember { mutableStateOf<CloudProviderType?>(null) }
@@ -240,6 +246,15 @@ fun SyncSettingsScreen(
                     uiState = uiState,
                     onSyncNow = onSyncNow,
                     onSyncProgressOnly = onSyncProgressOnly
+                )
+
+                // 2a. Google Drive Sign-In + JSON Backup & Restore Card
+                GoogleDriveBackupQuickCard(
+                    uiState = uiState,
+                    onSignInGoogle = onSignInGoogleDrive,
+                    onLogoutGoogle = onDisconnectGoogleDrive,
+                    onBackupToDrive = onBackupJsonToGoogleDrive,
+                    onRestoreFromDrive = onRestoreJsonFromGoogleDrive
                 )
 
                 // 2b. Full User-Data Backup & Restore (.zip) Card — Minimalist iPhone Pill Style
@@ -390,6 +405,8 @@ fun SyncSettingsScreen(
                 onTestConnection = onTestGoogleDrive,
                 onSetActive = { onSelectActiveProvider(CloudProviderType.GOOGLE_DRIVE) },
                 onDisconnect = onDisconnectGoogleDrive,
+                onBackupJsonToDrive = onBackupJsonToGoogleDrive,
+                onRestoreJsonFromDrive = onRestoreJsonFromGoogleDrive,
                 onDismiss = { openedDialogProvider = null }
             )
         }
@@ -1213,6 +1230,215 @@ private fun RemoteCloudFilesCard(
                             fontFamily = JetBrainsMonoFamily,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleDriveBackupQuickCard(
+    uiState: CloudSyncUiState,
+    onSignInGoogle: () -> Unit,
+    onLogoutGoogle: () -> Unit,
+    onBackupToDrive: () -> Unit,
+    onRestoreFromDrive: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val isTestingGoogle = uiState.isTestingProvider == CloudProviderType.GOOGLE_DRIVE
+    val isDriveBusy = uiState.isGoogleDriveJsonBusy || isTestingGoogle || uiState.isBusy
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .neoHardOffsetShadow(cornerRadius = 15.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(neoPaperSurfaceColor())
+            .border(1.5.dp, neoInkBorderColor(), RoundedCornerShape(15.dp))
+            .padding(14.dp)
+            .testTag("google_drive_json_backup_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1A73E8).copy(alpha = 0.16f))
+                        .border(1.2.dp, neoInkBorderColor(), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Cloud,
+                        contentDescription = "Google Drive",
+                        tint = Color(0xFF1A73E8),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Sao lưu Google Drive (JSON)",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (uiState.googleDriveConnected) {
+                            uiState.googleDriveEmail ?: "Đã đăng nhập Google"
+                        } else {
+                            "Chưa đăng nhập • Chỉ dùng quyền drive.file"
+                        },
+                        fontSize = 11.5.sp,
+                        color = if (uiState.googleDriveConnected) IosBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("google_drive_signed_in_email")
+                    )
+                }
+
+                if (uiState.googleDriveConnected) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(IosGreen.copy(alpha = 0.18f))
+                            .border(1.dp, neoInkBorderColor(), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "Đã đăng nhập",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = IosGreen
+                        )
+                    }
+                }
+            }
+
+            if (!uiState.googleDriveConnected) {
+                IosPrimaryButton(
+                    text = "Đăng nhập Google",
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
+                    onClick = onSignInGoogle,
+                    modifier = Modifier.testTag("google_drive_card_signin_button"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Login,
+                            contentDescription = "Đăng nhập Google",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IosPrimaryButton(
+                        text = if (uiState.isGoogleDriveJsonBusy) "Đang xử lý..." else "Sao lưu lên Drive",
+                        enabled = !isDriveBusy,
+                        height = 48.dp,
+                        onClick = onBackupToDrive,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("google_drive_backup_json_button"),
+                        leadingIcon = {
+                            if (uiState.isGoogleDriveJsonBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudUpload,
+                                    contentDescription = "Sao lưu lên Drive",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    )
+
+                    Ios3DSurfacePillButton(
+                        text = "Khôi phục từ Drive",
+                        enabled = !isDriveBusy,
+                        height = 48.dp,
+                        recessed = true,
+                        onClick = onRestoreFromDrive,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("google_drive_restore_json_button"),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDownload,
+                                contentDescription = "Khôi phục từ Drive",
+                                tint = IosGreen,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    )
+                }
+
+                Ios3DSurfacePillButton(
+                    text = "Đăng xuất",
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
+                    onClick = onLogoutGoogle,
+                    modifier = Modifier.testTag("google_drive_card_logout_button"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Logout,
+                            contentDescription = "Đăng xuất Google",
+                            tint = IosRed,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                )
+            }
+
+            val notice = uiState.googleDriveNotice
+            AnimatedVisibility(visible = notice != null && notice.message.isNotBlank()) {
+                if (notice != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (notice.isError) MaterialTheme.colorScheme.errorContainer
+                                else IosGreen.copy(alpha = if (isDark) 0.22f else 0.14f)
+                            )
+                            .border(1.dp, neoInkBorderColor().copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("google_drive_card_notice")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (notice.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = if (notice.isError) MaterialTheme.colorScheme.error else IosGreen,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(15.dp)
+                            )
+                            Text(
+                                text = notice.message,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = if (notice.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }

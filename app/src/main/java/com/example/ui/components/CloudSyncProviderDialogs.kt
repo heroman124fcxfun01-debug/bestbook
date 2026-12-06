@@ -18,12 +18,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -73,9 +76,12 @@ fun GoogleDriveProviderDialog(
     onTestConnection: () -> Unit,
     onSetActive: () -> Unit,
     onDisconnect: () -> Unit,
+    onBackupJsonToDrive: () -> Unit = {},
+    onRestoreJsonFromDrive: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val isTesting = uiState.isTestingProvider == CloudProviderType.GOOGLE_DRIVE
+    val isDriveBusy = isTesting || uiState.isGoogleDriveJsonBusy
 
     IosFloatingDialog(onDismissRequest = onDismiss) {
         Column(
@@ -95,7 +101,7 @@ fun GoogleDriveProviderDialog(
 
             ProviderInfoBox(
                 text = if (uiState.googleDriveConnected) {
-                    "Đã liên kết tài khoản: ${uiState.googleDriveEmail ?: "Google Drive"}. Ứng dụng chỉ có quyền đọc/ghi trong thư mục riêng ${CloudSyncConstants.SYNC_FOLDER_NAME}."
+                    "Đang đăng nhập: ${uiState.googleDriveEmail ?: "Google Drive"}. Ứng dụng chỉ truy cập tệp do chính ứng dụng tạo (drive.file, giới hạn tải về tối đa 50 MB)."
                 } else {
                     "Ứng dụng sử dụng Google Sign-In với duy nhất phạm vi drive.file (không truy cập các tệp cá nhân khác trên Drive của bạn)."
                 }
@@ -106,27 +112,68 @@ fun GoogleDriveProviderDialog(
                 testTagName = "google_drive_notice_banner"
             )
 
-            IosPrimaryButton(
-                text = if (uiState.googleDriveConnected) "Đổi tài khoản Google Drive" else "Đăng nhập Google Drive",
-                enabled = !isTesting,
-                height = 44.dp,
-                onClick = onSignIn,
-                modifier = Modifier.testTag("google_drive_signin_button"),
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Login,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            )
+            if (!uiState.googleDriveConnected) {
+                IosPrimaryButton(
+                    text = "Đăng nhập Google",
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
+                    onClick = onSignIn,
+                    modifier = Modifier.testTag("google_drive_signin_button"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Login,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+            } else {
+                IosPrimaryButton(
+                    text = if (uiState.isGoogleDriveJsonBusy) "Đang xử lý Google Drive..." else "Sao lưu lên Drive",
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
+                    onClick = onBackupJsonToDrive,
+                    modifier = Modifier.testTag("google_drive_dialog_backup_button"),
+                    leadingIcon = {
+                        if (uiState.isGoogleDriveJsonBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudUpload,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                )
 
-            if (uiState.googleDriveConnected) {
+                Ios3DSurfacePillButton(
+                    text = "Khôi phục từ Drive",
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
+                    recessed = true,
+                    onClick = onRestoreJsonFromDrive,
+                    modifier = Modifier.testTag("google_drive_dialog_restore_button"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDownload,
+                            contentDescription = null,
+                            tint = IosGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+
                 Ios3DSurfacePillButton(
                     text = if (isTesting) "Đang kiểm tra kết nối Drive..." else "Kiểm tra kết nối Google Drive",
-                    enabled = !isTesting,
-                    height = 42.dp,
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
                     recessed = true,
                     onClick = onTestConnection,
                     modifier = Modifier.testTag("google_drive_test_button"),
@@ -144,27 +191,43 @@ fun GoogleDriveProviderDialog(
                     }
                 )
 
+                Ios3DSurfacePillButton(
+                    text = "Đổi tài khoản Google",
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
+                    onClick = onSignIn,
+                    modifier = Modifier.testTag("google_drive_signin_button"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Login,
+                            contentDescription = null,
+                            tint = IosBlue,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                )
+
                 if (uiState.activeProvider != CloudProviderType.GOOGLE_DRIVE) {
                     Ios3DSurfacePillButton(
                         text = "Chọn Google Drive làm dịch vụ đồng bộ chính",
-                        enabled = !isTesting,
-                        height = 40.dp,
+                        enabled = !isDriveBusy,
+                        height = 48.dp,
                         onClick = onSetActive
                     )
                 }
 
                 Ios3DSurfacePillButton(
-                    text = "Ngắt kết nối Google Drive",
-                    enabled = !isTesting,
-                    height = 40.dp,
+                    text = "Đăng xuất",
+                    enabled = !isDriveBusy,
+                    height = 48.dp,
                     onClick = onDisconnect,
                     modifier = Modifier.testTag("google_drive_disconnect_button"),
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.LinkOff,
+                            imageVector = Icons.Rounded.Logout,
                             contentDescription = null,
                             tint = IosRed,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 )

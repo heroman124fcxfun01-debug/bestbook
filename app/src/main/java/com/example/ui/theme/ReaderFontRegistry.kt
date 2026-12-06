@@ -133,8 +133,8 @@ object ReaderFontRegistry {
         buildVariableSerifFontFamily(
             regularRes = R.font.crimson_pro,
             italicRes = R.font.crimson_pro_italic,
-            lightWeight = 290,
-            normalWeight = 370,
+            lightWeight = 220,
+            normalWeight = 380,
             semiBoldWeight = 580,
             boldWeight = 680
         )
@@ -145,7 +145,7 @@ object ReaderFontRegistry {
             regularRes = R.font.eb_garamond,
             italicRes = R.font.eb_garamond_italic,
             lightWeight = 400,
-            normalWeight = 445,
+            normalWeight = 460,
             semiBoldWeight = 600,
             boldWeight = 700
         )
@@ -242,7 +242,7 @@ object ReaderFontRegistry {
         ReaderFontOption(
             id = "crimson_pro",
             displayName = "Crimson Pro",
-            subtitle = "Mặc định • Chuẩn máy đọc sách thanh thoát, 100% tiếng Việt"
+            subtitle = "Mặc định • Nét mảnh thanh thoát chuẩn sách in, 100% tiếng Việt"
         ),
         ReaderFontOption(
             id = "eb_garamond",
@@ -250,14 +250,14 @@ object ReaderFontRegistry {
             subtitle = "Sách in cổ điển nét mảnh tinh xảo, 100% tiếng Việt"
         ),
         ReaderFontOption(
-            id = "literata",
-            displayName = "Literata",
-            subtitle = "Sách in hiện đại 100% tiếng Việt, sắc nét"
-        ),
-        ReaderFontOption(
             id = "noto_serif",
             displayName = "Noto Serif",
-            subtitle = "Chuẩn Unicode tiếng Việt, nét thanh đều đẹp"
+            subtitle = "Chuẩn Unicode tiếng Việt, nét thanh đều sắc nét"
+        ),
+        ReaderFontOption(
+            id = "literata",
+            displayName = "Literata",
+            subtitle = "Sách in hiện đại 100% tiếng Việt, rõ ràng"
         ),
         ReaderFontOption(
             id = "merriweather",
@@ -310,9 +310,9 @@ object ReaderFontRegistry {
     }
 
     fun toComposeFontWeight(weight: ReaderFontWeight): FontWeight = when (weight) {
-        ReaderFontWeight.LIGHT -> FontWeight.Light
-        ReaderFontWeight.REGULAR -> FontWeight.Normal
-        ReaderFontWeight.SEMI_BOLD -> FontWeight.SemiBold
+        ReaderFontWeight.LIGHT -> FontWeight(300)
+        ReaderFontWeight.REGULAR -> FontWeight(400)
+        ReaderFontWeight.SEMI_BOLD -> FontWeight(600)
     }
 
     /**

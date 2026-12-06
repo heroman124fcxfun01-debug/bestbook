@@ -301,8 +301,10 @@ private fun EpubCleanNavHost(
     var pendingExportBookSpec by remember { mutableStateOf<com.example.data.ExportableBookSpec?>(null) }
     var pendingCrashReport by remember { mutableStateOf<String?>(null) }
 
+    // Bộ chọn ảnh nền đọc sách đặt cố định ở cấp màn hình gốc (PHẦN 1) bằng GetContent("image/*")
+    // để không bao giờ bị hủy vòng đời khi hộp thoại Cài đặt đóng/mở.
     val customReaderBgPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
             libraryViewModel.importCustomReaderBackground(uri)
@@ -1134,12 +1136,10 @@ private fun EpubCleanNavHost(
                 onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
                 onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
                 onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
-                onImportCustomPaperBgClick = {
-                    customReaderBgPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
+                onImportCustomPaperBgUri = { uri -> libraryViewModel.importCustomReaderBackground(uri) },
                 onClearCustomPaperBg = { libraryViewModel.clearCustomReaderBackground() },
+                onSetCustomPaperBgOverlayAlpha = { alpha -> libraryViewModel.setCustomPaperBgOverlayAlpha(alpha) },
+                onSetCustomPaperBgOverlayDark = { isDarkOverlay -> libraryViewModel.setCustomPaperBgOverlayDark(isDarkOverlay) },
                 onSelectScrollDirection = { dir -> libraryViewModel.selectScrollDirection(dir) },
                 onSelectHorizontalPageEffect = { effect -> libraryViewModel.selectHorizontalPageEffect(effect) },
                 onSetPageTurnSpeed = { speed -> libraryViewModel.setPageTurnSpeed(speed) },
@@ -1406,6 +1406,17 @@ private fun EpubCleanNavHost(
                 },
                 onImportBackupFromDevice = {
                     backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                },
+                onBackupJsonToGoogleDrive = {
+                    cloudSyncViewModel.backupAppDataJsonToGoogleDrive()
+                },
+                onRestoreJsonFromGoogleDrive = {
+                    cloudSyncViewModel.restoreLatestAppDataJsonFromGoogleDrive(
+                        onDataRestored = {
+                            libraryViewModel.refreshLibrary()
+                            libraryViewModel.refreshVieNeuAssetsAndStatus()
+                        }
+                    )
                 }
             )
         }
@@ -1634,11 +1645,11 @@ private fun EpubCleanNavHost(
             onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
             onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
             onImportCustomPaperBgClick = {
-                customReaderBgPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
+                customReaderBgPickerLauncher.launch("image/*")
             },
             onClearCustomPaperBg = { libraryViewModel.clearCustomReaderBackground() },
+            onSetCustomPaperBgOverlayAlpha = { alpha -> libraryViewModel.setCustomPaperBgOverlayAlpha(alpha) },
+            onSetCustomPaperBgOverlayDark = { isDarkOverlay -> libraryViewModel.setCustomPaperBgOverlayDark(isDarkOverlay) },
             onAdjustPageMargin = { delta -> libraryViewModel.adjustPageMargin(delta) },
             onSetTopMargin = { value -> libraryViewModel.setTopMarginDp(value) },
             onAdjustTopMargin = { delta -> libraryViewModel.adjustTopMarginDp(delta) },

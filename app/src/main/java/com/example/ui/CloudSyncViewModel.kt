@@ -35,6 +35,7 @@ data class CloudSyncUiState(
     val webDavPassword: String = "",
     val lastSyncAtMillis: Long = 0L,
     val isBusy: Boolean = false,
+    val isGoogleDriveJsonBusy: Boolean = false,
     val isTestingProvider: CloudProviderType? = null,
     val syncStatusMessage: String? = null,
     val syncStatusIsError: Boolean = false,
@@ -134,7 +135,14 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
                 syncStatusIsError = !ok
             )
         }
-        refreshConnectionStates()
+        if (ok) {
+            viewModelScope.launch(Dispatchers.IO) {
+                syncManager.cacheGoogleAccessTokenAfterSignIn()
+                refreshConnectionStates()
+            }
+        } else {
+            refreshConnectionStates()
+        }
     }
 
     fun testGoogleDriveConnection() {
@@ -155,17 +163,89 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingProvider = CloudProviderType.GOOGLE_DRIVE) }
             syncManager.disconnectProvider(CloudProviderType.GOOGLE_DRIVE)
+            val logoutMsg = "Đã đăng xuất Google và xóa mã truy cập cục bộ."
             _uiState.update {
                 it.copy(
                     isTestingProvider = null,
+                    googleDriveConnected = false,
+                    googleDriveEmail = null,
                     googleDriveNotice = ProviderNotice(
-                        message = "Đã ngắt kết nối tài khoản Google Drive khỏi ứng dụng.",
+                        message = logoutMsg,
                         isError = false
                     ),
+                    syncStatusMessage = logoutMsg,
+                    syncStatusIsError = false,
                     remoteFiles = emptyList()
                 )
             }
             refreshConnectionStates()
+        }
+    }
+
+    fun backupAppDataJsonToGoogleDrive() {
+        if (_uiState.value.isGoogleDriveJsonBusy || _uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isGoogleDriveJsonBusy = true,
+                    googleDriveNotice = ProviderNotice(
+                        message = "Đang tạo bản sao lưu JSON và tải lên Google Drive...",
+                        isError = false
+                    ),
+                    syncStatusMessage = "Đang sao lưu dữ liệu lên Google Drive...",
+                    syncStatusIsError = false
+                )
+            }
+            val result = syncManager.backupAppDataJsonToGoogleDrive()
+            _uiState.update {
+                it.copy(
+                    isGoogleDriveJsonBusy = false,
+                    lastSyncAtMillis = syncManager.credentialStore.lastSyncAtMillis,
+                    googleDriveNotice = ProviderNotice(
+                        message = result.message,
+                        isError = !result.success
+                    ),
+                    syncStatusMessage = result.message,
+                    syncStatusIsError = !result.success
+                )
+            }
+            if (result.success) {
+                refreshRemoteFiles()
+            }
+        }
+    }
+
+    fun restoreLatestAppDataJsonFromGoogleDrive(onDataRestored: () -> Unit = {}) {
+        if (_uiState.value.isGoogleDriveJsonBusy || _uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isGoogleDriveJsonBusy = true,
+                    googleDriveNotice = ProviderNotice(
+                        message = "Đang tìm và tải bản sao lưu JSON mới nhất từ Google Drive...",
+                        isError = false
+                    ),
+                    syncStatusMessage = "Đang khôi phục dữ liệu từ Google Drive...",
+                    syncStatusIsError = false
+                )
+            }
+            val result = syncManager.restoreLatestAppDataJsonFromGoogleDrive()
+            _uiState.update {
+                it.copy(
+                    isGoogleDriveJsonBusy = false,
+                    lastSyncAtMillis = syncManager.credentialStore.lastSyncAtMillis,
+                    googleDriveNotice = ProviderNotice(
+                        message = result.message,
+                        isError = !result.success
+                    ),
+                    syncStatusMessage = result.message,
+                    syncStatusIsError = !result.success
+                )
+            }
+            if (result.success) {
+                refreshConnectionStates()
+                onDataRestored()
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.text.LineBreaker
 import android.os.Build
 import android.text.Layout
 import android.text.SpannableStringBuilder
@@ -50,6 +51,7 @@ fun FakeBoldNativeParagraphText(
     highlightBgColor: Color = Color.Transparent,
     horizontalMarginPx: Float = 0f,
     fullViewportWidthPx: Float = 0f,
+    isDarkPaper: Boolean = false,
     onTapAtPosition: (tapFraction: Float, charOffset: Int) -> Unit,
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -76,13 +78,17 @@ fun FakeBoldNativeParagraphText(
             indentPx,
             highlightStart,
             highlightEnd,
-            hlArgb
+            hlArgb,
+            isDarkPaper
         ) {
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 this.typeface = typeface
                 this.textSize = textSizePx
                 this.color = inkArgb
                 this.isFakeBoldText = true
+                if (!isDarkPaper) {
+                    setShadowLayer(0.6f, 0f, 1.2f, 0x38FFFFFF)
+                }
                 if (letterSpacingSp != 0f && fontSizeSp > 0f) {
                     this.letterSpacing = letterSpacingSp / fontSizeSp
                 }
@@ -116,6 +122,12 @@ fun FakeBoldNativeParagraphText(
                 .apply {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setJustificationMode(LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        @Suppress("DEPRECATION")
+                        setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
                     }
                 }
                 .build()

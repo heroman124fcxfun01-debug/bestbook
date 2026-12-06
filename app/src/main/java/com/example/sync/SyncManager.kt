@@ -65,6 +65,10 @@ class SyncManager(
         return googleDriveProvider.handleSignInResult(data)
     }
 
+    suspend fun cacheGoogleAccessTokenAfterSignIn(): Boolean {
+        return googleDriveProvider.cacheAccessTokenAfterSignIn()
+    }
+
     fun startDropboxOAuth2PKCE(activityContext: Context): Pair<Boolean, String> {
         return dropboxProvider.startOAuth2PKCE(activityContext)
     }
@@ -453,6 +457,28 @@ class SyncManager(
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): BackupRestoreSummary {
         return backupRestoreManager.importBackupFromUri(sourceUri, onProgress)
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Google Drive JSON App-Data Backup & Latest-File Restore (<= 50 MB)
+    // -------------------------------------------------------------------------
+
+    private val googleDriveJsonBackupManager: GoogleDriveJsonBackupManager by lazy {
+        GoogleDriveJsonBackupManager(
+            context = appContext,
+            googleDriveProvider = googleDriveProvider,
+            credentialStore = credentialStore,
+            libraryManager = libraryManager,
+            progressDao = progressDao
+        )
+    }
+
+    suspend fun backupAppDataJsonToGoogleDrive(): GoogleDriveJsonBackupResult {
+        return googleDriveJsonBackupManager.backupToGoogleDrive()
+    }
+
+    suspend fun restoreLatestAppDataJsonFromGoogleDrive(): GoogleDriveJsonRestoreResult {
+        return googleDriveJsonBackupManager.restoreLatestFromGoogleDrive()
     }
 
     private fun isSupportedBookFileName(name: String): Boolean {

@@ -272,6 +272,9 @@ class BackupRestoreManager(
                     mergedEntries.putIfAbsent(LibraryManager.KEY_TOP_MARGIN_DP, activeReaderPrefs.topMarginDp)
                     mergedEntries.putIfAbsent(LibraryManager.KEY_BOTTOM_MARGIN_DP, activeReaderPrefs.bottomMarginDp)
                     mergedEntries.putIfAbsent(LibraryManager.KEY_PARAGRAPH_SPACING_DP, activeReaderPrefs.paragraphSpacingDp)
+                    mergedEntries.putIfAbsent(LibraryManager.KEY_CUSTOM_PAPER_BG_UPDATED_AT, activeReaderPrefs.customPaperBgUpdatedAt)
+                    mergedEntries.putIfAbsent(LibraryManager.KEY_CUSTOM_PAPER_BG_OVERLAY_ALPHA, activeReaderPrefs.customPaperBgOverlayAlpha)
+                    mergedEntries.putIfAbsent(LibraryManager.KEY_CUSTOM_PAPER_BG_OVERLAY_DARK, activeReaderPrefs.customPaperBgOverlayDark)
                 }
                 if (mergedEntries.isNotEmpty()) {
                     val jsonBytes = serializePrefsMapToJson(mergedEntries).toByteArray(Charsets.UTF_8)
@@ -583,14 +586,39 @@ class BackupRestoreManager(
 
     private fun normalizeRestoredCustomReaderBgPath(context: Context) {
         val prefs = context.getSharedPreferences(READER_PREFS_NAME, Context.MODE_PRIVATE)
+        val canonicalFile = File(context.filesDir, LibraryManager.CUSTOM_READER_BG_FILE_NAME)
         val savedPath = prefs.getString(KEY_CUSTOM_PAPER_BG_PATH, null)?.trim().orEmpty()
-        if (savedPath.isEmpty()) return
-        if (File(savedPath).isFile) return
-        val fileName = File(savedPath).name
-        if (fileName.isBlank()) return
-        val remapped = File(File(context.filesDir, "book_library"), fileName)
-        if (remapped.isFile) {
-            prefs.edit().putString(KEY_CUSTOM_PAPER_BG_PATH, remapped.absolutePath).commit()
+
+        // Nếu bản sao lưu cũ lưu ảnh nền trong book_library/custom_reader_bg*.jpg -> chuyển về tệp chuẩn filesDir/custom_reader_bg.jpg
+        if (!canonicalFile.isFile && savedPath.isNotEmpty()) {
+            val savedName = File(savedPath).name
+            val legacyCandidate = if (savedName.isNotBlank()) {
+                File(File(context.filesDir, "book_library"), savedName)
+            } else {
+                null
+            }
+            if (legacyCandidate != null && legacyCandidate.isFile) {
+                runCatching {
+                    legacyCandidate.copyTo(canonicalFile, overwrite = true)
+                }
+            }
+        }
+
+        if (canonicalFile.isFile && canonicalFile.length() > 0L) {
+            val now = System.currentTimeMillis()
+            canonicalFile.setLastModified(now)
+            prefs.edit()
+                .putString(KEY_CUSTOM_PAPER_BG_PATH, canonicalFile.absolutePath)
+                .putLong(LibraryManager.KEY_CUSTOM_PAPER_BG_UPDATED_AT, now)
+                .commit()
+        } else if (savedPath.isNotEmpty() && !File(savedPath).isFile) {
+            val editor = prefs.edit()
+                .putString(KEY_CUSTOM_PAPER_BG_PATH, "")
+                .putLong(LibraryManager.KEY_CUSTOM_PAPER_BG_UPDATED_AT, 0L)
+            if (prefs.getString("reader_paper_theme", null) == "custom_image") {
+                editor.putString("reader_paper_theme", "classic_sample")
+            }
+            editor.commit()
         }
     }
 
@@ -666,7 +694,8 @@ class BackupRestoreManager(
 
         private val INCLUDED_ROOT_FILES = setOf(
             "error_memory_lib.json",
-            PronunciationDictionaryManager.FILE_NAME
+            PronunciationDictionaryManager.FILE_NAME,
+            LibraryManager.CUSTOM_READER_BG_FILE_NAME
         )
 
         private val USER_AUDIO_EXTENSIONS = setOf(

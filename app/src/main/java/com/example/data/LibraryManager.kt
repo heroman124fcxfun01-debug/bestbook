@@ -125,7 +125,7 @@ data class BookIllustrationItem(
 )
 
 enum class ReaderPaperTheme(val storageKey: String, val label: String) {
-    CLASSIC_SAMPLE("classic_sample", "Giấy cổ điển (Mẫu chuẩn)"),
+    CLASSIC_SAMPLE("classic_sample", "Giấy cổ chiều sâu"),
     BOOK_BROWN("book_brown", "Giấy cổ điển"),
     WARM_CREAM("warm_cream", "Giấy vàng ấm"),
     PURE_WHITE("pure_white", "Giấy ngà sáng"),
@@ -136,7 +136,7 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     AGED_BOOK_PAPER("aged_book_paper", "Sách tuổi"),
     MULBERRY_BOOK_PAPER("mulberry_book_paper", "Sách dâu tằm"),
     ANTIQUE_PARCHMENT("antique_parchment", "Giấy sách cổ"),
-    CUSTOM_IMAGE("custom_image", "Ảnh nền riêng");
+    CUSTOM_IMAGE("custom_image", "Ảnh nền tùy chỉnh");
 
     companion object {
         fun fromKey(key: String?): ReaderPaperTheme {
@@ -160,7 +160,7 @@ enum class ReaderFontWeight(
             "light" -> LIGHT
             "regular", "medium" -> REGULAR
             "semibold", "bold" -> SEMI_BOLD
-            else -> REGULAR
+            else -> LIGHT
         }
     }
 }
@@ -486,9 +486,12 @@ data class CustomAmbientTrack(
 data class ReaderPreferences(
     val fontSizeSp: Float = 18f,
     val fontId: String = LibraryManager.DEFAULT_FONT_ID,
-    val fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR,
+    val fontWeight: ReaderFontWeight = ReaderFontWeight.LIGHT,
     val paperTheme: ReaderPaperTheme = ReaderPaperTheme.CLASSIC_SAMPLE,
     val customPaperBgPath: String? = null,
+    val customPaperBgUpdatedAt: Long = 0L,
+    val customPaperBgOverlayAlpha: Float = LibraryManager.DEFAULT_CUSTOM_BG_OVERLAY_ALPHA,
+    val customPaperBgOverlayDark: Boolean = false,
     val scrollDirection: ReaderScrollDirection = ReaderScrollDirection.VERTICAL,
     val horizontalPageEffect: HorizontalPageEffect = HorizontalPageEffect.PAGE_CURL,
     val pageTurnSpeed: Float = LibraryManager.DEFAULT_PAGE_TURN_SPEED,
@@ -2519,14 +2522,33 @@ class LibraryManager(
                 }
             }
         }
-        return ReaderPreferences(
-            fontSizeSp = p.getFloat(KEY_FONT_SIZE, 18f).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
-            fontId = p.getString(KEY_FONT_ID, DEFAULT_FONT_ID)?.takeIf { it.isNotBlank() } ?: DEFAULT_FONT_ID,
-            fontWeight = ReaderFontWeight.fromKey(p.getString(KEY_FONT_WEIGHT, null)),
-            paperTheme = ReaderPaperTheme.fromKey(p.getString(KEY_PAPER_THEME, null)),
-            customPaperBgPath = p.getString(KEY_CUSTOM_PAPER_BG_PATH, null)
-                ?.takeIf { it.isNotBlank() && File(it).exists() },
-            scrollDirection = ReaderScrollDirection.fromKey(p.getString(KEY_SCROLL_DIRECTION, null)),
+            val appFilesDir = libraryRootDir.parentFile ?: libraryRootDir
+            val fixedBgFile = File(appFilesDir, CUSTOM_READER_BG_FILE_NAME)
+            val savedCustomBgPath = p.getString(KEY_CUSTOM_PAPER_BG_PATH, null)
+                ?.takeIf { it.isNotBlank() && File(it).isFile }
+                ?: fixedBgFile.takeIf { it.isFile }?.absolutePath
+            val rawPaperTheme = ReaderPaperTheme.fromKey(p.getString(KEY_PAPER_THEME, null))
+            val resolvedPaperTheme = if (rawPaperTheme == ReaderPaperTheme.CUSTOM_IMAGE && savedCustomBgPath == null) {
+                ReaderPaperTheme.CLASSIC_SAMPLE
+            } else {
+                rawPaperTheme
+            }
+            return ReaderPreferences(
+                fontSizeSp = p.getFloat(KEY_FONT_SIZE, 18f).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
+                fontId = p.getString(KEY_FONT_ID, DEFAULT_FONT_ID)?.takeIf { it.isNotBlank() } ?: DEFAULT_FONT_ID,
+                fontWeight = ReaderFontWeight.fromKey(p.getString(KEY_FONT_WEIGHT, null)),
+                paperTheme = resolvedPaperTheme,
+                customPaperBgPath = savedCustomBgPath,
+                customPaperBgUpdatedAt = p.getLong(
+                    KEY_CUSTOM_PAPER_BG_UPDATED_AT,
+                    savedCustomBgPath?.let { File(it).lastModified() } ?: 0L
+                ),
+                customPaperBgOverlayAlpha = p.getFloat(
+                    KEY_CUSTOM_PAPER_BG_OVERLAY_ALPHA,
+                    DEFAULT_CUSTOM_BG_OVERLAY_ALPHA
+                ).coerceIn(MIN_CUSTOM_BG_OVERLAY_ALPHA, MAX_CUSTOM_BG_OVERLAY_ALPHA),
+                customPaperBgOverlayDark = p.getBoolean(KEY_CUSTOM_PAPER_BG_OVERLAY_DARK, false),
+                scrollDirection = ReaderScrollDirection.fromKey(p.getString(KEY_SCROLL_DIRECTION, null)),
             horizontalPageEffect = HorizontalPageEffect.fromKey(p.getString(KEY_HORIZONTAL_PAGE_EFFECT, null)),
             pageTurnSpeed = p.getFloat(KEY_PAGE_TURN_SPEED, DEFAULT_PAGE_TURN_SPEED)
                 .coerceIn(MIN_PAGE_TURN_SPEED, MAX_PAGE_TURN_SPEED),
@@ -2586,6 +2608,15 @@ class LibraryManager(
             ?.putString(KEY_FONT_WEIGHT, readerPrefs.fontWeight.storageKey)
             ?.putString(KEY_PAPER_THEME, readerPrefs.paperTheme.storageKey)
             ?.putString(KEY_CUSTOM_PAPER_BG_PATH, readerPrefs.customPaperBgPath ?: "")
+            ?.putLong(KEY_CUSTOM_PAPER_BG_UPDATED_AT, readerPrefs.customPaperBgUpdatedAt)
+            ?.putFloat(
+                KEY_CUSTOM_PAPER_BG_OVERLAY_ALPHA,
+                readerPrefs.customPaperBgOverlayAlpha.coerceIn(
+                    MIN_CUSTOM_BG_OVERLAY_ALPHA,
+                    MAX_CUSTOM_BG_OVERLAY_ALPHA
+                )
+            )
+            ?.putBoolean(KEY_CUSTOM_PAPER_BG_OVERLAY_DARK, readerPrefs.customPaperBgOverlayDark)
             ?.putString(KEY_SCROLL_DIRECTION, readerPrefs.scrollDirection.storageKey)
             ?.putString(KEY_HORIZONTAL_PAGE_EFFECT, readerPrefs.horizontalPageEffect.storageKey)
             ?.putFloat(
@@ -2669,71 +2700,113 @@ class LibraryManager(
     }
 
     /**
-     * Imports a user-selected background image from the Android Photo Picker, scales it down
-     * safely to at most 1600px on the longest edge to protect RAM, and saves it inside app storage.
+     * Sao chép & nén chuẩn ảnh nền đọc sách do người dùng chọn từ bộ nhớ máy (`ActivityResultContracts.GetContent`):
+     * - Đọc kích thước bằng `inJustDecodeBounds = true`, tính `inSampleSize` an toàn tránh `OutOfMemoryError`.
+     * - Thu nhỏ tỷ lệ về tối đa chiều dài 1920px để giữ ảnh sắc nét mà nhẹ RAM.
+     * - Lưu cố định vào `File(context.filesDir, "custom_reader_bg.jpg")` kèm thời điểm cập nhật `bgUpdatedAt`
+     *   để không bao giờ mất quyền URI và giao diện nạp lại ngay ảnh mới.
      */
-    suspend fun importCustomReaderBackgroundFromUri(context: Context, uri: Uri): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, boundsOpts)
-                } ?: error("Không thể đọc ảnh nền từ bộ sưu tập.")
+    suspend fun importCustomReaderBackgroundFromUri(
+        context: Context,
+        uri: Uri
+    ): Result<Pair<String, Long>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            appCtx.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            } ?: error("Không thể mở ảnh đã chọn từ bộ nhớ thiết bị.")
 
-                val srcW = boundsOpts.outWidth
-                val srcH = boundsOpts.outHeight
-                if (srcW <= 0 || srcH <= 0) {
-                    error("Tệp đã chọn không phải hình ảnh hợp lệ.")
-                }
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) {
+                error("Tệp đã chọn không phải hình ảnh hợp lệ.")
+            }
 
-                val maxDim = 1600
-                var sampleSize = 1
-                while ((srcW / sampleSize) > maxDim * 2 || (srcH / sampleSize) > maxDim * 2) {
-                    sampleSize *= 2
-                }
-                val decodeOpts = BitmapFactory.Options().apply {
-                    inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, decodeOpts)
-                } ?: error("Không thể giải mã ảnh nền.")
+            val maxDim = CUSTOM_READER_BG_MAX_PX
+            var sampleSize = 1
+            while ((srcW / (sampleSize * 2)) >= maxDim || (srcH / (sampleSize * 2)) >= maxDim) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = appCtx.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: error("Không thể giải mã hình ảnh đã chọn.")
 
-                val longest = maxOf(decoded.width, decoded.height)
-                val finalBitmap = if (longest > maxDim) {
-                    val scale = maxDim.toFloat() / longest.toFloat()
-                    val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
-                    val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
-                        if (it !== decoded) decoded.recycle()
-                    }
-                } else {
-                    decoded
+            val longest = maxOf(decoded.width, decoded.height)
+            val finalBitmap = if (longest > maxDim) {
+                val scale = maxDim.toFloat() / longest.toFloat()
+                val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                    if (it !== decoded) decoded.recycle()
                 }
+            } else {
+                decoded
+            }
 
-                libraryRootDir.mkdirs()
-                // Clean up older custom reader backgrounds so storage never bloats
+            val targetDir = appCtx.filesDir.apply { mkdirs() }
+            val outFile = File(targetDir, CUSTOM_READER_BG_FILE_NAME)
+            val tempFile = File(targetDir, "$CUSTOM_READER_BG_FILE_NAME.tmp")
+            try {
+                FileOutputStream(tempFile).use { fos ->
+                    val ok = finalBitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                    fos.flush()
+                    if (!ok) error("Không thể nén ảnh nền đọc sách.")
+                }
+                if (outFile.exists()) {
+                    outFile.delete()
+                }
+                if (!tempFile.renameTo(outFile)) {
+                    tempFile.copyTo(outFile, overwrite = true)
+                    tempFile.delete()
+                }
+            } finally {
+                finalBitmap.recycle()
+                if (tempFile.exists()) runCatching { tempFile.delete() }
+            }
+
+            // Dọn các tệp ảnh nền cũ (nếu có từ phiên bản trước trong book_library/)
+            if (libraryRootDir.isDirectory) {
                 libraryRootDir.listFiles()?.forEach { existing ->
-                    if (existing.isFile && existing.name.startsWith("custom_reader_bg_")) {
+                    if (existing.isFile && existing.name.startsWith("custom_reader_bg")) {
                         runCatching { existing.delete() }
                     }
                 }
-
-                val outFile = File(libraryRootDir, "custom_reader_bg_${System.currentTimeMillis()}.jpg")
-                FileOutputStream(outFile).use { fos ->
-                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
-                }
-                finalBitmap.recycle()
-                outFile.absolutePath
             }
+
+            val updatedAt = System.currentTimeMillis()
+            outFile.setLastModified(updatedAt)
+            outFile.absolutePath to updatedAt
         }
+    }
 
     fun deleteCustomReaderBackgroundFile(path: String?) {
-        if (path.isNullOrBlank()) return
         runCatching {
-            val file = File(path)
-            if (file.exists() && file.parentFile?.canonicalPath == libraryRootDir.canonicalPath) {
-                file.delete()
+            val appFilesDir = libraryRootDir.parentFile ?: libraryRootDir
+            val fixedFile = File(appFilesDir, CUSTOM_READER_BG_FILE_NAME)
+            if (fixedFile.exists()) {
+                fixedFile.delete()
+            }
+            if (!path.isNullOrBlank()) {
+                val file = File(path)
+                val parentCanonical = file.parentFile?.canonicalPath
+                if (file.exists() &&
+                    (parentCanonical == appFilesDir.canonicalPath ||
+                        parentCanonical == libraryRootDir.canonicalPath)
+                ) {
+                    file.delete()
+                }
+            }
+            if (libraryRootDir.isDirectory) {
+                libraryRootDir.listFiles()?.forEach { existing ->
+                    if (existing.isFile && existing.name.startsWith("custom_reader_bg")) {
+                        runCatching { existing.delete() }
+                    }
+                }
             }
         }
     }
@@ -3103,7 +3176,16 @@ class LibraryManager(
         private const val KEY_FONT_ID = "reader_font_id"
         private const val KEY_FONT_WEIGHT = "reader_font_weight"
         private const val KEY_PAPER_THEME = "reader_paper_theme"
-        private const val KEY_CUSTOM_PAPER_BG_PATH = "reader_custom_paper_bg_path"
+        const val CUSTOM_READER_BG_FILE_NAME = "custom_reader_bg.jpg"
+        const val CUSTOM_READER_BG_MAX_PX = 1920
+        const val MIN_CUSTOM_BG_OVERLAY_ALPHA = 0.0f
+        const val MAX_CUSTOM_BG_OVERLAY_ALPHA = 0.70f
+        const val DEFAULT_CUSTOM_BG_OVERLAY_ALPHA = 0.25f
+
+        const val KEY_CUSTOM_PAPER_BG_PATH = "reader_custom_paper_bg_path"
+        const val KEY_CUSTOM_PAPER_BG_UPDATED_AT = "reader_custom_paper_bg_updated_at"
+        const val KEY_CUSTOM_PAPER_BG_OVERLAY_ALPHA = "reader_custom_paper_bg_overlay_alpha"
+        const val KEY_CUSTOM_PAPER_BG_OVERLAY_DARK = "reader_custom_paper_bg_overlay_dark"
         private const val KEY_SCROLL_DIRECTION = "reader_scroll_direction"
         private const val KEY_HORIZONTAL_PAGE_EFFECT = "reader_horizontal_page_effect"
         private const val KEY_PAGE_TURN_SPEED = "reader_page_turn_speed"

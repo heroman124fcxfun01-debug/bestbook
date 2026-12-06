@@ -2213,14 +2213,16 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun importCustomReaderBackground(uri: Uri) {
         viewModelScope.launch {
             val result = libraryManager.importCustomReaderBackgroundFromUri(getApplication(), uri)
-            result.onSuccess { savedPath ->
+            result.onSuccess { (savedPath, updatedAt) ->
+                com.example.ui.components.ReaderPaperTextureCache.clearCustomBackgroundCache()
                 val updated = _readerPrefs.value.copy(
                     paperTheme = ReaderPaperTheme.CUSTOM_IMAGE,
-                    customPaperBgPath = savedPath
+                    customPaperBgPath = savedPath,
+                    customPaperBgUpdatedAt = updatedAt
                 )
                 _readerPrefs.value = updated
                 libraryManager.saveReaderPreferences(updated)
-                _statusMessage.value = "Đã áp dụng ảnh nền đọc sách riêng"
+                _statusMessage.value = "Đã áp dụng Ảnh nền tùy chỉnh"
             }.onFailure { err ->
                 _statusMessage.value = err.message ?: "Không thể nhập ảnh nền đọc sách."
             }
@@ -2230,6 +2232,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun clearCustomReaderBackground() {
         val current = _readerPrefs.value
         val oldPath = current.customPaperBgPath
+        com.example.ui.components.ReaderPaperTextureCache.clearCustomBackgroundCache()
         viewModelScope.launch(Dispatchers.IO) {
             libraryManager.deleteCustomReaderBackgroundFile(oldPath)
         }
@@ -2240,8 +2243,28 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
         val updated = current.copy(
             paperTheme = nextTheme,
-            customPaperBgPath = null
+            customPaperBgPath = null,
+            customPaperBgUpdatedAt = 0L
         )
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+        _statusMessage.value = "Đã xóa ảnh nền tùy chỉnh"
+    }
+
+    fun setCustomPaperBgOverlayAlpha(alpha: Float) {
+        val snapped = ((alpha.coerceIn(
+            LibraryManager.MIN_CUSTOM_BG_OVERLAY_ALPHA,
+            LibraryManager.MAX_CUSTOM_BG_OVERLAY_ALPHA
+        ) * 100f).roundToInt() / 100f)
+        if (_readerPrefs.value.customPaperBgOverlayAlpha == snapped) return
+        val updated = _readerPrefs.value.copy(customPaperBgOverlayAlpha = snapped)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+    }
+
+    fun setCustomPaperBgOverlayDark(isDarkOverlay: Boolean) {
+        if (_readerPrefs.value.customPaperBgOverlayDark == isDarkOverlay) return
+        val updated = _readerPrefs.value.copy(customPaperBgOverlayDark = isDarkOverlay)
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
     }

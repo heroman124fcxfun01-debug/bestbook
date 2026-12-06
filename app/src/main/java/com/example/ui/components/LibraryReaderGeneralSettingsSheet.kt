@@ -114,6 +114,8 @@ fun LibraryReaderGeneralSettingsSheet(
     onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
     onImportCustomPaperBgClick: () -> Unit,
     onClearCustomPaperBg: () -> Unit,
+    onSetCustomPaperBgOverlayAlpha: (Float) -> Unit = {},
+    onSetCustomPaperBgOverlayDark: (Boolean) -> Unit = {},
     onAdjustPageMargin: (Float) -> Unit,
     onSetTopMargin: (Float) -> Unit,
     onAdjustTopMargin: (Float) -> Unit,
@@ -415,7 +417,7 @@ fun LibraryReaderGeneralSettingsSheet(
 
                         HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.14f))
 
-                        // Độ đậm chữ 3 mức: Mảnh / Đậm vừa / Đậm
+                        // Độ đậm chữ 3 mức: Mảnh (300) / Đậm vừa (400) / Đậm (600)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "Độ đậm chữ",
@@ -442,24 +444,34 @@ fun LibraryReaderGeneralSettingsSheet(
                                         shadowColor = hardShadow,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(35.dp)
+                                            .height(40.dp)
                                             .testTag("general_font_weight_${weightOpt.storageKey}")
                                     ) {
-                                        Box(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .padding(horizontal = 4.dp),
-                                            contentAlignment = Alignment.Center
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
                                         ) {
                                             Text(
                                                 text = weightOpt.label,
                                                 fontSize = 11.5.sp,
+                                                lineHeight = 13.sp,
                                                 fontFamily = currentPreviewFamily,
                                                 fontWeight = previewWeight,
                                                 color = if (selected) Color.White else primaryInk,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${weightOpt.numericWeight}",
+                                                fontSize = 9.sp,
+                                                lineHeight = 10.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (selected) Color.White.copy(alpha = 0.85f) else secondaryInk,
+                                                maxLines = 1
                                             )
                                         }
                                     }
@@ -544,10 +556,10 @@ fun LibraryReaderGeneralSettingsSheet(
                     }
 
                     // =========================================================================
-                    // 3. MÀU NỀN ĐỌC SÁCH (GIẤY CỔ ĐIỂN MẪU CHUẨN, IMPORT ẢNH NỀN & CÁC MÀU GIẤY)
+                    // 3. MÀU NỀN ĐỌC SÁCH (GIẤY CỔ CHIỀU SÂU 3D, IMPORT ẢNH NỀN & CÁC MÀU GIẤY)
                     // =========================================================================
                     NeoSettingsBlockCard(cardBg = cardBg, borderCol = borderCol) {
-                        val deepBlackInk = Color(0xFF0D0D0D)
+                        val deepBlackInk = ReaderPaperTextureCache.DeepEspressoInk
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -571,14 +583,20 @@ fun LibraryReaderGeneralSettingsSheet(
                                 )
                             }
                             Text(
-                                text = if (readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT) "Chữ sáng dịu" else "Mực đen sắc nét",
+                                text = if (readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT ||
+                                    (readerPrefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && readerPrefs.customPaperBgOverlayDark)
+                                ) {
+                                    "Chữ sáng dịu"
+                                } else {
+                                    "Mực in nổi #1A140E"
+                                },
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = secondaryInk
                             )
                         }
 
-                        // Nền giấy cổ điển (Mẫu chuẩn sách in — #EAE0CC + vân sợi giấy nhẹ)
+                        // Nền mặc định "Giấy cổ chiều sâu" vẽ Canvas (radialGradient #F3ECDC -> #DDD0B8 -> #C7B693 + hạt & xơ giấy)
                         val isClassicSampleSelected = readerPrefs.paperTheme == ReaderPaperTheme.CLASSIC_SAMPLE
                         NeoBrutalistPressBox(
                             onClick = { onSelectPaperTheme(ReaderPaperTheme.CLASSIC_SAMPLE) },
@@ -586,22 +604,16 @@ fun LibraryReaderGeneralSettingsSheet(
                             shadowOffset = 2.dp,
                             pressDepth = 1.5.dp,
                             borderWidth = if (isClassicSampleSelected) 2.dp else 1.3.dp,
-                            containerColor = Color(0xFFEAE0CC),
+                            containerColor = ReaderPaperTextureCache.DepthPaperCenter,
                             borderColor = if (isClassicSampleSelected) accentBlue else borderCol,
                             shadowColor = hardShadow,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(40.dp)
+                                .height(42.dp)
                                 .testTag("general_paper_theme_classic_sample")
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_paper_mulberry_book),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    alpha = 0.34f,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                DepthAntiquePaperSwatchBackdrop(modifier = Modifier.fillMaxSize())
                                 Row(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -610,7 +622,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "Giấy cổ điển (Mẫu chuẩn)",
+                                        text = "Giấy cổ chiều sâu",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = deepBlackInk,
@@ -620,7 +632,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                     if (isClassicSampleSelected) {
                                         Icon(
                                             imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Đang chọn Giấy cổ điển mẫu chuẩn",
+                                            contentDescription = "Đang chọn Giấy cổ chiều sâu",
                                             tint = accentBlue,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -629,107 +641,26 @@ fun LibraryReaderGeneralSettingsSheet(
                             }
                         }
 
-                        // Nút Import ảnh nền riêng (Android Photo Picker — không xin quyền bộ nhớ)
-                        val hasCustomBg = !readerPrefs.customPaperBgPath.isNullOrBlank()
-                        val isCustomBgSelected = readerPrefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && hasCustomBg
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            NeoBrutalistPressBox(
-                                onClick = onImportCustomPaperBgClick,
-                                cornerRadius = 10.dp,
-                                shadowOffset = 2.dp,
-                                pressDepth = 1.5.dp,
-                                borderWidth = if (isCustomBgSelected) 1.8.dp else 1.3.dp,
-                                containerColor = if (isCustomBgSelected) accentBlue else itemBg,
-                                borderColor = borderCol,
-                                shadowColor = hardShadow,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .testTag("general_import_custom_bg_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PhotoLibrary,
-                                        contentDescription = "Import ảnh nền",
-                                        tint = if (isCustomBgSelected) Color.White else accentBlue,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (hasCustomBg) "Đổi ảnh nền riêng" else "Import ảnh nền",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isCustomBgSelected) Color.White else primaryInk,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (hasCustomBg) {
-                                if (!isCustomBgSelected) {
-                                    NeoBrutalistPressBox(
-                                        onClick = { onSelectPaperTheme(ReaderPaperTheme.CUSTOM_IMAGE) },
-                                        cornerRadius = 10.dp,
-                                        shadowOffset = 2.dp,
-                                        pressDepth = 1.5.dp,
-                                        borderWidth = 1.3.dp,
-                                        containerColor = itemBg,
-                                        borderColor = borderCol,
-                                        shadowColor = hardShadow,
-                                        modifier = Modifier
-                                            .height(36.dp)
-                                            .testTag("general_paper_theme_custom_image")
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(horizontal = 10.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "Dùng",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = accentBlue
-                                            )
-                                        }
-                                    }
-                                }
-                                NeoBrutalistPressBox(
-                                    onClick = onClearCustomPaperBg,
-                                    cornerRadius = 10.dp,
-                                    shadowOffset = 2.dp,
-                                    pressDepth = 1.5.dp,
-                                    borderWidth = 1.3.dp,
-                                    containerColor = itemBg,
-                                    borderColor = borderCol,
-                                    shadowColor = hardShadow,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .testTag("general_clear_custom_bg_button")
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Xóa ảnh nền riêng",
-                                            tint = secondaryInk,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        // Cụm Import ảnh nền + Ảnh thu nhỏ xem trước + Xóa ảnh + Thanh trượt "Độ phủ dịu mắt" (0%..70%, mặc định 25%)
+                        CustomReaderBackgroundControlPanel(
+                            paperTheme = readerPrefs.paperTheme,
+                            customImagePath = readerPrefs.customPaperBgPath,
+                            customImageUpdatedAt = readerPrefs.customPaperBgUpdatedAt,
+                            overlayAlpha = readerPrefs.customPaperBgOverlayAlpha,
+                            overlayDark = readerPrefs.customPaperBgOverlayDark,
+                            accentColor = accentBlue,
+                            trayBg = itemBg,
+                            borderCol = borderCol,
+                            hardShadow = hardShadow,
+                            primaryInk = primaryInk,
+                            secondaryInk = secondaryInk,
+                            tagPrefix = "general",
+                            onSelectCustomTheme = { onSelectPaperTheme(ReaderPaperTheme.CUSTOM_IMAGE) },
+                            onImportClick = onImportCustomPaperBgClick,
+                            onDeleteClick = onClearCustomPaperBg,
+                            onOverlayAlphaChange = onSetCustomPaperBgOverlayAlpha,
+                            onOverlayDarkChange = onSetCustomPaperBgOverlayDark
+                        )
 
                         // Hàng 1 màu giấy cơ bản
                         Row(

@@ -144,6 +144,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -152,6 +153,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
@@ -196,6 +198,7 @@ import com.example.ui.ActiveBookReaderState
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.components.AnimatedAudioPlayingBars
 import com.example.ui.components.ComicImageReaderView
+import com.example.ui.components.DepthAntiquePaperSwatchBackdrop
 import com.example.ui.components.FakeBoldNativeParagraphText
 import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.NativePdfReaderView
@@ -209,6 +212,7 @@ import com.example.ui.components.ReaderImageCache
 import com.example.ui.components.ReaderImageLightboxDialog
 import com.example.ui.components.ReaderInlineImageCard
 import com.example.ui.components.ReaderPaperBackgroundLayer
+import com.example.ui.components.ReaderPaperTextureCache
 import com.example.ui.components.VieNeuVoiceLibraryContent
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
@@ -259,8 +263,10 @@ fun BookReaderScreen(
     onSetFontSize: (Float) -> Unit,
     onAdjustFontSize: (Float) -> Unit,
     onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
-    onImportCustomPaperBgClick: () -> Unit = {},
+    onImportCustomPaperBgUri: (Uri) -> Unit = {},
     onClearCustomPaperBg: () -> Unit = {},
+    onSetCustomPaperBgOverlayAlpha: (Float) -> Unit = {},
+    onSetCustomPaperBgOverlayDark: (Boolean) -> Unit = {},
     onSelectScrollDirection: (ReaderScrollDirection) -> Unit,
     onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit,
     onSetPageTurnSpeed: (Float) -> Unit = {},
@@ -319,6 +325,15 @@ fun BookReaderScreen(
     onAddNote: (chapterIndex: Int, chapterTitle: String, paragraphIndex: Int, excerpt: String, noteText: String) -> Unit = { _, _, _, _, _ -> },
     onDeleteNote: (String) -> Unit = {}
 ) {
+    // Khai báo bộ chọn ảnh nền cố định ở cấp Composable ngoài cùng của PHẦN 2 (không đặt trong menu `+`)
+    val customReaderBgPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onImportCustomPaperBgUri(uri)
+        }
+    }
+
     val activeBook = readerState.book
     if (activeBook?.isComic == true) {
         if (readerState.isLoadingChapter) {
@@ -468,11 +483,12 @@ fun BookReaderScreen(
     val latestSpeakingIdx by rememberUpdatedState(speakingParagraphIndex)
     val latestTrackedPara by rememberUpdatedState(currentTrackedParagraphIndex)
 
-    // Màu nền giấy cổ điển chuẩn sách in + màu chữ mực đen sâu sắc nét #0D0D0D
-    val isDarkReaderPaper = readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT
+    // Nền "Giấy cổ chiều sâu" 3D / Ảnh nền tùy chỉnh + màu chữ mực đen nâu sâu in nổi #1A140E
+    val isDarkReaderPaper = readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT ||
+        (readerPrefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && readerPrefs.customPaperBgOverlayDark)
     val paperBg = when (readerPrefs.paperTheme) {
-        ReaderPaperTheme.CLASSIC_SAMPLE -> Color(0xFFEAE0CC)
-        ReaderPaperTheme.CUSTOM_IMAGE -> Color(0xFFEAE0CC)
+        ReaderPaperTheme.CLASSIC_SAMPLE -> ReaderPaperTextureCache.DepthPaperCenter
+        ReaderPaperTheme.CUSTOM_IMAGE -> if (readerPrefs.customPaperBgOverlayDark) ReaderDarkPaper else ReaderPaperTextureCache.DepthPaperCenter
         ReaderPaperTheme.BOOK_BROWN -> ReaderBrownPaper
         ReaderPaperTheme.WARM_CREAM -> ReaderCreamPaper
         ReaderPaperTheme.PURE_WHITE -> ReaderWhitePaper
@@ -484,11 +500,11 @@ fun BookReaderScreen(
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFF2EBDC)
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFDDC397)
     }
-    val inkColor = if (isDarkReaderPaper) ReaderDarkInk else Color(0xFF0D0D0D)
+    val inkColor = if (isDarkReaderPaper) ReaderDarkInk else ReaderPaperTextureCache.DeepEspressoInk
     val subtleInk = inkColor.copy(alpha = 0.56f)
     val subtleSurface = when (readerPrefs.paperTheme) {
-        ReaderPaperTheme.CLASSIC_SAMPLE -> Color(0xFFE0D4BC)
-        ReaderPaperTheme.CUSTOM_IMAGE -> Color(0xFFE0D4BC)
+        ReaderPaperTheme.CLASSIC_SAMPLE -> Color(0xFFE4D8C1)
+        ReaderPaperTheme.CUSTOM_IMAGE -> if (readerPrefs.customPaperBgOverlayDark) Color(0xFF1F1F23) else Color(0xFFE4D8C1)
         ReaderPaperTheme.BOOK_BROWN -> Color(0xFFDFD3BE)
         ReaderPaperTheme.WARM_CREAM -> Color(0xFFEBE0C8)
         ReaderPaperTheme.PURE_WHITE -> Color(0xFFEDE8DC)
@@ -730,6 +746,9 @@ fun BookReaderScreen(
         ReaderPaperBackgroundLayer(
             theme = readerPrefs.paperTheme,
             customImagePath = readerPrefs.customPaperBgPath,
+            customImageUpdatedAt = readerPrefs.customPaperBgUpdatedAt,
+            customOverlayAlpha = readerPrefs.customPaperBgOverlayAlpha,
+            customOverlayDark = readerPrefs.customPaperBgOverlayDark,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -985,8 +1004,8 @@ fun BookReaderScreen(
                             "Chương ${readerState.currentChapterIndex + 1}"
                         }
                         val runningHeaderHeightDp = 30.dp
-                        val runningFooterHeightDp = 28.dp
-                        val bottomSafeClearanceDp = if (showAudioBar) 52.dp else 16.dp
+                        val runningFooterHeightDp = 26.dp
+                        val bottomSafeClearanceDp = if (showAudioBar) 48.dp else 4.dp
                         val pageTopPadDp = topMarginDp
                         val pageBottomPadDp = bottomMarginDp + bottomSafeClearanceDp
                         val maxImageHeightDp = (viewportHeightDp * 0.46f).coerceIn(170f, 340f).dp
@@ -996,9 +1015,9 @@ fun BookReaderScreen(
                         val contentWidthPx = with(densityLocal) {
                             (maxWidth - pageMarginDp * 2).toPx().toInt().coerceAtLeast(120)
                         }
-                        // Lề dưới + khoảng an toàn phía trên thanh số trang và nút tròn góc dưới để chữ tuyệt đối không bị che
+                        // Đo chính xác vùng hiển thị theo từng dòng để chữ luôn dàn đều xuống sát lề dưới trang
                         val availableContentHeightPx = with(densityLocal) {
-                            (maxHeight - runningHeaderHeightDp - runningFooterHeightDp - pageTopPadDp - pageBottomPadDp - 4.dp)
+                            (maxHeight - runningHeaderHeightDp - runningFooterHeightDp - pageTopPadDp - pageBottomPadDp - 2.dp)
                                 .toPx()
                                 .toInt()
                                 .coerceAtLeast(120)
@@ -1007,7 +1026,7 @@ fun BookReaderScreen(
                         val imageBlockHeightPx = with(densityLocal) { (maxImageHeightDp + 12.dp).toPx().toInt() }
                         val firstLineIndentSp = with(densityLocal) { paragraphFirstLineIndentDp.toSp() }
 
-                        // Chuẩn sách in giấy: không giãn trắng thô bạo giữa các từ (dùng TextAlign.Start + LineBreak.Paragraph)
+                        // Chuẩn sách in giấy: căn đều 2 bên tuyệt đối (TextAlign.Justify / INTER_WORD + LineBreak.Paragraph)
                         val bodyStyleWithIndent = remember(
                             activeFontFamily,
                             fontSize,
@@ -1022,9 +1041,11 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = lineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Start,
+                                textAlign = TextAlign.Justify,
                                 lineBreak = LineBreak.Paragraph,
-                                textIndent = TextIndent(firstLine = firstLineIndentSp)
+                                hyphens = Hyphens.None,
+                                textIndent = TextIndent(firstLine = firstLineIndentSp),
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
                             )
                         }
                         val bodyStyleNoIndent = remember(
@@ -1040,9 +1061,11 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = lineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Start,
+                                textAlign = TextAlign.Justify,
                                 lineBreak = LineBreak.Paragraph,
-                                textIndent = TextIndent.None
+                                hyphens = Hyphens.None,
+                                textIndent = TextIndent.None,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
                             )
                         }
                         val viFontSizeSp = (fontSize * 0.88f).coerceAtLeast(12f)
@@ -1061,9 +1084,11 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = viLineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Start,
+                                textAlign = TextAlign.Justify,
                                 lineBreak = LineBreak.Paragraph,
-                                textIndent = TextIndent(firstLine = firstLineIndentSp)
+                                hyphens = Hyphens.None,
+                                textIndent = TextIndent(firstLine = firstLineIndentSp),
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
                             )
                         }
                         val viStyleNoIndent = remember(
@@ -1079,9 +1104,11 @@ fun BookReaderScreen(
                                 fontWeight = activeBodyFontWeight,
                                 lineHeight = viLineHeightSp,
                                 letterSpacing = letterSpacingSp,
-                                textAlign = TextAlign.Start,
+                                textAlign = TextAlign.Justify,
                                 lineBreak = LineBreak.Paragraph,
-                                textIndent = TextIndent.None
+                                hyphens = Hyphens.None,
+                                textIndent = TextIndent.None,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
                             )
                         }
 
@@ -1480,6 +1507,9 @@ fun BookReaderScreen(
                                         ReaderPaperBackgroundLayer(
                                             theme = readerPrefs.paperTheme,
                                             customImagePath = readerPrefs.customPaperBgPath,
+                                            customImageUpdatedAt = readerPrefs.customPaperBgUpdatedAt,
+                                            customOverlayAlpha = readerPrefs.customPaperBgOverlayAlpha,
+                                            customOverlayDark = readerPrefs.customPaperBgOverlayDark,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         Column(
@@ -1537,6 +1567,10 @@ fun BookReaderScreen(
                                                         fontFamily = activeFontFamily,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = inkColor,
+                                                        style = TextStyle(
+                                                            shadow = if (isDarkReaderPaper) null else ReaderPaperTextureCache.LetterpressInkShadow,
+                                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                        ),
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .padding(bottom = 4.dp)
@@ -2043,8 +2077,12 @@ fun BookReaderScreen(
                 onDecreaseLetterSpacing = { onAdjustLetterSpacing(-0.25f) },
                 onIncreaseLetterSpacing = { onAdjustLetterSpacing(0.25f) },
                 onSelectTheme = onSelectPaperTheme,
-                onImportCustomPaperBgClick = onImportCustomPaperBgClick,
-                onClearCustomPaperBg = onClearCustomPaperBg
+                onImportCustomPaperBgClick = {
+                    customReaderBgPickerLauncher.launch("image/*")
+                },
+                onClearCustomPaperBg = onClearCustomPaperBg,
+                onSetCustomPaperBgOverlayAlpha = onSetCustomPaperBgOverlayAlpha,
+                onSetCustomPaperBgOverlayDark = onSetCustomPaperBgOverlayDark
             )
         }
 
@@ -2927,6 +2965,20 @@ private fun ReaderParagraphBox(
         }
     }
 
+    val letterpressShadow = remember(isDarkPaper) {
+        if (isDarkPaper) null else ReaderPaperTextureCache.LetterpressInkShadow
+    }
+    val justifiedParagraphStyle = remember(paragraphIndent, letterpressShadow) {
+        TextStyle(
+            textAlign = TextAlign.Justify,
+            lineBreak = LineBreak.Paragraph,
+            hyphens = Hyphens.None,
+            textIndent = paragraphIndent,
+            shadow = letterpressShadow,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        )
+    }
+
     if (translationMode == ReaderTranslationMode.BILINGUAL) {
         val viFontSize = (fontSize * 0.88f).coerceAtLeast(12f)
         val viLineHeightSp = (viFontSize * lineHeightMultiplier).sp
@@ -2966,6 +3018,7 @@ private fun ReaderParagraphBox(
                     firstLineIndentDp = effectiveIndentDp,
                     horizontalMarginPx = horizontalMarginPx,
                     fullViewportWidthPx = fullViewportWidthPx,
+                    isDarkPaper = isDarkPaper,
                     onTapAtPosition = { fraction, _ ->
                         if (latestOnPagedTapZone != null) {
                             latestOnPagedTapZone?.invoke(fraction, 0)
@@ -2984,11 +3037,7 @@ private fun ReaderParagraphBox(
                     letterSpacing = letterSpacingSp,
                     fontFamily = fontFamily,
                     color = inkColor,
-                    style = TextStyle(
-                        textAlign = TextAlign.Start,
-                        lineBreak = LineBreak.Paragraph,
-                        textIndent = paragraphIndent
-                    ),
+                    style = justifiedParagraphStyle,
                     modifier = Modifier
                         .fillMaxWidth()
                         .pointerInput(horizontalMarginPx, fullViewportWidthPx) {
@@ -3038,6 +3087,7 @@ private fun ReaderParagraphBox(
                             highlightBgColor = nativeHighlightSpan.third,
                             horizontalMarginPx = horizontalMarginPx,
                             fullViewportWidthPx = fullViewportWidthPx,
+                            isDarkPaper = isDarkPaper,
                             onTapAtPosition = { fraction, charOffset ->
                                 if (latestOnPagedTapZone != null) {
                                     latestOnPagedTapZone?.invoke(fraction, charOffset)
@@ -3057,11 +3107,7 @@ private fun ReaderParagraphBox(
                             letterSpacing = letterSpacingSp,
                             fontFamily = fontFamily,
                             color = viInk,
-                            style = TextStyle(
-                                textAlign = TextAlign.Start,
-                                lineBreak = LineBreak.Paragraph,
-                                textIndent = paragraphIndent
-                            ),
+                            style = justifiedParagraphStyle,
                             onTextLayout = { bilingualViTextLayout = it },
                             modifier = Modifier
                                 .weight(1f)
@@ -3076,11 +3122,7 @@ private fun ReaderParagraphBox(
                             letterSpacing = letterSpacingSp,
                             fontFamily = fontFamily,
                             color = viInk,
-                            style = TextStyle(
-                                textAlign = TextAlign.Start,
-                                lineBreak = LineBreak.Paragraph,
-                                textIndent = paragraphIndent
-                            ),
+                            style = justifiedParagraphStyle,
                             onTextLayout = { bilingualViTextLayout = it },
                             modifier = Modifier
                                 .weight(1f)
@@ -3123,6 +3165,7 @@ private fun ReaderParagraphBox(
             highlightBgColor = nativeHighlightSpan.third,
             horizontalMarginPx = horizontalMarginPx,
             fullViewportWidthPx = fullViewportWidthPx,
+            isDarkPaper = isDarkPaper,
             onTapAtPosition = { fraction, charOffset ->
                 if (latestOnPagedTapZone != null) {
                     latestOnPagedTapZone?.invoke(fraction, charOffset)
@@ -3153,14 +3196,6 @@ private fun ReaderParagraphBox(
             )
         }
 
-    val bodyTextStyle = remember(paragraphIndent) {
-        TextStyle(
-            textAlign = TextAlign.Start,
-            lineBreak = LineBreak.Paragraph,
-            textIndent = paragraphIndent
-        )
-    }
-
     if (annotated != null) {
         Text(
             text = annotated,
@@ -3170,7 +3205,7 @@ private fun ReaderParagraphBox(
             letterSpacing = letterSpacingSp,
             fontFamily = fontFamily,
             color = effectiveInk,
-            style = bodyTextStyle,
+            style = justifiedParagraphStyle,
             onTextLayout = { primaryTextLayout = it },
             modifier = textTapModifier
         )
@@ -3183,7 +3218,7 @@ private fun ReaderParagraphBox(
             letterSpacing = letterSpacingSp,
             fontFamily = fontFamily,
             color = effectiveInk,
-            style = bodyTextStyle,
+            style = justifiedParagraphStyle,
             onTextLayout = { primaryTextLayout = it },
             modifier = textTapModifier
         )
@@ -4047,7 +4082,9 @@ private fun IosReaderAppearancePopover(
     onIncreaseLetterSpacing: () -> Unit,
     onSelectTheme: (ReaderPaperTheme) -> Unit,
     onImportCustomPaperBgClick: () -> Unit = {},
-    onClearCustomPaperBg: () -> Unit = {}
+    onClearCustomPaperBg: () -> Unit = {},
+    onSetCustomPaperBgOverlayAlpha: (Float) -> Unit = {},
+    onSetCustomPaperBgOverlayDark: (Boolean) -> Unit = {}
 ) {
     val shape = RoundedCornerShape(16.dp)
     val cardBg = neoPaperSurfaceColor()
@@ -4267,24 +4304,34 @@ private fun IosReaderAppearancePopover(
                             shadowColor = hardShadow,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .height(39.dp)
                                 .testTag("reader_font_weight_${weightOpt.storageKey}")
                         ) {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
                                     text = weightOpt.label,
                                     fontSize = 11.sp,
+                                    lineHeight = 12.5.sp,
                                     fontFamily = currentPreviewFamily,
                                     fontWeight = previewWeight,
                                     color = if (selected) Color.White else primaryInk,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${weightOpt.numericWeight}",
+                                    fontSize = 8.5.sp,
+                                    lineHeight = 9.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (selected) Color.White.copy(alpha = 0.85f) else secondaryInk,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -4780,7 +4827,7 @@ private fun IosReaderAppearancePopover(
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
 
-            // 6. Màu nền đọc sách (Giấy cổ điển mẫu chuẩn, Import ảnh nền riêng & các màu giấy dịu mắt)
+            // 6. Màu nền đọc sách (Giấy cổ chiều sâu 3D, Import ảnh nền riêng & các màu giấy dịu mắt)
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(
                     text = "Màu nền đọc",
@@ -4789,9 +4836,9 @@ private fun IosReaderAppearancePopover(
                     color = primaryInk
                 )
 
-                val deepBlackInk = Color(0xFF0D0D0D)
+                val deepBlackInk = ReaderPaperTextureCache.DeepEspressoInk
 
-                // Nền giấy cổ điển (Mẫu chuẩn sách in — #EAE0CC + vân sợi giấy nhẹ + viền cổ)
+                // Nền mặc định "Giấy cổ chiều sâu" vẽ Canvas (radialGradient #F3ECDC -> #DDD0B8 -> #C7B693 + hạt & xơ giấy)
                 val isClassicSampleSelected = prefs.paperTheme == ReaderPaperTheme.CLASSIC_SAMPLE
                 NeoBrutalistPressBox(
                     onClick = { onSelectTheme(ReaderPaperTheme.CLASSIC_SAMPLE) },
@@ -4799,22 +4846,16 @@ private fun IosReaderAppearancePopover(
                     shadowOffset = 2.dp,
                     pressDepth = 1.5.dp,
                     borderWidth = if (isClassicSampleSelected) 2.dp else 1.3.dp,
-                    containerColor = Color(0xFFEAE0CC),
+                    containerColor = ReaderPaperTextureCache.DepthPaperCenter,
                     borderColor = if (isClassicSampleSelected) IosBlue else inkBorder,
                     shadowColor = hardShadow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(38.dp)
+                        .height(40.dp)
                         .testTag("paper_theme_classic_sample")
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_paper_mulberry_book),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = 0.34f,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        DepthAntiquePaperSwatchBackdrop(modifier = Modifier.fillMaxSize())
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -4823,7 +4864,7 @@ private fun IosReaderAppearancePopover(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Giấy cổ điển (Mẫu chuẩn)",
+                                text = "Giấy cổ chiều sâu",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = deepBlackInk,
@@ -4833,7 +4874,7 @@ private fun IosReaderAppearancePopover(
                             if (isClassicSampleSelected) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Đang chọn Giấy cổ điển mẫu chuẩn",
+                                    contentDescription = "Đang chọn Giấy cổ chiều sâu",
                                     tint = IosBlue,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -4842,107 +4883,26 @@ private fun IosReaderAppearancePopover(
                     }
                 }
 
-                // Nút Import ảnh nền từ thư viện máy (Android Photo Picker không cần xin quyền bộ nhớ)
-                val hasCustomBg = !prefs.customPaperBgPath.isNullOrBlank()
-                val isCustomBgSelected = prefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && hasCustomBg
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    NeoBrutalistPressBox(
-                        onClick = onImportCustomPaperBgClick,
-                        cornerRadius = 10.dp,
-                        shadowOffset = 2.dp,
-                        pressDepth = 1.5.dp,
-                        borderWidth = if (isCustomBgSelected) 1.8.dp else 1.3.dp,
-                        containerColor = if (isCustomBgSelected) IosBlue else trayBg,
-                        borderColor = inkBorder,
-                        shadowColor = hardShadow,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .testTag("reader_import_custom_bg_button")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoLibrary,
-                                contentDescription = "Import ảnh nền",
-                                tint = if (isCustomBgSelected) Color.White else IosBlue,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (hasCustomBg) "Đổi ảnh nền riêng" else "Import ảnh nền",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isCustomBgSelected) Color.White else primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (hasCustomBg) {
-                        if (!isCustomBgSelected) {
-                            NeoBrutalistPressBox(
-                                onClick = { onSelectTheme(ReaderPaperTheme.CUSTOM_IMAGE) },
-                                cornerRadius = 10.dp,
-                                shadowOffset = 2.dp,
-                                pressDepth = 1.5.dp,
-                                borderWidth = 1.3.dp,
-                                containerColor = trayBg,
-                                borderColor = inkBorder,
-                                shadowColor = hardShadow,
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .testTag("paper_theme_custom_image")
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Dùng",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IosBlue
-                                    )
-                                }
-                            }
-                        }
-                        NeoBrutalistPressBox(
-                            onClick = onClearCustomPaperBg,
-                            cornerRadius = 10.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
-                            borderWidth = 1.3.dp,
-                            containerColor = trayBg,
-                            borderColor = inkBorder,
-                            shadowColor = hardShadow,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("reader_clear_custom_bg_button")
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Xóa ảnh nền riêng",
-                                    tint = secondaryInk,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                // Cụm Import ảnh nền + Ảnh thu nhỏ xem trước + Xóa ảnh + Thanh trượt "Độ phủ dịu mắt" (0%..70%, mặc định 25%)
+                com.example.ui.components.CustomReaderBackgroundControlPanel(
+                    paperTheme = prefs.paperTheme,
+                    customImagePath = prefs.customPaperBgPath,
+                    customImageUpdatedAt = prefs.customPaperBgUpdatedAt,
+                    overlayAlpha = prefs.customPaperBgOverlayAlpha,
+                    overlayDark = prefs.customPaperBgOverlayDark,
+                    accentColor = IosBlue,
+                    trayBg = trayBg,
+                    borderCol = inkBorder,
+                    hardShadow = hardShadow,
+                    primaryInk = primaryInk,
+                    secondaryInk = secondaryInk,
+                    tagPrefix = "reader",
+                    onSelectCustomTheme = { onSelectTheme(ReaderPaperTheme.CUSTOM_IMAGE) },
+                    onImportClick = onImportCustomPaperBgClick,
+                    onDeleteClick = onClearCustomPaperBg,
+                    onOverlayAlphaChange = onSetCustomPaperBgOverlayAlpha,
+                    onOverlayDarkChange = onSetCustomPaperBgOverlayDark
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

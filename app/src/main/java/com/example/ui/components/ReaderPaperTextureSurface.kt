@@ -113,7 +113,7 @@ data class ReaderPaperPalette(
  */
 object ReaderPaperTextureCache {
 
-    val DeepEspressoInk = Color(0xFF2B2115)
+    val DeepEspressoInk = Color(0xFF14100B)
     val DeepBlackInk = DeepEspressoInk
     val DepthPaperCenter = Color(0xFFEBE2CC)
     val DepthPaperMid = Color(0xFFE4D8BE)

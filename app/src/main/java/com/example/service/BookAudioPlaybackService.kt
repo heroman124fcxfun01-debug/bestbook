@@ -8,7 +8,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
 import android.media.AudioAttributes
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,7 +23,6 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
@@ -56,13 +61,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
 
-private const val AUDIO_CHANNEL_ID = "epub_clean_book_audio_channel"
+private const val AUDIO_CHANNEL_ID = "epub_clean_book_audio_media_v2"
 private const val AUDIO_NOTIFICATION_ID = 4208
 
 /**
@@ -98,6 +104,10 @@ class BookAudioPlaybackService : Service() {
     // Bộ nhớ đệm 1 chương tại một thời điểm (tối ưu RAM 4GB)
     private var activeBookId: String? = null
     private var activeBookTitle: String = ""
+    private var activeBookCoverPath: String? = null
+    private var cachedCoverPath: String? = null
+    private var cachedCoverBitmap: Bitmap? = null
+    private var mediaSession: MediaSession? = null
     private var activeToc: List<LibraryChapterMeta> = emptyList()
     private var activeChapterIndex: Int = 0
     private var activeChapterTitle: String = ""
@@ -223,6 +233,7 @@ class BookAudioPlaybackService : Service() {
             vieNeuPlayer = VieNeuNanoStreamPlayer(applicationContext)
             activePrefs = libraryManager.getReaderPreferences()
             createNotificationChannel()
+            ensureMediaSessionInitialized()
             // Khóa chặt Engine: CHỈ khởi tạo Android TextToSpeech khi đang dùng TTS Hệ thống
             if (!activePrefs.ttsEngineType.isVieNeu) {
                 ensureSystemTtsEngineInitialized()
@@ -854,10 +865,17 @@ class BookAudioPlaybackService : Service() {
             val content = libraryManager.loadChapterContent(bookId, toc[safeChap])
             val (scannedChars, castingCfg) = loadSanitizedCastingForBook(bookId)
             val safePara = paragraphIndex.coerceIn(0, (content.paragraphs.size - 1).coerceAtLeast(0))
+            val coverPath = book?.coverPath
+            val decodedCover = decodeCoverBitmapIfNeeded(coverPath)
 
             withContext(Dispatchers.Main) {
                 activeBookId = bookId
                 activeBookTitle = book?.title ?: activeBookTitle.ifBlank { "Sách đang nghe" }
+                activeBookCoverPath = coverPath
+                if (coverPath != cachedCoverPath) {
+                    cachedCoverPath = coverPath
+                    cachedCoverBitmap = decodedCover
+                }
                 activeToc = toc
                 activeChapterIndex = safeChap
                 activeChapterTitle = content.title
@@ -2601,8 +2619,10 @@ class BookAudioPlaybackService : Service() {
         ambientEngine.stop()
         persistProgressAsync(activeBookId, activeChapterIndex, speakingParagraphIndex.coerceAtLeast(0))
         activeBookId = null
+        activeBookCoverPath = null
         activeSpeakerName = null
         speakingParagraphIndex = -1
+        deactivateMediaSession()
         AudioPlaybackStateHolder.reset()
         stopForegroundAndSelf()
     }
@@ -2618,6 +2638,143 @@ class BookAudioPlaybackService : Service() {
             }
         }
         runCatching { stopSelf() }
+    }
+
+    private fun ensureMediaSessionInitialized(): MediaSession? {
+        mediaSession?.let { return it }
+        return runCatching {
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val sessionActivity = PendingIntent.getActivity(
+                this,
+                10,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            MediaSession(this, "BookAudioPlaybackSession").apply {
+                setSessionActivity(sessionActivity)
+                setCallback(
+                    object : MediaSession.Callback() {
+                        override fun onPlay() {
+                            if (!isPlaying) {
+                                val bookId = activeBookId ?: return
+                                ensureForegroundNotification(
+                                    title = activeBookTitle.ifBlank { "Đang phát sách nói" },
+                                    subtitle = activeChapterTitle.ifBlank { "Chương ${activeChapterIndex + 1}" },
+                                    playing = true
+                                )
+                                startOrJumpPlayback(
+                                    bookId = bookId,
+                                    chapterIndex = activeChapterIndex,
+                                    paragraphIndex = speakingParagraphIndex.coerceAtLeast(0)
+                                )
+                            }
+                        }
+
+                        override fun onPause() {
+                            if (isPlaying) {
+                                pausePlayback()
+                            }
+                        }
+
+                        override fun onSkipToPrevious() {
+                            stepParagraph(-1)
+                        }
+
+                        override fun onSkipToNext() {
+                            stepParagraph(+1)
+                        }
+
+                        override fun onStop() {
+                            stopPlaybackAndService()
+                        }
+                    },
+                    mainHandler
+                )
+                isActive = true
+                mediaSession = this
+            }
+        }.onFailure { t ->
+            android.util.Log.w("BookAudioService", "Failed to create MediaSession", t)
+        }.getOrNull()
+    }
+
+    private fun syncMediaSession(
+        bookTitle: String,
+        subtitle: String,
+        playing: Boolean,
+        coverBitmap: Bitmap?
+    ): MediaSession? {
+        val session = ensureMediaSessionInitialized() ?: return null
+        runCatching {
+            val metadataBuilder = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, bookTitle)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, bookTitle)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, subtitle)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, -1L)
+            if (coverBitmap != null && !coverBitmap.isRecycled) {
+                metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap)
+                metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, coverBitmap)
+                metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, coverBitmap)
+            }
+            session.setMetadata(metadataBuilder.build())
+
+            val supportedActions = PlaybackState.ACTION_PLAY or
+                PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_SKIP_TO_NEXT or
+                PlaybackState.ACTION_STOP
+            val stateCode = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+            val playbackSpeed = if (playing) activePrefs.speechRate.coerceIn(0.5f, 2.5f) else 0f
+            val playbackState = PlaybackState.Builder()
+                .setActions(supportedActions)
+                .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, playbackSpeed)
+                .build()
+            session.setPlaybackState(playbackState)
+            session.isActive = true
+        }.onFailure { t ->
+            android.util.Log.w("BookAudioService", "syncMediaSession failed safely", t)
+        }
+        return session
+    }
+
+    private fun deactivateMediaSession() {
+        runCatching {
+            mediaSession?.let { session ->
+                val stoppedState = PlaybackState.Builder()
+                    .setActions(0L)
+                    .setState(PlaybackState.STATE_STOPPED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f)
+                    .build()
+                session.setPlaybackState(stoppedState)
+                session.isActive = false
+            }
+        }
+    }
+
+    private fun decodeCoverBitmapIfNeeded(coverPath: String?): Bitmap? {
+        if (coverPath.isNullOrBlank()) return null
+        if (coverPath == cachedCoverPath && cachedCoverBitmap != null && cachedCoverBitmap?.isRecycled == false) {
+            return cachedCoverBitmap
+        }
+        return runCatching {
+            val file = File(coverPath)
+            if (!file.exists() || !file.isFile) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim / (sampleSize * 2) >= 256) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        }.getOrNull()
     }
 
     private fun ensureForegroundNotification(title: String, subtitle: String, playing: Boolean) {
@@ -2636,7 +2793,10 @@ class BookAudioPlaybackService : Service() {
                 isForegroundActive = true
             }
         } else {
-            updateNotification(title, subtitle, playing)
+            runCatching {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(AUDIO_NOTIFICATION_ID, notification)
+            }
         }
     }
 
@@ -2669,33 +2829,91 @@ class BookAudioPlaybackService : Service() {
         }
 
         val appName = getString(R.string.app_name)
-        val bookTitle = activeBookTitle.ifBlank { title.ifBlank { subtitle.ifBlank { appName } } }
+        val bookTitle = activeBookTitle.ifBlank { title.ifBlank { appName } }
+        val displaySubtitle = subtitle.ifBlank {
+            activeChapterTitle.ifBlank {
+                if (playing) "Đang phát sách nói" else "Đã tạm dừng"
+            }
+        }
+        val coverBitmap = cachedCoverBitmap?.takeUnless { it.isRecycled }
+        val session = syncMediaSession(
+            bookTitle = bookTitle,
+            subtitle = displaySubtitle,
+            playing = playing,
+            coverBitmap = coverBitmap
+        )
+
         val toggleIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val toggleLabel = if (playing) "Tạm dừng" else "Phát"
 
-        return NotificationCompat.Builder(this, AUDIO_CHANNEL_ID)
+        val prevAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+            "Lùi lại",
+            serviceActionPending(ACTION_PREV_PARAGRAPH, 11)
+        ).build()
+        val toggleAction = Notification.Action.Builder(
+            Icon.createWithResource(this, toggleIcon),
+            toggleLabel,
+            serviceActionPending(ACTION_TOGGLE_PLAY_PAUSE, 12)
+        ).build()
+        val nextAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_next),
+            "Chuyển tiếp",
+            serviceActionPending(ACTION_NEXT_PARAGRAPH, 13)
+        ).build()
+
+        val mediaStyle = Notification.MediaStyle()
+            .setShowActionsInCompactView(0, 1, 2)
+            .apply {
+                if (session != null) {
+                    setMediaSession(session.sessionToken)
+                }
+            }
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, AUDIO_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        builder
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(appName)
-            .setContentText(bookTitle)
+            .setContentTitle(bookTitle)
+            .setContentText(displaySubtitle)
             .setContentIntent(openPending)
+            .setDeleteIntent(serviceActionPending(ACTION_STOP, 15))
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(playing)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(toggleIcon, toggleLabel, serviceActionPending(ACTION_TOGGLE_PLAY_PAUSE, 12))
-            .build()
+            .addAction(prevAction)
+            .addAction(toggleAction)
+            .addAction(nextAction)
+            .setStyle(mediaStyle)
+
+        if (coverBitmap != null) {
+            builder.setLargeIcon(coverBitmap)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setColorized(true)
+        }
+        return builder.build()
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 AUDIO_CHANNEL_ID,
-                "Nghe đọc sách chạy nền",
+                "Trình phát sách nói",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Giữ giọng đọc sách và âm thanh nền chạy liên tục khi thoát màn hình hoặc thu nhỏ ứng dụng."
+                description = "Hiển thị thanh điều khiển phát sách nói trên khay thông báo và màn hình khóa."
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
             }
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
@@ -2705,6 +2923,11 @@ class BookAudioPlaybackService : Service() {
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         sleepTimerHandler.removeCallbacksAndMessages(null)
+        deactivateMediaSession()
+        runCatching { mediaSession?.release() }
+        mediaSession = null
+        cachedCoverBitmap = null
+        cachedCoverPath = null
         ambientEngine.stop()
         if (::vieNeuPlayer.isInitialized) {
             vieNeuPlayer.shutdown()

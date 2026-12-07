@@ -23,10 +23,12 @@ import com.example.MainActivity
 import com.example.R
 import com.example.audio.AmbientSoundEngine
 import com.example.audio.AmbientSoundTrack
+import com.example.audio.AttributedVoiceSegment
 import com.example.audio.BilingualContextDetector
 import com.example.audio.CharacterGender
 import com.example.audio.DetectedCharacter
 import com.example.audio.DetectedLanguage
+import com.example.audio.DialogueConversationTracker
 import com.example.audio.StoryCharacterScanner
 import com.example.audio.TtsWordHighlightTracker
 import com.example.audio.VietnameseTtsTextNormalizer
@@ -179,7 +181,23 @@ class BookAudioPlaybackService : Service() {
         val startWordIndex: Int,
         val endWordIndex: Int,
         val wordSpans: List<TtsWordHighlightTracker.WordSpan>,
-        val speechRate: Float
+        val speechRate: Float,
+        val speakerName: String? = null
+    )
+
+    private data class ResolvedSystemVoiceSegment(
+        val startCharOffset: Int,
+        val endCharOffset: Int,
+        val profile: ReaderVoiceProfile,
+        val speakerName: String?,
+        val isCharacterOverride: Boolean
+    )
+
+    private data class ResolvedVieNeuVoiceSegment(
+        val startCharOffset: Int,
+        val endCharOffset: Int,
+        val voiceName: String,
+        val speakerLabel: String?
     )
 
     private data class PendingStartRequest(
@@ -502,6 +520,7 @@ class BookAudioPlaybackService : Service() {
                             speakingPhraseStartWordIndex = meta.startWordIndex
                             speakingPhraseEndWordIndex = meta.endWordIndex
                             speakingInBreathPause = false
+                            activeSpeakerName = meta.speakerName
                             val firstSpan = meta.wordSpans.firstOrNull()
                             if (firstSpan != null) {
                                 speakingWordIndex = meta.startWordIndex
@@ -1068,6 +1087,11 @@ class BookAudioPlaybackService : Service() {
             }).coerceIn(0.70f, 1.80f)
 
             val narratorVieNeuVoice = activePrefs.activeVieNeuVoiceName
+            val conversationTracker = StoryCharacterScanner.buildConversationTrackerUpTo(
+                paragraphs = activeParagraphs,
+                targetParaIndex = targetIdx,
+                characters = activeScannedCharacters
+            )
             for (paraIdx in targetIdx until queueUpperBound) {
                 val spokenPara = resolveSpokenParagraph(paraIdx)
                 if (spokenPara.isEmpty()) continue
@@ -1079,23 +1103,46 @@ class BookAudioPlaybackService : Service() {
                 )
                 val paraSentences = paraPlan.sentenceTexts
                 if (paraSentences.isEmpty() || paraPlan.phrases.isEmpty()) continue
-                val (paraVieNeuVoice, paraSpeakerLabel) = resolveVieNeuVoiceForParagraph(
-                    paragraphs = activeParagraphs,
-                    paraIndex = paraIdx,
-                    validVieNeuNames = validVieNeuNames
+
+                val attributedSegments = StoryCharacterScanner.attributeParagraphSegments(
+                    paragraph = spokenPara,
+                    previousParagraph = activeParagraphs.getOrNull(paraIdx - 1),
+                    characters = activeScannedCharacters,
+                    conversationTracker = conversationTracker
                 )
 
-                val segments = if (paraVieNeuVoice != narratorVieNeuVoice) {
-                    StoryCharacterScanner.splitParagraphNarrationAndDialogue(spokenPara)
-                } else {
-                    emptyList()
+                // Ánh xạ từng phân khúc thoại/dẫn truyện sang giọng VieNeu và gộp các khúc liền kề cùng giọng
+                val collapsedSegments = ArrayList<ResolvedVieNeuVoiceSegment>(attributedSegments.size)
+                for (seg in attributedSegments) {
+                    val (segVoice, segSpeaker) = resolveVieNeuVoiceForSegment(
+                        segment = seg,
+                        narratorVoice = narratorVieNeuVoice,
+                        validVieNeuNames = validVieNeuNames
+                    )
+                    val prev = collapsedSegments.lastOrNull()
+                    if (prev != null &&
+                        prev.voiceName == segVoice &&
+                        prev.speakerLabel == segSpeaker &&
+                        prev.endCharOffset == seg.startCharOffset
+                    ) {
+                        collapsedSegments[collapsedSegments.lastIndex] = prev.copy(endCharOffset = seg.endCharOffset)
+                    } else {
+                        collapsedSegments.add(
+                            ResolvedVieNeuVoiceSegment(
+                                startCharOffset = seg.startCharOffset,
+                                endCharOffset = seg.endCharOffset,
+                                voiceName = segVoice,
+                                speakerLabel = segSpeaker
+                            )
+                        )
+                    }
                 }
-                val hasMixedNarrationAndDialogue = segments.size > 1 &&
-                    segments.any { !it.isDialogue } &&
-                    segments.any { it.isDialogue }
 
-                if (hasMixedNarrationAndDialogue) {
-                    val activeSegments = segments.filter { it.endCharOffset > paraCharOffset }
+                val hasMultipleVoiceSegments = collapsedSegments.size > 1 &&
+                    collapsedSegments.any { it.voiceName != narratorVieNeuVoice }
+
+                if (hasMultipleVoiceSegments) {
+                    val activeSegments = collapsedSegments.filter { it.endCharOffset > paraCharOffset }
                     activeSegments.forEachIndexed { segIdx, seg ->
                         val segStart = seg.startCharOffset.coerceAtLeast(paraCharOffset)
                         val segEnd = seg.endCharOffset.coerceAtMost(spokenPara.length)
@@ -1105,8 +1152,6 @@ class BookAudioPlaybackService : Service() {
                             startCharOffset = segStart
                         )
                         if (segPlan.sentenceTexts.isEmpty() || segPlan.phrases.isEmpty()) return@forEachIndexed
-                        val segVoice = if (seg.isDialogue) paraVieNeuVoice else narratorVieNeuVoice
-                        val segLabel = if (seg.isDialogue) (paraSpeakerLabel ?: paraVieNeuVoice) else narratorVieNeuVoice
                         chapterQueue.add(
                             VieNeuNanoStreamPlayer.ChapterParagraphItem(
                                 paragraphIndex = paraIdx,
@@ -1115,14 +1160,17 @@ class BookAudioPlaybackService : Service() {
                                 paragraphCharOffset = segStart,
                                 segmentEndCharOffset = segEnd,
                                 isFinalSegmentOfParagraph = (segIdx == activeSegments.lastIndex),
-                                voiceName = segVoice,
-                                speakerLabel = segLabel,
+                                voiceName = seg.voiceName,
+                                speakerLabel = seg.speakerLabel ?: seg.voiceName,
                                 speed = baseVieNeuSpeed,
                                 fullParagraphText = spokenPara
                             )
                         )
                     }
                 } else {
+                    val singleSeg = collapsedSegments.firstOrNull()
+                    val singleVoice = singleSeg?.voiceName ?: narratorVieNeuVoice
+                    val singleLabel = singleSeg?.speakerLabel ?: singleVoice
                     chapterQueue.add(
                         VieNeuNanoStreamPlayer.ChapterParagraphItem(
                             paragraphIndex = paraIdx,
@@ -1135,8 +1183,8 @@ class BookAudioPlaybackService : Service() {
                             paragraphCharOffset = paraCharOffset,
                             segmentEndCharOffset = -1,
                             isFinalSegmentOfParagraph = true,
-                            voiceName = paraVieNeuVoice,
-                            speakerLabel = paraSpeakerLabel ?: paraVieNeuVoice,
+                            voiceName = singleVoice,
+                            speakerLabel = singleLabel,
                             speed = baseVieNeuSpeed,
                             fullParagraphText = spokenPara
                         )
@@ -1353,8 +1401,46 @@ class BookAudioPlaybackService : Service() {
         // CHẾ ĐỘ GIỌNG HỆ THỐNG (ANDROID TTS OFFLINE) — KHÓA CHẶT 1 ENGINE DUY NHẤT
         // =====================================================================
         val sysEngine = engine ?: return
-        val (targetProfile, speakerName) = resolveSystemVoiceForParagraph(activeParagraphs, targetIdx)
-        val isCharacterOverride = speakerName != null
+        val sysConversationTracker = StoryCharacterScanner.buildConversationTrackerUpTo(
+            paragraphs = activeParagraphs,
+            targetParaIndex = targetIdx,
+            characters = activeScannedCharacters
+        )
+        val sysAttributedSegments = StoryCharacterScanner.attributeParagraphSegments(
+            paragraph = targetFullDisplayText,
+            previousParagraph = activeParagraphs.getOrNull(targetIdx - 1),
+            characters = activeScannedCharacters,
+            conversationTracker = sysConversationTracker
+        )
+        val sysResolvedSegments = ArrayList<ResolvedSystemVoiceSegment>(sysAttributedSegments.size)
+        for (seg in sysAttributedSegments) {
+            val (segProfile, segSpeaker) = resolveSystemVoiceForSegment(seg)
+            val segIsChar = segSpeaker != null
+            val prev = sysResolvedSegments.lastOrNull()
+            if (prev != null &&
+                prev.profile == segProfile &&
+                prev.isCharacterOverride == segIsChar &&
+                prev.speakerName == segSpeaker &&
+                prev.endCharOffset == seg.startCharOffset
+            ) {
+                sysResolvedSegments[sysResolvedSegments.lastIndex] = prev.copy(endCharOffset = seg.endCharOffset)
+            } else {
+                sysResolvedSegments.add(
+                    ResolvedSystemVoiceSegment(
+                        startCharOffset = seg.startCharOffset,
+                        endCharOffset = seg.endCharOffset,
+                        profile = segProfile,
+                        speakerName = segSpeaker,
+                        isCharacterOverride = segIsChar
+                    )
+                )
+            }
+        }
+        val activeSysSegments = sysResolvedSegments.filter { it.endCharOffset > effectiveStartCharOffset }
+        val firstSysSegment = activeSysSegments.firstOrNull()
+        val targetProfile = firstSysSegment?.profile ?: activePrefs.voiceProfile
+        val speakerName = firstSysSegment?.speakerName
+        val isCharacterOverride = firstSysSegment?.isCharacterOverride == true
 
         val generation = reuseGeneration ?: run {
             activeParagraphGeneration += 1L
@@ -1410,7 +1496,8 @@ class BookAudioPlaybackService : Service() {
             pauseMs = activePrefs.sentencePauseMs.toLong(),
             idPrefix = "para_${generation}_${activeChapterIndex}_$targetIdx",
             fallbackProfile = targetProfile,
-            isCharacterOverride = isCharacterOverride
+            isCharacterOverride = isCharacterOverride,
+            voiceSegments = activeSysSegments
         )
     }
 
@@ -1500,170 +1587,223 @@ class BookAudioPlaybackService : Service() {
         idPrefix: String,
         fallbackProfile: ReaderVoiceProfile,
         isCharacterOverride: Boolean,
-        applyPronunciationRules: Boolean = true
+        applyPronunciationRules: Boolean = true,
+        voiceSegments: List<ResolvedSystemVoiceSegment> = emptyList()
     ) {
         if (sentences.isEmpty()) return
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
 
-        val requestedSystemVoice = if (!isCharacterOverride) activePrefs.selectedSystemVoiceName else null
-        val activeViVoice = pickBestOfflineVietnameseVoice(
-            voices = cachedOfflineViVoices,
-            profile = fallbackProfile,
-            preferredSystemVoiceName = requestedSystemVoice
-        )
-        val matchedEnVoice = pickBestOfflineEnglishVoice(
-            voices = cachedOfflineEnVoices,
-            profile = fallbackProfile
-        )
         val pronunciationWindow = if (applyPronunciationRules) {
             PronunciationDictionaryManager.createWindowForBook(applicationContext, activeBookId)
         } else {
             null
         }
-        val activeSpeechRate = activePrefs.resolvePlaybackRate(fallbackProfile, isCharacterOverride)
-
-        // Lập kế hoạch phân tách cụm ngữ nghĩa 3 cấp ánh xạ sẵn chỉ số từ gốc
         val sourceText = displayParagraphText.ifBlank { sentences.joinToString(" ") }
-        val semanticPlan = VietnameseSemanticPhraser.planParagraph(
-            fullParagraphText = sourceText,
-            startCharOffset = if (displayParagraphText.isNotBlank()) initialSearchCharOffset else 0
-        )
-        val phrasesToQueue = if (semanticPlan.phrases.isNotEmpty()) {
-            semanticPlan.phrases.filter { it.sentenceIndex >= sentenceIndexOffset }
-                .ifEmpty { semanticPlan.phrases }
+        val hasMultiVoiceSegments = voiceSegments.size > 1 &&
+            displayParagraphText.isNotBlank() &&
+            voiceSegments.any { it.isCharacterOverride }
+
+        val segmentsToRun: List<ResolvedSystemVoiceSegment> = if (hasMultiVoiceSegments) {
+            voiceSegments
         } else {
-            emptyList()
+            val singleSpeaker = voiceSegments.firstOrNull()?.speakerName
+                ?: if (isCharacterOverride) activeSpeakerName else null
+            listOf(
+                ResolvedSystemVoiceSegment(
+                    startCharOffset = if (displayParagraphText.isNotBlank()) initialSearchCharOffset else 0,
+                    endCharOffset = sourceText.length,
+                    profile = fallbackProfile,
+                    speakerName = singleSpeaker,
+                    isCharacterOverride = isCharacterOverride
+                )
+            )
         }
 
         var lastUttId = ""
         var enqueuedFirstUtterance = false
         var currentVoiceIsEnglish = false
+        var lastActiveViVoice: Voice? = null
 
         try {
-            val phrasesBySentence = phrasesToQueue.groupBy { it.sentenceIndex }
-            val sentenceKeys = phrasesBySentence.keys.sorted()
-
             var phraseCounter = 0
-            for (sentIdx in sentenceKeys) {
-                val sentencePhrases = phrasesBySentence[sentIdx].orEmpty()
-                if (sentencePhrases.isEmpty()) continue
+            segmentsToRun.forEachIndexed { segIdx, seg ->
+                val segStart = if (hasMultiVoiceSegments) {
+                    seg.startCharOffset.coerceAtLeast(initialSearchCharOffset)
+                } else {
+                    seg.startCharOffset.coerceAtLeast(0)
+                }
+                val segEnd = seg.endCharOffset.coerceAtMost(sourceText.length)
+                if (segEnd <= segStart) return@forEachIndexed
 
-                // Duy trì bộ đệm RAM 1–2 câu của từ điển "Sửa cách đọc"
-                val resolvedWholeSentence = pronunciationWindow?.consumeWithLookahead(
-                    paragraphIndex = speakingParagraphIndex,
-                    sentences = semanticPlan.sentenceTexts,
-                    sentenceIndex = sentIdx
+                val requestedSystemVoice = if (!seg.isCharacterOverride) activePrefs.selectedSystemVoiceName else null
+                val activeViVoice = pickBestOfflineVietnameseVoice(
+                    voices = cachedOfflineViVoices,
+                    profile = seg.profile,
+                    preferredSystemVoiceName = requestedSystemVoice
                 )
+                val matchedEnVoice = pickBestOfflineEnglishVoice(
+                    voices = cachedOfflineEnVoices,
+                    profile = seg.profile
+                )
+                val activeSpeechRate = activePrefs.resolvePlaybackRate(seg.profile, seg.isCharacterOverride)
+                lastActiveViVoice = activeViVoice
 
-                sentencePhrases.forEachIndexed { subIdx, phrase ->
-                    val spokenPhrase = when {
-                        pronunciationWindow == null || !pronunciationWindow.hasRules -> phrase.displayText
-                        sentencePhrases.size == 1 && !resolvedWholeSentence.isNullOrBlank() -> resolvedWholeSentence
-                        else -> pronunciationWindow.applyToSentence(phrase.displayText)
+                if (hasMultiVoiceSegments) {
+                    applyVoiceConfiguration(
+                        engine = engine,
+                        profile = seg.profile,
+                        isCharacterOverride = seg.isCharacterOverride,
+                        pitchOverride = null,
+                        force = true
+                    )
+                    currentVoiceIsEnglish = false
+                }
+
+                val semanticPlan = VietnameseSemanticPhraser.planParagraph(
+                    fullParagraphText = if (hasMultiVoiceSegments) sourceText.substring(0, segEnd) else sourceText,
+                    startCharOffset = segStart
+                )
+                val phrasesToQueue = if (semanticPlan.phrases.isNotEmpty()) {
+                    if (hasMultiVoiceSegments) {
+                        semanticPlan.phrases
+                    } else {
+                        semanticPlan.phrases.filter { it.sentenceIndex >= sentenceIndexOffset }
+                            .ifEmpty { semanticPlan.phrases }
                     }
-                    if (spokenPhrase.isBlank()) return@forEachIndexed
+                } else {
+                    emptyList()
+                }
+                if (phrasesToQueue.isEmpty()) return@forEachIndexed
 
-                    val ttsSpoken = VietnameseSemanticPhraser.applyInternalPitchDropHintForTts(
-                        normalizedTtsText = VietnameseTtsTextNormalizer.normalizeForTts(spokenPhrase, applicationContext),
-                        pauseTier = phrase.pauseTier
-                    ).ifBlank { spokenPhrase }
+                val phrasesBySentence = phrasesToQueue.groupBy { it.sentenceIndex }
+                val sentenceKeys = phrasesBySentence.keys.sorted()
 
-                    val uttMeta = UtteranceWordMeta(
-                        sentenceIndex = sentIdx,
-                        sentenceText = phrase.sentenceDisplayText,
-                        sentenceStartInParagraph = phrase.startCharInParagraph,
-                        startWordIndex = phrase.startWordIndex,
-                        endWordIndex = phrase.endWordIndex,
-                        wordSpans = phrase.wordSpans,
-                        speechRate = activeSpeechRate
+                for (sentIdx in sentenceKeys) {
+                    val sentencePhrases = phrasesBySentence[sentIdx].orEmpty()
+                    if (sentencePhrases.isEmpty()) continue
+
+                    val resolvedWholeSentence = pronunciationWindow?.consumeWithLookahead(
+                        paragraphIndex = speakingParagraphIndex,
+                        sentences = semanticPlan.sentenceTexts,
+                        sentenceIndex = sentIdx
                     )
 
-                    val spans = BilingualContextDetector.segmentForSystemTts(ttsSpoken, applicationContext)
-                    val hasEnglishSpan = spans.any { it.language == DetectedLanguage.EN }
-                    val idxTag = "${sentIdx}_$subIdx"
-
-                    if (!hasEnglishSpan) {
-                        if (currentVoiceIsEnglish) {
-                            restoreVietnameseVoice(engine, activeViVoice)
-                            currentVoiceIsEnglish = false
+                    sentencePhrases.forEachIndexed { subIdx, phrase ->
+                        val spokenPhrase = when {
+                            pronunciationWindow == null || !pronunciationWindow.hasRules -> phrase.displayText
+                            sentencePhrases.size == 1 && !resolvedWholeSentence.isNullOrBlank() -> resolvedWholeSentence
+                            else -> pronunciationWindow.applyToSentence(phrase.displayText)
                         }
-                        val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                        val uttId = "${idPrefix}_s$idxTag"
-                        lastUttId = uttId
-                        utteranceSentenceMap[uttId] = uttMeta
-                        val cleanSentence = spans.firstOrNull()?.text ?: ttsSpoken
-                        val status = runCatching {
-                            engine.speak(cleanSentence, queueMode, params, uttId)
-                        }.getOrDefault(TextToSpeech.ERROR)
-                        enqueuedFirstUtterance = true
+                        if (spokenPhrase.isBlank()) return@forEachIndexed
 
-                        if (status != TextToSpeech.SUCCESS && phraseCounter == 0) {
-                            runCatching {
-                                val langRes = engine.setLanguage(Locale("vi", "VN"))
-                                if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                                    engine.language = Locale.getDefault()
-                                }
-                                engine.setPitch(activePrefs.resolvePlaybackPitch(fallbackProfile, isCharacterOverride))
-                                engine.setSpeechRate(activePrefs.resolvePlaybackRate(fallbackProfile, isCharacterOverride))
-                                engine.speak(cleanSentence, TextToSpeech.QUEUE_FLUSH, params, uttId)
-                            }
-                        }
-                    } else if (matchedEnVoice != null) {
-                        spans.forEachIndexed { spanIdx, span ->
-                            val wantEnglish = span.language == DetectedLanguage.EN
-                            if (wantEnglish && !currentVoiceIsEnglish) {
-                                runCatching { engine.voice = matchedEnVoice }
-                                currentVoiceIsEnglish = true
-                            } else if (!wantEnglish && currentVoiceIsEnglish) {
+                        val ttsSpoken = VietnameseSemanticPhraser.applyInternalPitchDropHintForTts(
+                            normalizedTtsText = VietnameseTtsTextNormalizer.normalizeForTts(spokenPhrase, applicationContext),
+                            pauseTier = phrase.pauseTier
+                        ).ifBlank { spokenPhrase }
+
+                        val uttMeta = UtteranceWordMeta(
+                            sentenceIndex = sentIdx,
+                            sentenceText = phrase.sentenceDisplayText,
+                            sentenceStartInParagraph = phrase.startCharInParagraph,
+                            startWordIndex = phrase.startWordIndex,
+                            endWordIndex = phrase.endWordIndex,
+                            wordSpans = phrase.wordSpans,
+                            speechRate = activeSpeechRate,
+                            speakerName = seg.speakerName
+                        )
+
+                        val spans = BilingualContextDetector.segmentForSystemTts(ttsSpoken, applicationContext)
+                        val hasEnglishSpan = spans.any { it.language == DetectedLanguage.EN }
+                        val idxTag = if (hasMultiVoiceSegments) "g${segIdx}_${sentIdx}_$subIdx" else "${sentIdx}_$subIdx"
+
+                        if (!hasEnglishSpan) {
+                            if (currentVoiceIsEnglish) {
                                 restoreVietnameseVoice(engine, activeViVoice)
                                 currentVoiceIsEnglish = false
                             }
                             val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                            val uttId = "${idPrefix}_s${idxTag}_p$spanIdx"
+                            val uttId = "${idPrefix}_s$idxTag"
+                            lastUttId = uttId
+                            utteranceSentenceMap[uttId] = uttMeta
+                            val cleanSentence = spans.firstOrNull()?.text ?: ttsSpoken
+                            val status = runCatching {
+                                engine.speak(cleanSentence, queueMode, params, uttId)
+                            }.getOrDefault(TextToSpeech.ERROR)
+                            enqueuedFirstUtterance = true
+
+                            if (status != TextToSpeech.SUCCESS && phraseCounter == 0) {
+                                runCatching {
+                                    val langRes = engine.setLanguage(Locale("vi", "VN"))
+                                    if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                        engine.language = Locale.getDefault()
+                                    }
+                                    engine.setPitch(activePrefs.resolvePlaybackPitch(seg.profile, seg.isCharacterOverride))
+                                    engine.setSpeechRate(activePrefs.resolvePlaybackRate(seg.profile, seg.isCharacterOverride))
+                                    engine.speak(cleanSentence, TextToSpeech.QUEUE_FLUSH, params, uttId)
+                                }
+                            }
+                        } else if (matchedEnVoice != null) {
+                            spans.forEachIndexed { spanIdx, span ->
+                                val wantEnglish = span.language == DetectedLanguage.EN
+                                if (wantEnglish && !currentVoiceIsEnglish) {
+                                    runCatching { engine.voice = matchedEnVoice }
+                                    currentVoiceIsEnglish = true
+                                } else if (!wantEnglish && currentVoiceIsEnglish) {
+                                    restoreVietnameseVoice(engine, activeViVoice)
+                                    currentVoiceIsEnglish = false
+                                }
+                                val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                                val uttId = "${idPrefix}_s${idxTag}_p$spanIdx"
+                                lastUttId = uttId
+                                utteranceSentenceMap[uttId] = uttMeta
+                                runCatching {
+                                    engine.speak(span.text, queueMode, params, uttId)
+                                }
+                                enqueuedFirstUtterance = true
+                            }
+                        } else {
+                            if (currentVoiceIsEnglish) {
+                                restoreVietnameseVoice(engine, activeViVoice)
+                                currentVoiceIsEnglish = false
+                            }
+                            val adaptedSentence = spans.joinToString(" ") { span ->
+                                if (span.language == DetectedLanguage.EN) {
+                                    BilingualContextDetector.transliterateEnglishSpanToVietnamese(span.text, applicationContext)
+                                } else {
+                                    span.text
+                                }
+                            }.replace(Regex("\\s+([,.!?;:])"), "$1").trim()
+
+                            val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                            val uttId = "${idPrefix}_s$idxTag"
                             lastUttId = uttId
                             utteranceSentenceMap[uttId] = uttMeta
                             runCatching {
-                                engine.speak(span.text, queueMode, params, uttId)
+                                engine.speak(adaptedSentence.ifBlank { ttsSpoken }, queueMode, params, uttId)
                             }
                             enqueuedFirstUtterance = true
                         }
-                    } else {
-                        if (currentVoiceIsEnglish) {
-                            restoreVietnameseVoice(engine, activeViVoice)
-                            currentVoiceIsEnglish = false
-                        }
-                        val adaptedSentence = spans.joinToString(" ") { span ->
-                            if (span.language == DetectedLanguage.EN) {
-                                BilingualContextDetector.transliterateEnglishSpanToVietnamese(span.text, applicationContext)
+
+                        // Chèn khoảng lặng phân tầng sau mỗi cụm (trừ cụm cuối cùng của toàn đoạn)
+                        val isLastInSeg = sentIdx == sentenceKeys.last() && subIdx == sentencePhrases.lastIndex
+                        val isLastOverall = segIdx == segmentsToRun.lastIndex && isLastInSeg
+                        if (!isLastOverall) {
+                            val silenceMs = if (isLastInSeg && hasMultiVoiceSegments) {
+                                PhrasePauseTier.CLAUSE_PAUSE.pauseMs.toLong()
                             } else {
-                                span.text
+                                phrase.pauseAfterMs.toLong()
                             }
-                        }.replace(Regex("\\s+([,.!?;:])"), "$1").trim()
-
-                        val queueMode = if (!enqueuedFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                        val uttId = "${idPrefix}_s$idxTag"
-                        lastUttId = uttId
-                        utteranceSentenceMap[uttId] = uttMeta
-                        runCatching {
-                            engine.speak(adaptedSentence.ifBlank { ttsSpoken }, queueMode, params, uttId)
-                        }
-                        enqueuedFirstUtterance = true
-                    }
-
-                    // Chèn khoảng lặng phân tầng (140ms Cấp 3 / 280ms Cấp 2 / 550ms Cấp 1) sau mỗi cụm (trừ cụm cuối đoạn)
-                    val isLastOverall = sentIdx == sentenceKeys.last() && subIdx == sentencePhrases.lastIndex
-                    if (!isLastOverall) {
-                        val silenceMs = phrase.pauseAfterMs.toLong()
-                        if (silenceMs > 0L) {
-                            val silenceId = "${idPrefix}_pause_$idxTag"
-                            runCatching {
-                                engine.playSilentUtterance(silenceMs, TextToSpeech.QUEUE_ADD, silenceId)
+                            if (silenceMs > 0L) {
+                                val silenceId = "${idPrefix}_pause_$idxTag"
+                                runCatching {
+                                    engine.playSilentUtterance(silenceMs, TextToSpeech.QUEUE_ADD, silenceId)
+                                }
                             }
                         }
+                        phraseCounter++
                     }
-                    phraseCounter++
                 }
             }
         } finally {
@@ -1671,7 +1811,7 @@ class BookAudioPlaybackService : Service() {
         }
 
         if (currentVoiceIsEnglish) {
-            restoreVietnameseVoice(engine, activeViVoice)
+            restoreVietnameseVoice(engine, lastActiveViVoice)
         }
         paragraphFinalUtteranceId = lastUttId
     }
@@ -2110,16 +2250,17 @@ class BookAudioPlaybackService : Service() {
      * - Bật Phần 1, tắt Phần 2: thoại nhân vật nam nói giọng nam, thoại nhân vật nữ nói giọng nữ.
      * - Tắt Phần 1, bật Phần 2: bình thường giọng dẫn truyện, chỉ đến lời nhân vật đã cài đặt giọng mới đổi giọng nhân vật đó.
      * - Bật cả Phần 1 & Phần 2: ưu tiên giọng riêng nhân vật (Phần 2), chưa cài thì rơi về giọng Nam/Nữ mặc định (Phần 1).
+     * - Mọi phân khúc `isDialogue = false` (dẫn truyện) TUYỆT ĐỐI giữ giọng dẫn truyện chính.
      */
-    private fun resolveVieNeuVoiceForParagraph(
-        paragraphs: List<String>,
-        paraIndex: Int,
+    private fun resolveVieNeuVoiceForSegment(
+        segment: AttributedVoiceSegment,
+        narratorVoice: String,
         validVieNeuNames: Set<String>
     ): Pair<String, String?> {
-        val narratorVoice = activePrefs.activeVieNeuVoiceName
+        if (!segment.isDialogue) return narratorVoice to null
         val part1Enabled = activeCastingConfig.part1GenderVoicesEnabled
         val part2Enabled = activeCastingConfig.part2CharacterVoicesEnabled
-        if (!activePrefs.characterVoicesEnabled || (!part1Enabled && !part2Enabled) || paraIndex !in paragraphs.indices) {
+        if (!activePrefs.characterVoicesEnabled || (!part1Enabled && !part2Enabled)) {
             return narratorVoice to null
         }
 
@@ -2138,18 +2279,7 @@ class BookAudioPlaybackService : Service() {
             ?: pickValidVieNeu(activePrefs.defaultFemaleVoiceId)
             ?: narratorVoice
 
-        val attribution = StoryCharacterScanner.detectDialogueSpeakerAndGender(
-            paragraph = paragraphs[paraIndex],
-            previousParagraph = paragraphs.getOrNull(paraIndex - 1),
-            characters = activeScannedCharacters
-        )
-
-        // Tuyệt đối giữ giọng dẫn truyện chính cho toàn bộ đoạn kể chuyện không phải thoại nhân vật
-        if (!attribution.isDialogue) {
-            return narratorVoice to null
-        }
-
-        val charName = attribution.characterName
+        val charName = segment.characterName
         if (charName != null) {
             if (part2Enabled) {
                 val explicitVoice = pickValidVieNeu(activeCastingConfig.characterVoiceIds[charName])
@@ -2158,7 +2288,7 @@ class BookAudioPlaybackService : Service() {
                 }
             }
             if (part1Enabled) {
-                return when (attribution.gender) {
+                return when (segment.gender) {
                     CharacterGender.MALE -> maleDefault to charName
                     CharacterGender.FEMALE -> femaleDefault to charName
                     CharacterGender.UNKNOWN -> narratorVoice to null
@@ -2168,27 +2298,26 @@ class BookAudioPlaybackService : Service() {
         }
 
         if (part1Enabled) {
-            return when (attribution.gender) {
+            return when (segment.gender) {
                 CharacterGender.MALE -> maleDefault to "Thoại Nam"
                 CharacterGender.FEMALE -> femaleDefault to "Thoại Nữ"
                 CharacterGender.UNKNOWN -> narratorVoice to null
             }
         }
-
         return narratorVoice to null
     }
 
     /**
-     * Phân vai cho Engine TTS Hệ thống: chỉ sử dụng các hồ sơ [ReaderVoiceProfile] của Hệ thống.
-     * Tuân thủ cùng quy tắc bật/tắt độc lập Phần 1 (Nam/Nữ) và Phần 2 (Nhân vật đã cài đặt).
+     * Ánh xạ một phân khúc [AttributedVoiceSegment] sang hồ sơ giọng Hệ thống:
+     * - Mọi phân khúc `isDialogue = false` (dẫn truyện) TUYỆT ĐỐI giữ giọng dẫn truyện chính.
      */
-    private fun resolveSystemVoiceForParagraph(
-        paragraphs: List<String>,
-        paraIndex: Int
+    private fun resolveSystemVoiceForSegment(
+        segment: AttributedVoiceSegment
     ): Pair<ReaderVoiceProfile, String?> {
+        if (!segment.isDialogue) return activePrefs.voiceProfile to null
         val part1Enabled = activeCastingConfig.part1GenderVoicesEnabled
         val part2Enabled = activeCastingConfig.part2CharacterVoicesEnabled
-        if (!activePrefs.characterVoicesEnabled || (!part1Enabled && !part2Enabled) || paraIndex !in paragraphs.indices) {
+        if (!activePrefs.characterVoicesEnabled || (!part1Enabled && !part2Enabled)) {
             return activePrefs.voiceProfile to null
         }
 
@@ -2203,18 +2332,7 @@ class BookAudioPlaybackService : Service() {
             }
         )
 
-        val attribution = StoryCharacterScanner.detectDialogueSpeakerAndGender(
-            paragraph = paragraphs[paraIndex],
-            previousParagraph = paragraphs.getOrNull(paraIndex - 1),
-            characters = activeScannedCharacters
-        )
-
-        // Tuyệt đối giữ giọng dẫn truyện chính cho toàn bộ đoạn kể chuyện không phải thoại nhân vật
-        if (!attribution.isDialogue) {
-            return activePrefs.voiceProfile to null
-        }
-
-        val charName = attribution.characterName
+        val charName = segment.characterName
         if (charName != null) {
             if (part2Enabled) {
                 val explicitKey = activeCastingConfig.characterVoiceIds[charName]
@@ -2223,7 +2341,7 @@ class BookAudioPlaybackService : Service() {
                 }
             }
             if (part1Enabled) {
-                return when (attribution.gender) {
+                return when (segment.gender) {
                     CharacterGender.MALE -> maleDefault to charName
                     CharacterGender.FEMALE -> femaleDefault to charName
                     CharacterGender.UNKNOWN -> activePrefs.voiceProfile to null
@@ -2233,14 +2351,43 @@ class BookAudioPlaybackService : Service() {
         }
 
         if (part1Enabled) {
-            return when (attribution.gender) {
+            return when (segment.gender) {
                 CharacterGender.MALE -> maleDefault to "Thoại Nam"
                 CharacterGender.FEMALE -> femaleDefault to "Thoại Nữ"
                 CharacterGender.UNKNOWN -> activePrefs.voiceProfile to null
             }
         }
-
         return activePrefs.voiceProfile to null
+    }
+
+    private fun resolveVieNeuVoiceForParagraph(
+        paragraphs: List<String>,
+        paraIndex: Int,
+        validVieNeuNames: Set<String>
+    ): Pair<String, String?> {
+        val narratorVoice = activePrefs.activeVieNeuVoiceName
+        if (paraIndex !in paragraphs.indices) return narratorVoice to null
+        val segs = StoryCharacterScanner.attributeParagraphSegments(
+            paragraph = paragraphs[paraIndex],
+            previousParagraph = paragraphs.getOrNull(paraIndex - 1),
+            characters = activeScannedCharacters
+        )
+        val firstDial = segs.firstOrNull { it.isDialogue } ?: return narratorVoice to null
+        return resolveVieNeuVoiceForSegment(firstDial, narratorVoice, validVieNeuNames)
+    }
+
+    private fun resolveSystemVoiceForParagraph(
+        paragraphs: List<String>,
+        paraIndex: Int
+    ): Pair<ReaderVoiceProfile, String?> {
+        if (paraIndex !in paragraphs.indices) return activePrefs.voiceProfile to null
+        val segs = StoryCharacterScanner.attributeParagraphSegments(
+            paragraph = paragraphs[paraIndex],
+            previousParagraph = paragraphs.getOrNull(paraIndex - 1),
+            characters = activeScannedCharacters
+        )
+        val firstDial = segs.firstOrNull { it.isDialogue } ?: return activePrefs.voiceProfile to null
+        return resolveSystemVoiceForSegment(firstDial)
     }
 
     private fun applyVoiceConfiguration(

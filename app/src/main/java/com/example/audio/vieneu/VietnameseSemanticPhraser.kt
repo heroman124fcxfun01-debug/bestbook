@@ -16,12 +16,15 @@ import kotlin.math.abs
  * - [PARAGRAPH_END] (Cấp 1 - Chuyển đoạn): Kết thúc đoạn văn trước khi sang đoạn mới (`680 ms`).
  */
 enum class PhrasePauseTier(val pauseMs: Int) {
-    PHRASE_BREATH(140),
-    CLAUSE_PAUSE(280),
+    PHRASE_BREATH(65),
+    CLAUSE_PAUSE(260),
     SENTENCE_END(550),
     PARAGRAPH_END(680);
 
     val needsInternalPitchDropComma: Boolean
+        get() = this == CLAUSE_PAUSE
+
+    val isContinuationClause: Boolean
         get() = this == PHRASE_BREATH || this == CLAUSE_PAUSE
 }
 
@@ -76,9 +79,10 @@ data class ParagraphSemanticPlan(
  */
 object VietnameseSemanticPhraser {
 
-    const val MAX_COMMA_LESS_CLAUSE_WORDS = 12
-    const val MIN_SEMANTIC_PHRASE_WORDS = 5
-    const val TARGET_PHRASE_WORDS = 9
+    const val MAX_COMMA_LESS_CLAUSE_WORDS = 18
+    const val HARD_MAX_COMMA_LESS_CLAUSE_WORDS = 26
+    const val MIN_SEMANTIC_PHRASE_WORDS = 6
+    const val TARGET_PHRASE_WORDS = 12
 
     private val TERMINAL_OR_PAUSE_PUNCT = setOf('.', '!', '?', '…', ';', ':', ',')
     private val CLOSING_WRAP_CHARS = setOf('"', '”', '’', '\'', '»', ')', ']', '}')
@@ -91,41 +95,92 @@ object VietnameseSemanticPhraser {
         "tp", "ts", "ths", "pgs", "gs", "bs", "ks", "cn", "tr"
     )
 
-    // Cụm từ nối nhiều âm tiết: khớp trọn cụm, tuyệt đối không tách giữa cụm
+    // Cụm từ nối / trạng ngữ chuyển ý nhiều âm tiết: khớp trọn cụm, ưu tiên ngắt NGAY TRƯỚC cụm
     private val MULTI_WORD_CONNECTORS: List<List<String>> = listOf(
         listOf("ngay", "lập", "tức"),
+        listOf("bên", "cạnh", "đó"),
+        listOf("rồi", "sau", "đó"),
+        listOf("có", "vẻ", "như"),
         listOf("tuy", "nhiên"),
         listOf("bởi", "vì"),
         listOf("vì", "vậy"),
+        listOf("vì", "thế"),
         listOf("cho", "nên"),
+        listOf("thế", "nhưng"),
+        listOf("nhưng", "mà"),
+        listOf("mặc", "dù"),
+        listOf("cho", "dù"),
+        listOf("dẫu", "cho"),
         listOf("sau", "khi"),
+        listOf("sau", "đó"),
         listOf("trước", "khi"),
         listOf("trong", "lúc"),
-        listOf("đồng", "thời")
+        listOf("trong", "khi"),
+        listOf("khi", "đó"),
+        listOf("lúc", "này"),
+        listOf("đồng", "thời"),
+        listOf("ngoài", "ra"),
+        listOf("hơn", "nữa"),
+        listOf("trái", "lại"),
+        listOf("ngược", "lại"),
+        listOf("thế", "là"),
+        listOf("vậy", "là"),
+        listOf("dường", "như")
     )
 
-    // Từ nối / giới từ chuyển ý 1 âm tiết ưu tiên ngắt hơi ngay phía trước
+    // Từ nối / liên từ 1 âm tiết ưu tiên ngắt hơi ngay phía trước
     private val SINGLE_WORD_CONNECTORS = setOf(
-        "nhưng", "nếu", "khi", "để", "mà", "rằng", "thì", "còn"
+        "nhưng", "nếu", "khi", "để", "mà", "rằng", "thì", "còn", "rồi", "nên", "tuy", "dù"
     )
 
-    // Hư từ / lượng từ / giới từ phụ thuộc đứng trước cụm danh từ - động từ: không nên để rơi ở cuối cụm trái
-    private val NON_TRAILING_WORDS = setOf(
-        "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười", "trăm", "nghìn", "vạn", "triệu",
-        "những", "các", "mỗi", "mọi", "cả", "toàn", "vài", "nhiều", "ít", "mấy", "chút", "bất",
-        "cái", "con", "chiếc", "bức", "tấm", "người", "kẻ", "đứa", "sự", "việc", "cuộc", "nỗi", "niềm",
-        "có", "không", "chưa", "chẳng", "đã", "đang", "sẽ", "vẫn", "cũng", "chỉ", "mới", "lại",
-        "rất", "quá", "hơi", "khá", "càng", "thật", "vô", "cực", "siêu", "đều",
+    // Giới từ mở đầu cụm trạng ngữ dài (chỉ thưởng nhẹ nếu vế trước đã đủ dài và sạch)
+    private val CLAUSE_OPENER_PREPOSITIONS = setOf(
+        "trong", "trên", "dưới", "tại", "giữa", "bên", "ngoài", "theo", "bằng"
+    )
+
+    // Cụm đại từ / danh từ chỉ người / loại từ: TUYỆT ĐỐI không tách rời với định ngữ đứng ngay sau
+    // (VD: "cô bé", "cậu bé", "chị ấy", "anh ta", "cô gái", "đứa trẻ", "ông lão", "người đó")
+    private val PERSON_CLASSIFIER_HEADS = setOf(
+        "cô", "anh", "chị", "em", "ông", "bà", "cậu", "chú", "bác", "dì", "mợ", "thím",
+        "cháu", "con", "đứa", "thằng", "gã", "hắn", "nàng", "chàng", "lão", "tiểu", "đại",
+        "sư", "vị", "kẻ", "người", "tên", "bọn", "đám", "lũ", "chàng", "thiếu", "thanh",
+        "nữ", "nam", "công", "hoàng", "vương", "thái", "tiên", "đạo", "thị", "a"
+    )
+
+    private val PERSON_MODIFIER_TAILS = setOf(
+        "bé", "gái", "trai", "nhỏ", "lớn", "trẻ", "già", "lão", "cụ", "nương", "tử", "nhân",
+        "sinh", "hiệp", "đồng", "nhi", "ấy", "này", "đó", "kia", "ta", "nọ", "đây", "đấy",
+        "mình", "huynh", "đệ", "tỷ", "tỉ", "muội", "ca", "thư", "gia", "niên", "nữ", "tỳ",
+        "hoàn", "trưởng", "bối", "phụ", "mẫu", "quân", "chúa", "hậu", "phi", "đàn", "bạn"
+    )
+
+    // Chuỗi phó từ / thì / thể / phủ định / tình thái gắn chặt với động từ đứng ngay sau
+    // (VD: "cũng đã làm", "vẫn đang đi", "không thể tin", "vừa mới đến", "chưa từng thấy")
+    private val AUXILIARY_AND_ADVERB_CHAIN = setOf(
+        "cũng", "vẫn", "đều", "chỉ", "cứ", "lại", "còn", "mới", "vừa", "vốn", "luôn",
+        "liền", "bỗng", "chợt", "không", "chẳng", "chả", "chưa", "đừng", "chớ", "hãy",
+        "phải", "cần", "nên", "muốn", "định", "toan", "dám", "thể", "có", "đã", "đang",
+        "sẽ", "từng", "được", "bị", "sắp", "rất", "quá", "hơi", "khá", "càng", "thật",
+        "cực", "vô", "siêu", "hoàn", "toàn", "hết", "thường", "đột", "nhanh", "khẽ", "vội"
+    )
+
+    // Giới từ / lượng từ / từ sở hữu / loại từ bắt buộc gắn với danh từ liền sau
+    // (VD: "trong những việc", "của cô bé", "một chiếc áo", "với ánh mắt")
+    private val PREPOSITION_AND_DETERMINER_HEADS = setOf(
+        "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười", "trăm", "nghìn", "ngàn", "vạn", "triệu",
+        "những", "các", "mỗi", "mọi", "cả", "toàn", "vài", "nhiều", "ít", "mấy", "chút", "bất", "hàng",
+        "cái", "con", "chiếc", "bức", "tấm", "quyển", "cuốn", "ngôi", "tòa", "ngọn", "cánh", "đôi", "mảnh", "giọt",
+        "sự", "việc", "cuộc", "nỗi", "niềm", "trận", "cơn", "luồng", "tiếng", "ánh", "bóng", "vẻ", "nét",
         "của", "cho", "với", "về", "từ", "trong", "ngoài", "trên", "dưới", "giữa", "bên", "tại", "ở",
-        "bằng", "theo", "như", "bởi", "do", "vì", "tuy", "dù", "lúc", "nên", "và", "hoặc", "hay", "là",
-        "nhưng", "nếu", "khi", "để", "mà", "rằng", "thì", "còn", "ngay", "sau", "trước", "đồng"
+        "bằng", "theo", "như", "bởi", "do", "vì", "tuy", "dù", "lúc", "và", "hoặc", "hay", "là",
+        "nhưng", "nếu", "khi", "để", "mà", "rằng", "thì", "ngay", "sau", "trước", "đồng", "tới", "đến", "sang"
     )
 
-    // Từ định vị / bổ ngữ bám chặt từ đứng trước: không nên để mở đầu cụm phải
+    // Từ định vị / bổ ngữ bám chặt từ đứng trước: tuyệt đối không để rơi mở đầu cụm phải
     private val NON_LEADING_WORDS = setOf(
-        "này", "đó", "ấy", "kia", "đây", "đấy", "nào", "đâu", "sao", "gì",
-        "lắm", "quá", "nữa", "thêm", "luôn", "nhé", "nhỉ", "chứ", "ạ", "à", "ơi", "vậy", "thế",
-        "ra", "vào", "lên", "xuống", "đi", "lại", "qua", "xong", "mất", "được", "hơn", "nhất"
+        "này", "đó", "ấy", "kia", "đây", "đấy", "nọ", "nào", "đâu", "sao", "gì",
+        "bé", "gái", "trai", "lắm", "quá", "nữa", "thêm", "luôn", "nhé", "nhỉ", "chứ", "ạ", "à", "ơi", "vậy", "thế",
+        "ra", "vào", "lên", "xuống", "đi", "lại", "qua", "xong", "mất", "được", "hơn", "nhất", "lên", "nhau"
     )
 
     /**
@@ -261,7 +316,7 @@ object VietnameseSemanticPhraser {
     ): String {
         val trimmed = normalizedTtsText.trim()
         if (trimmed.isEmpty()) return ""
-        if (!pauseTier.needsInternalPitchDropComma) return trimmed
+        if (!pauseTier.isContinuationClause) return trimmed
 
         // Bỏ dấu chấm cưỡng bức nếu normalizer từng gắn vào vế giữa câu không có dấu kết câu gốc
         val withoutForcedPeriod = if (trimmed.endsWith('.') && !trimmed.endsWith("...")) {
@@ -270,6 +325,10 @@ object VietnameseSemanticPhraser {
             trimmed
         }
         if (withoutForcedPeriod.isEmpty()) return trimmed
+
+        // Chỉ mồi dấu phẩy `,` cho ranh giới vế câu Cấp 2 thật (dấu phẩy/gạch ngang gốc).
+        // Tuyệt đối KHÔNG nhét dấu phẩy giả vào điểm lấy hơi mềm Cấp 3 (PHRASE_BREATH) để tránh tụt ngữ điệu vô lý.
+        if (!pauseTier.needsInternalPitchDropComma) return withoutForcedPeriod
 
         val lastSignificant = withoutForcedPeriod.trimEnd { it in CLOSING_WRAP_CHARS }.lastOrNull()
         return if (lastSignificant != null && lastSignificant in TERMINAL_OR_PAUSE_PUNCT) {
@@ -283,7 +342,7 @@ object VietnameseSemanticPhraser {
      * Chuẩn bị chuỗi đầu vào TTS cho VieNeu-TTS từ một [SemanticPhraseChunk]:
      * 1. Giữ nguyên kết quả "Sửa cách đọc" (truyền qua [spokenBeforeNormalize]).
      * 2. Chuẩn hóa văn bản bằng [VieNeuTextNormalizer.normalize] với cờ `continuationClause` theo cấp ngắt.
-     * 3. Gắn mồi dấu phẩy `,` nội bộ cho Cấp 2 / Cấp 3 nếu chưa có dấu ngắt nghỉ.
+     * 3. Chỉ gắn mồi dấu phẩy `,` nội bộ cho Cấp 2 (vế có dấu ngắt thật), giữ liền ngữ điệu cho Cấp 3.
      */
     fun buildVieNeuTtsInput(
         spokenBeforeNormalize: String,
@@ -293,9 +352,8 @@ object VietnameseSemanticPhraser {
         val raw = spokenBeforeNormalize.trim()
         if (raw.isEmpty()) return ""
 
-        val isContinuation = pauseTier.needsInternalPitchDropComma
-        // Nếu là cụm Cấp 2/3 chưa có dấu ngắt nghỉ ở cuối, gắn mồi phẩy nội bộ trước khi chuẩn hóa
-        val preHinted = if (isContinuation) {
+        val isContinuation = pauseTier.isContinuationClause
+        val preHinted = if (pauseTier.needsInternalPitchDropComma) {
             val lastSig = raw.trimEnd { it in CLOSING_WRAP_CHARS }.lastOrNull()
             if (lastSig != null && lastSig in TERMINAL_OR_PAUSE_PUNCT) raw else "$raw,"
         } else {
@@ -416,9 +474,8 @@ object VietnameseSemanticPhraser {
 
         if (rawClauses.size <= 1) return rawClauses
 
-        // Gộp các mảnh Cấp 2 quá vụn (1–2 từ như "Vâng," hay "Tuy nhiên,") vào vế kế bên
-        // nếu tổng độ dài vẫn <= MAX_COMMA_LESS_CLAUSE_WORDS (12 từ) để dấu phẩy gốc phát huy ngữ điệu
-        // tự nhiên mà không tạo chunk 1 từ gây lỗi AR cho VieNeu-TTS.
+        // Gộp các mảnh Cấp 2 quá vụn (1–3 từ như "Vâng," hay "Tuy nhiên,") vào vế kế bên
+        // nếu tổng độ dài vẫn <= MAX_COMMA_LESS_CLAUSE_WORDS để dấu phẩy gốc phát huy ngữ điệu tự nhiên.
         val merged = ArrayList<IntRange>(rawClauses.size)
         var idx = 0
         while (idx < rawClauses.size) {
@@ -467,15 +524,20 @@ object VietnameseSemanticPhraser {
         // Ngoặc đơn (...)
         if (gap.contains('(') || gap.contains(')')) return true
 
-        // Ngoặc kép ("...", “...”) khi chuyển vào hoặc thoát khỏi lời thoại/trích dẫn
-        if (gap.contains('"') || gap.contains('“') || gap.contains('”')) return true
-
+        // Không tách cứng dấu ngoặc kép cho cụm từ nhấn mạnh ngắn nằm giữa câu (ví dụ: cảnh giới "Kim Đan").
+        // Các câu thoại trong ngoặc kép đã có dấu hai chấm / phẩy hoặc được tách riêng ở tầng phân vai thoại.
         return false
     }
 
     // -------------------------------------------------------------------------
-    // Cấp 3: Tách vế dài > 12 từ không dấu phẩy trước từ nối / giới từ chuyển ý
+    // Cấp 3: Tách vế dài > 18 từ không dấu phẩy trước từ nối / giới từ chuyển ý
+    //        (Khóa cứng cụm danh từ chỉ người, chuỗi phó từ–động từ, cụm giới từ)
     // -------------------------------------------------------------------------
+
+    private data class Tier3SplitCandidate(
+        val splitIndex: Int,
+        val score: Int
+    )
 
     private fun splitTier3LongClause(
         words: List<TtsWordHighlightTracker.WordSpan>,
@@ -498,14 +560,21 @@ object VietnameseSemanticPhraser {
                 break
             }
 
-            val splitAt = findBestTier3SplitIndex(
+            val candidate = findBestTier3SplitCandidate(
                 lowerWords = lowerWords,
                 startWordIdx = cursor,
                 endWordIdx = endWordIdx
             )
 
+            // Nếu vế dài 19..26 từ nhưng KHÔNG có điểm ngắt ngữ pháp thực sự sạch (điểm thấp),
+            // giữ liền mạch thay vì bẻ gãy giữa cụm danh từ / phó từ–động từ.
+            if (remaining <= HARD_MAX_COMMA_LESS_CLAUSE_WORDS && candidate.score < 120) {
+                result.add(cursor..endWordIdx)
+                break
+            }
+
             // An toàn tuyệt đối: đảm bảo tiến tịnh tiến ít nhất 1 từ
-            val safeSplit = splitAt.coerceIn(cursor + 1, endWordIdx)
+            val safeSplit = candidate.splitIndex.coerceIn(cursor + 1, endWordIdx)
             result.add(cursor until safeSplit)
             cursor = safeSplit
         }
@@ -514,21 +583,21 @@ object VietnameseSemanticPhraser {
     }
 
     /**
-     * Tìm vị trí tách [splitIdx] (cụm trái = `startWordIdx .. splitIdx-1`, cụm phải bắt đầu từ `splitIdx`)
-     * tối ưu trong khung 5–12 từ:
-     * 1. Ưu tiên tuyệt đối tách NGAY TRƯỚC cụm từ nối nhiều âm tiết (`tuy nhiên`, `bởi vì`, `vì vậy`,
-     *    `cho nên`, `sau khi`, `trước khi`, `trong lúc`, `đồng thời`, `ngay lập tức`) và từ nối 1 âm tiết
-     *    (`nhưng`, `nếu`, `khi`, `để`, `mà`, `rằng`, `thì`, `còn`).
-     * 2. Cấm cắt ngang từ ghép tiếng Việt 2–3 âm tiết (tra cứu [VietnameseCompoundDictionary]).
-     * 3. Không tách làm mồ côi cụm dư cuối < 4 từ nếu có điểm cân bằng đẹp hơn trong khung 5–12 từ.
+     * Tìm vị trí tách [splitIdx] tối ưu trong vế dài không dấu phẩy:
+     * 1. Ưu tiên tuyệt đối tách NGAY TRƯỚC từ nối / mệnh đề phụ (`tuy nhiên`, `bởi vì`, `sau khi`,
+     *    `trong lúc`, `nhưng`, `nếu`, `khi`, `để`, `mà`, `rằng`, `thì`, `còn`, `rồi`...).
+     * 2. KHÓA CỨNG (phạt -3200 đến -4700):
+     *    - Không cắt giữa cụm chỉ người + định ngữ (`cô | bé`, `chị | ấy`, `anh | ta`, `đứa | trẻ`).
+     *    - Không cắt giữa chuỗi phó từ / thì / thể + động từ (`cũng | đã`, `đã | làm`, `vẫn | đang`, `không | thể`).
+     *    - Không cắt sau giới từ / sở hữu / lượng từ (`của | cô bé`, `trong | những việc`, `một | người`).
+     *    - Không cắt ngang từ ghép tiếng Việt 2–3 âm tiết trong [VietnameseCompoundDictionary].
      */
-    private fun findBestTier3SplitIndex(
+    private fun findBestTier3SplitCandidate(
         lowerWords: Array<String>,
         startWordIdx: Int,
         endWordIdx: Int
-    ): Int {
+    ): Tier3SplitCandidate {
         val remaining = endWordIdx - startWordIdx + 1
-        // Nếu tổng 13..22 từ, ưu tiên cân bằng 2 cụm sao cho cả 2 đều nằm trong khoảng 5..12 từ
         val desiredLeftLen = if (remaining <= MAX_COMMA_LESS_CLAUSE_WORDS * 2) {
             ((remaining + 1) / 2).coerceIn(MIN_SEMANTIC_PHRASE_WORDS, MAX_COMMA_LESS_CLAUSE_WORDS)
         } else {
@@ -536,11 +605,11 @@ object VietnameseSemanticPhraser {
         }
 
         val minLeftLen = MIN_SEMANTIC_PHRASE_WORDS
-        val maxLeftLen = minOf(MAX_COMMA_LESS_CLAUSE_WORDS, remaining - 3).coerceAtLeast(minLeftLen)
+        val maxLeftLen = minOf(MAX_COMMA_LESS_CLAUSE_WORDS, remaining - 4).coerceAtLeast(minLeftLen)
 
         val minSplit = (startWordIdx + minLeftLen).coerceAtMost(endWordIdx)
         val maxSplit = (startWordIdx + maxLeftLen).coerceAtMost(endWordIdx)
-        if (minSplit >= maxSplit) return minSplit
+        if (minSplit >= maxSplit) return Tier3SplitCandidate(minSplit, Int.MIN_VALUE)
 
         var bestSplit = (startWordIdx + desiredLeftLen).coerceIn(minSplit, maxSplit)
         var bestScore = Int.MIN_VALUE
@@ -551,57 +620,77 @@ object VietnameseSemanticPhraser {
             val leftWord = lowerWords[split - 1]
             val rightWord = lowerWords[split]
 
-            // Điểm cơ sở: ưu tiên độ dài cân bằng gần desiredLeftLen trong khung 5–12 từ
-            var score = -abs(leftLen - desiredLeftLen) * 14
+            // Điểm cơ sở: ưu tiên độ dài cân bằng tự nhiên trong khung 6–18 từ
+            var score = -abs(leftLen - desiredLeftLen) * 10
 
-            // Tránh để lại đuôi quá cụt (< 5 từ) ở cuối vế
+            // Tránh để lại đuôi quá cụt (< 6 từ) ở cuối vế
             if (rightRemaining in 1 until MIN_SEMANTIC_PHRASE_WORDS) {
-                score -= (MIN_SEMANTIC_PHRASE_WORDS - rightRemaining) * 90
+                score -= (MIN_SEMANTIC_PHRASE_WORDS - rightRemaining) * 95
             }
+
+            val leftIsHardLocked = leftWord in AUXILIARY_AND_ADVERB_CHAIN ||
+                leftWord in PREPOSITION_AND_DETERMINER_HEADS ||
+                leftWord.all { it.isDigit() }
 
             // 1. Kiểm tra cắt NGAY TRƯỚC từ nối / giới từ chuyển ý
             val multiConnectorLen = matchMultiWordConnectorAt(lowerWords, split, endWordIdx)
-            if (multiConnectorLen > 0) {
-                score += 560
-            } else if (rightWord in SINGLE_WORD_CONNECTORS) {
-                // Tránh tách giữa cụm 2 từ nối (ví dụ không tách giữa "sau | khi", "bởi | vì", "trước | khi")
-                val cutsInsideConnector = isCuttingInsideMultiWordConnector(lowerWords, split, startWordIdx, endWordIdx)
-                if (!cutsInsideConnector) {
-                    score += 420
-                }
+            val cutsInsideConnector = isCuttingInsideMultiWordConnector(lowerWords, split, startWordIdx, endWordIdx)
+            if (multiConnectorLen > 0 && !leftIsHardLocked) {
+                score += 720
+            } else if (rightWord in SINGLE_WORD_CONNECTORS && !cutsInsideConnector && !leftIsHardLocked) {
+                score += 480
+            } else if (rightWord in CLAUSE_OPENER_PREPOSITIONS && !leftIsHardLocked && leftLen >= 7 && rightRemaining >= 6) {
+                score += 190
             }
 
             // 2. Tuyệt đối không cắt giữa cụm từ nối nhiều âm tiết
-            if (isCuttingInsideMultiWordConnector(lowerWords, split, startWordIdx, endWordIdx)) {
+            if (cutsInsideConnector) {
+                score -= 3600
+            }
+
+            // 3. KHÓA CỨNG cụm chỉ người / loại từ + định ngữ ("cô | bé", "chị | ấy", "anh | ta", "đứa | trẻ")
+            if (leftWord in PERSON_CLASSIFIER_HEADS && rightWord in PERSON_MODIFIER_TAILS) {
+                score -= 4200
+            } else if (leftWord in PERSON_CLASSIFIER_HEADS && split == startWordIdx + 1) {
+                score -= 2400
+            }
+
+            // 4. KHÓA CỨNG chuỗi phó từ / thì / thể + động từ ("cũng | đã làm", "vẫn | đang đi", "không | thể")
+            if (leftWord in AUXILIARY_AND_ADVERB_CHAIN) {
+                score -= 3200
+                if (rightWord in AUXILIARY_AND_ADVERB_CHAIN) {
+                    score -= 1500
+                }
+            }
+
+            // 5. KHÓA CỨNG giới từ / sở hữu / lượng từ + danh từ liền sau ("của | cô bé", "trong | những việc")
+            if (leftWord in PREPOSITION_AND_DETERMINER_HEADS || leftWord.all { it.isDigit() }) {
+                score -= 3200
+            }
+
+            // 6. KHÓA CỨNG từ định vị / bổ ngữ bám chặt từ đứng trước ("... | ấy", "... | bé", "... | xong")
+            if (rightWord in NON_LEADING_WORDS) {
                 score -= 2200
             }
 
-            // 3. Tuyệt đối không cắt ngang từ ghép tiếng Việt 2 hoặc 3 âm tiết
+            // 7. Tuyệt đối không cắt ngang từ ghép tiếng Việt 2 hoặc 3 âm tiết
             if (leftWord.isNotEmpty() && rightWord.isNotEmpty()) {
                 val bigramWeight = VietnameseCompoundDictionary.getCompoundWeight("$leftWord $rightWord")
                 if (bigramWeight > 0) {
-                    score -= 2000 + bigramWeight * 6
+                    score -= 2600 + bigramWeight * 8
                 }
                 if (split - 2 >= startWordIdx && lowerWords[split - 2].isNotEmpty()) {
                     val triLeft = VietnameseCompoundDictionary.getCompoundWeight(
                         "${lowerWords[split - 2]} $leftWord $rightWord"
                     )
-                    if (triLeft > 0) score -= 1800 + triLeft * 5
+                    if (triLeft > 0) score -= 2400 + triLeft * 6
                 }
                 if (split + 1 <= endWordIdx && lowerWords[split + 1].isNotEmpty()) {
                     val triRight = VietnameseCompoundDictionary.getCompoundWeight(
                         "$leftWord $rightWord ${lowerWords[split + 1]}"
                     )
-                    if (triRight > 0) score -= 1800 + triRight * 5
+                    if (triRight > 0) score -= 2400 + triRight * 6
                 }
-            }
-
-            // 4. Giữ trọn cụm danh từ / động từ (không ngắt ngay sau lượng từ, phó từ, giới từ phụ thuộc)
-            if (leftWord in NON_TRAILING_WORDS || leftWord.all { it.isDigit() }) {
-                score -= 320
-            }
-            if (rightWord in NON_LEADING_WORDS) {
-                score -= 260
             }
 
             if (score > bestScore) {
@@ -610,7 +699,7 @@ object VietnameseSemanticPhraser {
             }
         }
 
-        return bestSplit
+        return Tier3SplitCandidate(bestSplit, bestScore)
     }
 
     private fun matchMultiWordConnectorAt(

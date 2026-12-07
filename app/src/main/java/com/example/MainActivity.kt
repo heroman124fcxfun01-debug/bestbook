@@ -1545,7 +1545,9 @@ private fun EpubCleanNavHost(
         // ==================== PHẦN 7: THANH TRẠNG THÁI CHẠY ẨN & LƯU SÁCH TOÀN CỤC ====================
 
         // Persistent floating WDE banner when running in background, paused on obstacle, ready to save, or newly completed
-        val showWdeFloatingBanner = currentRoute != ROUTE_WDE_BROWSER && (
+        // (Ẩn hoàn toàn trong giao diện đọc sách ROUTE_BOOK_READER theo yêu cầu người dùng)
+        val showWdeFloatingBanner = currentRoute != ROUTE_WDE_BROWSER &&
+            currentRoute != ROUTE_BOOK_READER && (
             (wdeState.phase == WdeScrapePhase.RUNNING && wdeState.isRunningInBackground) ||
                 wdeState.phase == WdeScrapePhase.BUILDING_EPUB ||
                 wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE ||
@@ -1612,9 +1614,10 @@ private fun EpubCleanNavHost(
             )
         }
 
-        // Global Save Book Dialog when a background new-book scrape finishes outside WdeBrowserScreen
+        // Global Save Book Dialog when a background new-book scrape finishes outside WdeBrowserScreen & BookReaderScreen
         if (showGlobalWdeSaveDialog &&
             currentRoute != ROUTE_WDE_BROWSER &&
+            currentRoute != ROUTE_BOOK_READER &&
             wdeState.phase == WdeScrapePhase.READY_TO_SAVE &&
             wdeState.scrapedChapterCount > 0
         ) {

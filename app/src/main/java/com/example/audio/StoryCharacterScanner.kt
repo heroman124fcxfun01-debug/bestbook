@@ -479,58 +479,35 @@ object StoryCharacterScanner {
      * cho mọi câu kể và chỉ đổi sang giọng nhân vật / Nam / Nữ đúng lúc nhân vật mở miệng nói.
      */
     fun splitParagraphNarrationAndDialogue(paragraph: String): List<ParagraphVoiceSegment> {
-        if (paragraph.isBlank()) return emptyList()
-        val firstNonWs = paragraph.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
-        val trimmed = paragraph.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        return DialogueVoiceSegmenter.splitParagraphNarrationAndDialogue(paragraph)
+    }
 
-        // Đường kẻ phân cách (--- / ===) không phải lời thoại
-        if (trimmed.all { it == '-' || it == '–' || it == '—' || it == '=' || it == '*' || it.isWhitespace() }) {
-            return listOf(ParagraphVoiceSegment(0, paragraph.length, isDialogue = false))
-        }
+    fun buildConversationTrackerUpTo(
+        paragraphs: List<String>,
+        targetParaIndex: Int,
+        characters: List<DetectedCharacter>,
+        lookbackCount: Int = 8
+    ): DialogueConversationTracker {
+        return DialogueVoiceSegmenter.buildConversationTrackerUpTo(
+            paragraphs = paragraphs,
+            targetParaIndex = targetParaIndex,
+            characters = characters,
+            lookbackCount = lookbackCount
+        )
+    }
 
-        // Đoạn bắt đầu bằng gạch ngang đối thoại ("— ...", "- ...", "– ...")
-        val startsWithDash = (trimmed.startsWith("- ") || trimmed.startsWith("– ") || trimmed.startsWith("— ") ||
-            (trimmed.length >= 3 && (trimmed[0] == '—' || trimmed[0] == '–') && trimmed[1].isLetter()))
-        if (startsWithDash) {
-            return listOf(ParagraphVoiceSegment(0, paragraph.length, isDialogue = true))
-        }
-
-        val quoteRanges = findGenuineQuotedDialogueRanges(paragraph)
-        if (quoteRanges.isEmpty()) {
-            // Ngoại lệ: câu thoại mở ngoặc kép không đóng ngoặc ở cuối đoạn
-            val startsWithOpenQuote = (trimmed.startsWith("\"") || trimmed.startsWith("“") || trimmed.startsWith("«")) &&
-                trimmed.length >= 6
-            return listOf(ParagraphVoiceSegment(0, paragraph.length, isDialogue = startsWithOpenQuote))
-        }
-
-        val segments = ArrayList<ParagraphVoiceSegment>()
-        var cursor = 0
-        for (qr in quoteRanges) {
-            if (qr.first > cursor) {
-                val lead = paragraph.substring(cursor, qr.first)
-                if (lead.any { it.isLetterOrDigit() }) {
-                    segments.add(ParagraphVoiceSegment(cursor, qr.first, isDialogue = false))
-                }
-            }
-            val segEnd = (qr.last + 1).coerceAtMost(paragraph.length)
-            val dialSlice = paragraph.substring(qr.first, segEnd)
-            if (dialSlice.any { it.isLetterOrDigit() }) {
-                segments.add(ParagraphVoiceSegment(qr.first, segEnd, isDialogue = true))
-            }
-            cursor = segEnd
-        }
-        if (cursor < paragraph.length) {
-            val tail = paragraph.substring(cursor)
-            if (tail.any { it.isLetterOrDigit() }) {
-                segments.add(ParagraphVoiceSegment(cursor, paragraph.length, isDialogue = false))
-            }
-        }
-        return if (segments.isEmpty()) {
-            listOf(ParagraphVoiceSegment(firstNonWs, paragraph.length, isDialogue = false))
-        } else {
-            segments
-        }
+    fun attributeParagraphSegments(
+        paragraph: String,
+        previousParagraph: String?,
+        characters: List<DetectedCharacter>,
+        conversationTracker: DialogueConversationTracker? = null
+    ): List<AttributedVoiceSegment> {
+        return DialogueVoiceSegmenter.attributeParagraphSegments(
+            paragraph = paragraph,
+            previousParagraph = previousParagraph,
+            characters = characters,
+            tracker = conversationTracker
+        )
     }
 
     /**
@@ -542,7 +519,8 @@ object StoryCharacterScanner {
     fun detectDialogueSpeakerAndGender(
         paragraph: String,
         previousParagraph: String?,
-        characters: List<DetectedCharacter>
+        characters: List<DetectedCharacter>,
+        conversationTracker: DialogueConversationTracker? = null
     ): DialogueAttribution {
         if (com.example.data.ReaderMediaToken.isImageParagraph(paragraph)) {
             return DialogueAttribution(null, CharacterGender.UNKNOWN, isDialogue = false)
@@ -552,40 +530,18 @@ object StoryCharacterScanner {
             return DialogueAttribution(null, CharacterGender.UNKNOWN, isDialogue = false)
         }
 
-        // Bắt buộc phải có lời thoại thực sự mới phân vai; lời kể thuần túy luôn dùng giọng dẫn truyện chính
-        if (!isDialogueParagraph(trimmed)) {
-            return DialogueAttribution(null, CharacterGender.UNKNOWN, isDialogue = false)
-        }
+        val segments = DialogueVoiceSegmenter.attributeParagraphSegments(
+            paragraph = paragraph,
+            previousParagraph = previousParagraph,
+            characters = characters,
+            tracker = conversationTracker
+        )
+        val firstDialogue = segments.firstOrNull { it.isDialogue }
+            ?: return DialogueAttribution(null, CharacterGender.UNKNOWN, isDialogue = false)
 
-        val characterNames = characters.map { it.name }
-        val genderByName = characters.associate { it.name.lowercase(Locale("vi", "VN")) to it.gender }
-
-        // 1. Try matching one of the scanned top-7 characters
-        val matchedName = if (characterNames.isNotEmpty()) {
-            detectSpeakerForParagraph(trimmed, previousParagraph, characterNames)
-        } else {
-            null
-        }
-        if (matchedName != null) {
-            val knownGender = genderByName[matchedName.lowercase(Locale("vi", "VN"))]
-                ?: CharacterGender.UNKNOWN
-            val resolvedGender = if (knownGender != CharacterGender.UNKNOWN) {
-                knownGender
-            } else {
-                inferGenderFromDialogueContext(trimmed, previousParagraph)
-            }
-            return DialogueAttribution(
-                characterName = matchedName,
-                gender = resolvedGender,
-                isDialogue = true
-            )
-        }
-
-        // 2. Unnamed / supporting dialogue -> classify Male vs Female gender
-        val inferredGender = inferGenderFromDialogueContext(trimmed, previousParagraph)
         return DialogueAttribution(
-            characterName = null,
-            gender = inferredGender,
+            characterName = firstDialogue.characterName,
+            gender = firstDialogue.gender,
             isDialogue = true
         )
     }
@@ -600,81 +556,18 @@ object StoryCharacterScanner {
         characterNames: List<String>
     ): String? {
         if (characterNames.isEmpty()) return null
-        if (com.example.data.ReaderMediaToken.isImageParagraph(paragraph)) return null
-        val trimmed = paragraph.trim()
-        if (trimmed.isEmpty()) return null
-
-        // Tuyệt đối không gán giọng nhân vật cho đoạn kể chuyện không chứa lời thoại
-        if (!isDialogueParagraph(trimmed)) return null
-
-        // Sort longer names first so "Lâm Thanh" matches before "Lâm"
-        val orderedNames = characterNames.sortedByDescending { it.length }
-
-        // 1. Direct attribution outside the spoken quotes in the current paragraph
-        val outsideQuotes = stripQuotedSegments(trimmed)
-        if (outsideQuotes.isNotBlank()) {
-            for (name in orderedNames) {
-                val idx = outsideQuotes.indexOf(name, ignoreCase = true)
-                if (idx >= 0 && isWholeWordMatch(outsideQuotes, idx, name.length)) {
-                    val after = outsideQuotes.substring((idx + name.length).coerceAtMost(outsideQuotes.length))
-                    val nearWindow = after.take(40).lowercase(Locale("vi", "VN"))
-                    if (nearWindow.startsWith(":") || containsStrictSpeechVerb(nearWindow)) {
-                        return name
-                    }
-                }
-            }
-            for (name in orderedNames) {
-                val idx = outsideQuotes.indexOf(name, ignoreCase = true)
-                if (idx >= 0 && isWholeWordMatch(outsideQuotes, idx, name.length)) {
-                    return name
-                }
-            }
-        }
-
-        // 2. Pure dialogue paragraph ("..." or "— ...") with speaker introduced at the end of previous paragraph
-        val prev = previousParagraph?.trim().orEmpty()
-        if (prev.isNotEmpty() && (prev.endsWith(":") || containsStrictSpeechVerb(prev.lowercase(Locale("vi", "VN"))))) {
-            var bestName: String? = null
-            var bestPos = -1
-            for (name in orderedNames) {
-                val idx = prev.lastIndexOf(name, ignoreCase = true)
-                if (idx > bestPos && isWholeWordMatch(prev, idx, name.length)) {
-                    bestPos = idx
-                    bestName = name
-                }
-            }
-            if (bestName != null) return bestName
-        }
-
-        return null
+        val dummyChars = characterNames.map { DetectedCharacter(name = it, mentionCount = 1) }
+        return detectDialogueSpeakerAndGender(
+            paragraph = paragraph,
+            previousParagraph = previousParagraph,
+            characters = dummyChars,
+            conversationTracker = null
+        ).characterName
     }
 
     fun isDialogueParagraph(trimmed: String): Boolean {
         if (trimmed.isEmpty()) return false
-        if (trimmed.all { it == '-' || it == '–' || it == '—' || it == '=' || it == '*' || it.isWhitespace() }) {
-            return false
-        }
-        if (trimmed.startsWith("- ") || trimmed.startsWith("– ") || trimmed.startsWith("— ")) {
-            return trimmed.length >= 4
-        }
-        if ((trimmed[0] == '—' || trimmed[0] == '–') && trimmed.length >= 3 && trimmed[1].isLetter()) {
-            return true
-        }
-        if (findGenuineQuotedDialogueRanges(trimmed).isNotEmpty()) {
-            return true
-        }
-        // Đoạn mở ngoặc kép nhưng không đóng ở cuối đoạn (thoại dài nhiều đoạn)
-        if ((trimmed.startsWith("\"") || trimmed.startsWith("“") || trimmed.startsWith("«")) && trimmed.length >= 6) {
-            val closeChar = when (trimmed[0]) {
-                '“' -> '”'
-                '«' -> '»'
-                else -> '"'
-            }
-            if (trimmed.indexOf(closeChar, startIndex = 1) < 0) {
-                return true
-            }
-        }
-        return false
+        return DialogueVoiceSegmenter.splitParagraphNarrationAndDialogue(trimmed).any { it.isDialogue }
     }
 
     private fun containsSpeechVerb(lowerText: String): Boolean {
@@ -685,10 +578,7 @@ object StoryCharacterScanner {
     }
 
     private fun containsStrictSpeechVerb(lowerText: String): Boolean {
-        return strictDialogueSpeechVerbs.any { verb ->
-            val idx = lowerText.indexOf(verb)
-            idx >= 0 && isWholeWordMatch(lowerText, idx, verb.length)
-        }
+        return DialogueVoiceSegmenter.containsStrictSpeechVerb(lowerText)
     }
 
     private fun inferGenderFromDialogueContext(
@@ -697,18 +587,22 @@ object StoryCharacterScanner {
     ): CharacterGender {
         val outsideQuotes = stripQuotedSegments(trimmedParagraph)
         if (outsideQuotes.length >= 2) {
-            val fromOutside = inferGenderFromText(outsideQuotes.lowercase(Locale("vi", "VN")))
+            val fromOutside = DialogueVoiceSegmenter.inferSubjectGenderFromNarration(outsideQuotes)
             if (fromOutside != CharacterGender.UNKNOWN) return fromOutside
         }
+        val fromSpoken = DialogueVoiceSegmenter.inferGenderFromSpokenDialogue(trimmedParagraph)
+        if (fromSpoken != CharacterGender.UNKNOWN) return fromSpoken
         val prev = previousParagraph?.trim().orEmpty()
         if (prev.isNotEmpty() && (prev.endsWith(":") || containsStrictSpeechVerb(prev.lowercase(Locale("vi", "VN"))))) {
-            val fromPrev = inferGenderFromText(prev.lowercase(Locale("vi", "VN")))
+            val fromPrev = DialogueVoiceSegmenter.inferSubjectGenderFromNarration(prev)
             if (fromPrev != CharacterGender.UNKNOWN) return fromPrev
         }
         return CharacterGender.UNKNOWN
     }
 
     private fun inferGenderFromText(lowerText: String): CharacterGender {
+        val subjectGender = DialogueVoiceSegmenter.inferSubjectGenderFromNarration(lowerText)
+        if (subjectGender != CharacterGender.UNKNOWN) return subjectGender
         if (lowerText.isBlank()) return CharacterGender.UNKNOWN
         var maleHits = 0
         var femaleHits = 0

@@ -178,6 +178,11 @@ object WdeWebReaderStyleHelper {
             ReaderFontWeight.REGULAR -> ""
         }
         return when (fontId) {
+            "spectral", "ibm_plex_serif" -> when (weight) {
+                ReaderFontWeight.LIGHT -> "${fontId}_extralight"
+                ReaderFontWeight.REGULAR -> "${fontId}_light"
+                ReaderFontWeight.SEMI_BOLD -> "${fontId}_semibold"
+            }
             "literata", "merriweather", "noto_serif" -> fontId + suffix
             else -> fontId
         }
@@ -199,6 +204,7 @@ object WdeWebReaderStyleHelper {
         "source_serif_4" -> R.font.source_serif_4
         "newsreader" -> R.font.newsreader
         "crimson_pro" -> R.font.crimson_pro
+        "petrona" -> R.font.petrona
         "bitter" -> R.font.bitter
         "eb_garamond" -> R.font.eb_garamond
         "cormorant_garamond" -> R.font.cormorant_garamond
@@ -206,9 +212,15 @@ object WdeWebReaderStyleHelper {
         "philosopher" -> R.font.philosopher
         "patrick_hand" -> R.font.patrick_hand
         "spectral" -> R.font.spectral
+        "spectral_extralight" -> R.font.spectral_extralight
+        "spectral_light" -> R.font.spectral_light
+        "spectral_semibold" -> R.font.spectral_semibold
         "alegreya" -> R.font.alegreya
         "vollkorn" -> R.font.vollkorn
         "ibm_plex_serif" -> R.font.ibm_plex_serif
+        "ibm_plex_serif_extralight" -> R.font.ibm_plex_serif_extralight
+        "ibm_plex_serif_light" -> R.font.ibm_plex_serif_light
+        "ibm_plex_serif_semibold" -> R.font.ibm_plex_serif_semibold
         else -> null
     }
 

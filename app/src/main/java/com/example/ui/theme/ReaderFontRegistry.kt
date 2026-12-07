@@ -144,10 +144,121 @@ object ReaderFontRegistry {
         )
     }
 
+    private data class VariableBookFontSpec(
+        @FontRes val regularRes: Int,
+        @FontRes val italicRes: Int,
+        val minWght: Int,
+        val maxWght: Int,
+        val lightBase: Int,
+        val regularBase: Int,
+        val semiBoldBase: Int,
+        val semiBoldFloor: Int,
+        val opszRange: ClosedFloatingPointRange<Float>? = null
+    )
+
+    private val variableBookFontSpecs: Map<String, VariableBookFontSpec> = mapOf(
+        "crimson_pro" to VariableBookFontSpec(
+            regularRes = R.font.crimson_pro,
+            italicRes = R.font.crimson_pro_italic,
+            minWght = 200,
+            maxWght = 900,
+            lightBase = 200,
+            regularBase = 260,
+            semiBoldBase = 440,
+            semiBoldFloor = 320
+        ),
+        "newsreader" to VariableBookFontSpec(
+            regularRes = R.font.newsreader,
+            italicRes = R.font.newsreader_italic,
+            minWght = 200,
+            maxWght = 800,
+            lightBase = 200,
+            regularBase = 270,
+            semiBoldBase = 460,
+            semiBoldFloor = 340,
+            opszRange = 6f..72f
+        ),
+        "source_serif_4" to VariableBookFontSpec(
+            regularRes = R.font.source_serif_4,
+            italicRes = R.font.source_serif_4_italic,
+            minWght = 200,
+            maxWght = 900,
+            lightBase = 200,
+            regularBase = 270,
+            semiBoldBase = 460,
+            semiBoldFloor = 340,
+            opszRange = 8f..60f
+        ),
+        "cormorant_garamond" to VariableBookFontSpec(
+            regularRes = R.font.cormorant_garamond,
+            italicRes = R.font.cormorant_garamond_italic,
+            minWght = 300,
+            maxWght = 700,
+            lightBase = 300,
+            regularBase = 340,
+            semiBoldBase = 500,
+            semiBoldFloor = 420
+        ),
+        "petrona" to VariableBookFontSpec(
+            regularRes = R.font.petrona,
+            italicRes = R.font.petrona_italic,
+            minWght = 180,
+            maxWght = 900,
+            lightBase = 200,
+            regularBase = 260,
+            semiBoldBase = 440,
+            semiBoldFloor = 320
+        )
+    )
+
     private val crimsonProFamily: FontFamily by lazy {
         buildVariableSerifFontFamily(
             regularRes = R.font.crimson_pro,
             italicRes = R.font.crimson_pro_italic,
+            lightWeight = 200,
+            normalWeight = 250,
+            semiBoldWeight = 440,
+            boldWeight = 580
+        )
+    }
+
+    private val newsreaderFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.newsreader,
+            italicRes = R.font.newsreader_italic,
+            lightWeight = 200,
+            normalWeight = 260,
+            semiBoldWeight = 460,
+            boldWeight = 600
+        )
+    }
+
+    private val sourceSerif4Family: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.source_serif_4,
+            italicRes = R.font.source_serif_4_italic,
+            lightWeight = 200,
+            normalWeight = 260,
+            semiBoldWeight = 460,
+            boldWeight = 600
+        )
+    }
+
+    private val cormorantGaramondFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.cormorant_garamond,
+            italicRes = R.font.cormorant_garamond_italic,
+            lightWeight = 300,
+            normalWeight = 330,
+            semiBoldWeight = 500,
+            boldWeight = 620
+        )
+    }
+
+    private val petronaFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.petrona,
+            italicRes = R.font.petrona_italic,
             lightWeight = 200,
             normalWeight = 250,
             semiBoldWeight = 440,
@@ -166,36 +277,88 @@ object ReaderFontRegistry {
         )
     }
 
-    /**
-     * Tính chính xác chỉ số trục biến thiên `wght` cho Crimson Pro theo độ đậm và cỡ chữ:
-     * - Chế độ **Mảnh (LIGHT)**: giữ siêu mảnh `wght = 200` từ 16sp đến 44sp (như sách in cổ điển).
-     * - Chế độ **Đậm vừa (REGULAR)**: `260` ở cỡ nhỏ và tự giảm tuyến tính về `200` khi phóng to (`>= 28sp`)
-     *   để phóng to hết cỡ nét chữ vẫn thanh thoát, tuyệt đối không bị phình dày.
-     * - Chế độ **Đậm (SEMI_BOLD)**: giảm nhẹ từ `440` về `320` khi phóng to.
-     */
-    fun resolveCrimsonProOpticalWeight(
-        weight: ReaderFontWeight,
-        fontSizeSp: Float
-    ): Int {
-        val clampedSp = fontSizeSp.coerceIn(12f, 44f)
-        return when (weight) {
-            ReaderFontWeight.LIGHT -> if (clampedSp >= 16f) 200 else 210
-            ReaderFontWeight.REGULAR -> {
-                val delta = ((clampedSp - 15f).coerceAtLeast(0f) * 5.0f).toInt()
-                (260 - delta).coerceIn(200, 260)
-            }
-            ReaderFontWeight.SEMI_BOLD -> {
-                val delta = ((clampedSp - 16f).coerceAtLeast(0f) * 5.0f).toInt()
-                (440 - delta).coerceIn(320, 440)
-            }
-        }
+    private fun buildExtraLightSerifFontFamily(
+        @FontRes extraLightRes: Int,
+        @FontRes lightRes: Int,
+        @FontRes regularRes: Int,
+        @FontRes semiBoldRes: Int,
+        @FontRes italicRes: Int
+    ): FontFamily = FontFamily(
+        Font(extraLightRes, FontWeight.ExtraLight, FontStyle.Normal),
+        Font(lightRes, FontWeight.Light, FontStyle.Normal),
+        Font(regularRes, FontWeight.Normal, FontStyle.Normal),
+        Font(regularRes, FontWeight.Medium, FontStyle.Normal),
+        Font(semiBoldRes, FontWeight.SemiBold, FontStyle.Normal),
+        Font(semiBoldRes, FontWeight.Bold, FontStyle.Normal),
+        Font(semiBoldRes, FontWeight.ExtraBold, FontStyle.Normal),
+        Font(italicRes, FontWeight.ExtraLight, FontStyle.Italic),
+        Font(italicRes, FontWeight.Light, FontStyle.Italic),
+        Font(italicRes, FontWeight.Normal, FontStyle.Italic),
+        Font(italicRes, FontWeight.SemiBold, FontStyle.Italic),
+        Font(italicRes, FontWeight.Bold, FontStyle.Italic)
+    )
+
+    private val spectralFamily: FontFamily by lazy {
+        buildExtraLightSerifFontFamily(
+            extraLightRes = R.font.spectral_extralight,
+            lightRes = R.font.spectral_light,
+            regularRes = R.font.spectral,
+            semiBoldRes = R.font.spectral_semibold,
+            italicRes = R.font.spectral_italic
+        )
+    }
+
+    private val ibmPlexSerifFamily: FontFamily by lazy {
+        buildExtraLightSerifFontFamily(
+            extraLightRes = R.font.ibm_plex_serif_extralight,
+            lightRes = R.font.ibm_plex_serif_light,
+            regularRes = R.font.ibm_plex_serif,
+            semiBoldRes = R.font.ibm_plex_serif_semibold,
+            italicRes = R.font.ibm_plex_serif_italic
+        )
     }
 
     /**
+     * Tính chính xác chỉ số trục biến thiên `wght` theo độ đậm và cỡ chữ cho các font sách biến thiên nét mảnh:
+     * - Chế độ **Mảnh (LIGHT)**: giữ siêu mảnh (`200`, riêng Cormorant Garamond là `300`) trên mọi cỡ chữ.
+     * - Chế độ **Đậm vừa (REGULAR)**: mảnh thanh lịch ở cỡ nhỏ và tự giảm tuyến tính về `minWght` khi phóng to
+     *   để phóng to hết cỡ nét chữ vẫn mảnh thanh thoát, tuyệt đối không bị phình dày.
+     * - Chế độ **Đậm (SEMI_BOLD)**: giữ nổi bật nhưng vẫn mảnh dần nhẹ khi phóng to.
+     */
+    fun resolveVariableOpticalWeight(
+        fontId: String,
+        weight: ReaderFontWeight,
+        fontSizeSp: Float
+    ): Int {
+        val spec = variableBookFontSpecs[fontId] ?: variableBookFontSpecs.getValue("crimson_pro")
+        val clampedSp = fontSizeSp.coerceIn(12f, 44f)
+        val raw = when (weight) {
+            ReaderFontWeight.LIGHT -> {
+                if (clampedSp >= 16f) spec.lightBase else (spec.lightBase + 10)
+            }
+            ReaderFontWeight.REGULAR -> {
+                val delta = ((clampedSp - 15f).coerceAtLeast(0f) * 5.0f).toInt()
+                (spec.regularBase - delta).coerceIn(spec.minWght, spec.regularBase)
+            }
+            ReaderFontWeight.SEMI_BOLD -> {
+                val delta = ((clampedSp - 16f).coerceAtLeast(0f) * 5.0f).toInt()
+                (spec.semiBoldBase - delta).coerceIn(spec.semiBoldFloor, spec.semiBoldBase)
+            }
+        }
+        return raw.coerceIn(spec.minWght, spec.maxWght)
+    }
+
+    fun resolveCrimsonProOpticalWeight(
+        weight: ReaderFontWeight,
+        fontSizeSp: Float
+    ): Int = resolveVariableOpticalWeight("crimson_pro", weight, fontSizeSp)
+
+    /**
      * Dựng `FontFamily` tối ưu theo cỡ chữ (`fontSizeSp`) và độ đậm (`weight`):
-     * Trên Android 10+ (API 29+), nạp trực tiếp biến thể `wght` của `Crimson Pro` bằng
-     * `android.graphics.fonts.Font.Builder` + `Typeface.CustomFallbackBuilder` để Skia vẽ đúng nét
-     * siêu mảnh `wght = 200` (tránh lỗi rơi về `wght = 400` trên một số ROM Android).
+     * Trên Android 10+ (API 29+), nạp trực tiếp biến thể `wght` (và `opsz` nếu font hỗ trợ) của toàn bộ
+     * bộ font sách nét mảnh (`Crimson Pro`, `Newsreader`, `Source Serif 4`, `Cormorant Garamond`, `Petrona`)
+     * bằng `android.graphics.fonts.Font.Builder` + `Typeface.CustomFallbackBuilder` để Skia vẽ đúng nét
+     * siêu mảnh đồng nhất trên mọi dòng máy.
      */
     fun resolveFontFamilyForSize(
         context: Context,
@@ -204,27 +367,38 @@ object ReaderFontRegistry {
         weight: ReaderFontWeight,
         customFonts: List<CustomImportedFont>
     ): FontFamily {
-        if (fontId == "crimson_pro") {
-            val targetWght = (resolveCrimsonProOpticalWeight(weight, fontSizeSp) / 10) * 10
+        val spec = variableBookFontSpecs[fontId]
+        if (spec != null) {
+            val targetWght = ((resolveVariableOpticalWeight(fontId, weight, fontSizeSp) / 10) * 10)
+                .coerceIn(spec.minWght, spec.maxWght)
+            val targetOpsz = spec.opszRange?.let { range ->
+                val bucketed = ((fontSizeSp.coerceIn(12f, 48f) / 4f).toInt() * 4).toFloat()
+                bucketed.coerceIn(range.start, range.endInclusive).toInt()
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val cacheKey = "native_crimson_pro_$targetWght"
+                val variationString = if (targetOpsz != null) {
+                    "'wght' $targetWght, 'opsz' $targetOpsz"
+                } else {
+                    "'wght' $targetWght"
+                }
+                val cacheKey = "native_${fontId}_${targetWght}_${targetOpsz ?: 0}"
                 return nativeVariableFamilyCache.getOrPut(cacheKey) {
                     runCatching {
                         val regularNative = android.graphics.fonts.Font.Builder(
                             context.resources,
-                            R.font.crimson_pro
+                            spec.regularRes
                         )
                             .setWeight(targetWght)
                             .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                            .setFontVariationSettings("'wght' $targetWght")
+                            .setFontVariationSettings(variationString)
                             .build()
                         val italicNative = android.graphics.fonts.Font.Builder(
                             context.resources,
-                            R.font.crimson_pro_italic
+                            spec.italicRes
                         )
                             .setWeight(targetWght)
                             .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_ITALIC)
-                            .setFontVariationSettings("'wght' $targetWght")
+                            .setFontVariationSettings(variationString)
                             .build()
                         val nativeFamily = android.graphics.fonts.FontFamily.Builder(regularNative)
                             .addFont(italicNative)
@@ -256,21 +430,22 @@ object ReaderFontRegistry {
         fontSizeSp: Float,
         customFonts: List<CustomImportedFont>
     ): FontFamily {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && fontId == "crimson_pro") {
+        val spec = variableBookFontSpecs[fontId]
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && spec != null) {
             val sizeBucket = (fontSizeSp.coerceIn(12f, 44f) / 2f).toInt()
-            val cacheKey = "crimson_pro_$sizeBucket"
+            val cacheKey = "${fontId}_$sizeBucket"
             return opticalVariableFamilyCache.getOrPut(cacheKey) {
                 val bucketSp = sizeBucket * 2f
-                val lightW = resolveCrimsonProOpticalWeight(ReaderFontWeight.LIGHT, bucketSp)
-                val normalW = resolveCrimsonProOpticalWeight(ReaderFontWeight.REGULAR, bucketSp)
-                val semiW = resolveCrimsonProOpticalWeight(ReaderFontWeight.SEMI_BOLD, bucketSp)
+                val lightW = resolveVariableOpticalWeight(fontId, ReaderFontWeight.LIGHT, bucketSp)
+                val normalW = resolveVariableOpticalWeight(fontId, ReaderFontWeight.REGULAR, bucketSp)
+                val semiW = resolveVariableOpticalWeight(fontId, ReaderFontWeight.SEMI_BOLD, bucketSp)
                 buildVariableSerifFontFamily(
-                    regularRes = R.font.crimson_pro,
-                    italicRes = R.font.crimson_pro_italic,
+                    regularRes = spec.regularRes,
+                    italicRes = spec.italicRes,
                     lightWeight = lightW,
                     normalWeight = normalW,
                     semiBoldWeight = semiW,
-                    boldWeight = (semiW + 120).coerceAtMost(600)
+                    boldWeight = (semiW + 120).coerceAtMost(spec.maxWght)
                 )
             }
         }
@@ -279,8 +454,10 @@ object ReaderFontRegistry {
 
     /**
      * Tính độ đậm hiển thị tối ưu theo cỡ chữ:
-     * - Với `crimson_pro`: trả đúng `FontWeight(targetWght)` khớp 1:1 với trục `wght` của native Typeface
-     *   để Android không tự tổng hợp thêm nét dày khi vẽ.
+     * - Với các font sách biến thiên nét mảnh (`crimson_pro`, `newsreader`, `source_serif_4`,
+     *   `cormorant_garamond`, `petrona`): trả đúng `FontWeight(targetWght)` khớp 1:1 với trục `wght`.
+     * - Với các font sách tĩnh có biến thể `ExtraLight (200)` (`spectral`, `ibm_plex_serif`):
+     *   dùng `200` cho mức Mảnh và tự hạ về `200`/`300` khi phóng to cỡ chữ.
      * - Với các font tĩnh đa độ đậm (`literata`, `noto_serif`, `merriweather`, `be_vietnam_pro`, `roboto`):
      *   ưu tiên biến thể Light (300) ở mức Mảnh và khi phóng to cỡ chữ (`>= 20sp`).
      */
@@ -289,9 +466,23 @@ object ReaderFontRegistry {
         weight: ReaderFontWeight,
         fontSizeSp: Float
     ): FontWeight {
-        if (fontId == "crimson_pro") {
-            val targetWght = (resolveCrimsonProOpticalWeight(weight, fontSizeSp) / 10) * 10
-            return FontWeight(targetWght.coerceIn(200, 900))
+        val spec = variableBookFontSpecs[fontId]
+        if (spec != null) {
+            val targetWght = ((resolveVariableOpticalWeight(fontId, weight, fontSizeSp) / 10) * 10)
+                .coerceIn(spec.minWght, spec.maxWght)
+            return FontWeight(targetWght.coerceIn(100, 900))
+        }
+        val supportsExtraLightStatic = fontId in setOf("spectral", "ibm_plex_serif")
+        if (supportsExtraLightStatic) {
+            return when (weight) {
+                ReaderFontWeight.LIGHT -> FontWeight(200)
+                ReaderFontWeight.REGULAR -> when {
+                    fontSizeSp >= 24f -> FontWeight(200)
+                    fontSizeSp >= 17f -> FontWeight(300)
+                    else -> FontWeight(400)
+                }
+                ReaderFontWeight.SEMI_BOLD -> FontWeight(600)
+            }
         }
         return when (weight) {
             ReaderFontWeight.LIGHT -> FontWeight(300)
@@ -404,7 +595,37 @@ object ReaderFontRegistry {
         ReaderFontOption(
             id = "crimson_pro",
             displayName = "Crimson Pro",
-            subtitle = "Mặc định • Nét mảnh thanh thoát chuẩn sách in, 100% tiếng Việt"
+            subtitle = "Nét siêu mảnh thanh thoát chuẩn sách in, 100% tiếng Việt"
+        ),
+        ReaderFontOption(
+            id = "newsreader",
+            displayName = "Newsreader",
+            subtitle = "Nét siêu mảnh • Chuyên đọc sách dài tập, tối ưu cỡ chữ quang học"
+        ),
+        ReaderFontOption(
+            id = "source_serif_4",
+            displayName = "Source Serif 4",
+            subtitle = "Nét siêu mảnh • Font sách văn học Adobe, dấu Việt sắc nét"
+        ),
+        ReaderFontOption(
+            id = "cormorant_garamond",
+            displayName = "Cormorant Garamond",
+            subtitle = "Nét mảnh cổ điển • Dáng chữ tiểu thuyết thanh tao, độ tương phản cao"
+        ),
+        ReaderFontOption(
+            id = "petrona",
+            displayName = "Petrona",
+            subtitle = "Nét siêu mảnh • Chuyên sách văn học dịu mắt, phóng to vẫn thanh"
+        ),
+        ReaderFontOption(
+            id = "spectral",
+            displayName = "Spectral",
+            subtitle = "Nét siêu mảnh • Phong cách sách in Pháp tinh tế, đọc lâu không mỏi"
+        ),
+        ReaderFontOption(
+            id = "ibm_plex_serif",
+            displayName = "IBM Plex Serif",
+            subtitle = "Nét mảnh hiện đại • Sạch thoáng, cực kỳ rõ ràng trên màn hình"
         ),
         ReaderFontOption(
             id = "eb_garamond",
@@ -494,6 +715,12 @@ object ReaderFontRegistry {
     fun resolveFontFamily(fontId: String, customFonts: List<CustomImportedFont>): FontFamily {
         return when (fontId) {
             "crimson_pro" -> crimsonProFamily
+            "newsreader" -> newsreaderFamily
+            "source_serif_4" -> sourceSerif4Family
+            "cormorant_garamond" -> cormorantGaramondFamily
+            "petrona" -> petronaFamily
+            "spectral" -> spectralFamily
+            "ibm_plex_serif" -> ibmPlexSerifFamily
             "eb_garamond" -> ebGaramondFamily
             "literata" -> literataFamily
             "noto_serif" -> notoSerifFamily

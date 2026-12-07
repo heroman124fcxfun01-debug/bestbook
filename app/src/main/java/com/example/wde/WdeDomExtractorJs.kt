@@ -35,29 +35,28 @@ object WdeDomExtractorJs {
                   document.documentElement ? document.documentElement.scrollHeight : 0
                 );
                 var vh = window.innerHeight || 640;
-                if (docH > vh + 40) {
+                if (docH > vh + 20) {
                   var targetY = Math.max(0, Math.round((docH - vh) * r));
                   window.scrollTo(0, targetY);
                   if (se) se.scrollTop = targetY;
-                } else {
-                  // Trường hợp web đọc truyện đặt thanh cuộn trong 1 thẻ <div> / <main> riêng
-                  var boxes = document.querySelectorAll('main, article, div, section');
-                  var bestBox = null;
-                  var bestOverflow = 0;
-                  for (var i = 0; i < boxes.length; i++) {
-                    var el = boxes[i];
-                    var ov = el.scrollHeight - el.clientHeight;
-                    if (ov > 120 && ov > bestOverflow) {
-                      var st = window.getComputedStyle(el);
-                      if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll')) {
-                        bestOverflow = ov;
-                        bestBox = el;
-                      }
+                }
+                // Luôn kiểm tra thêm khung cuộn nội bộ (overflow-y: auto/scroll) vì nhiều web đọc sách đặt nội dung & nút chuyển chương trong <div> cuộn riêng
+                var boxes = document.querySelectorAll('main, article, div, section');
+                var bestBox = null;
+                var bestOverflow = 0;
+                for (var i = 0; i < boxes.length; i++) {
+                  var el = boxes[i];
+                  var ov = el.scrollHeight - el.clientHeight;
+                  if (ov > 80 && el.clientHeight >= 180 && ov > bestOverflow) {
+                    var st = window.getComputedStyle(el);
+                    if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay')) {
+                      bestOverflow = ov;
+                      bestBox = el;
                     }
                   }
-                  if (bestBox) {
-                    bestBox.scrollTop = Math.round(bestOverflow * r);
-                  }
+                }
+                if (bestBox) {
+                  bestBox.scrollTop = Math.round(bestOverflow * r);
                 }
                 return 'OK';
               } catch (e) {
@@ -551,29 +550,63 @@ object WdeDomExtractorJs {
               nextStrategy = 'selector';
             }
 
-            // --- Strategy 2: Deep Full-Page Clickable Scan (Text + Icon/SVG + Footer + Sibling Context) ---
+            // --- Strategy 2: Deep Full-Page & Bottom Footer Clickable Scan ("chương", "next", "trang", SPA buttons) ---
             if (!nextElement) {
-              var prevReject = /chương\s*trước|trang\s*trước|tập\s*trước|phần\s*trước|chap\s*trước|prev|previous|quay\s*lại|trở\s*lại|back|mục\s*lục|danh\s*sách|báo\s*lỗi|bình\s*luận|comment|đăng\s*nhập|đăng\s*ký|chia\s*sẻ|share|quảng\s*cáo|sponsor|tải\s*app|theo\s*dõi|đánh\s*giá/i;
+              var prevReject = /chương\s*trước|chuong\s*truoc|trang\s*trước|trang\s*truoc|trang\s*chủ|trang\s*chu|trang\s*đầu|tập\s*trước|phần\s*trước|chap\s*trước|prev|previous|quay\s*lại|trở\s*lại|back|mục\s*lục|danh\s*sách|báo\s*lỗi|bình\s*luận|comment|đăng\s*nhập|đăng\s*ký|chia\s*sẻ|share|quảng\s*cáo|sponsor|tải\s*app|theo\s*dõi|đánh\s*giá|thông\s*tin|giới\s*thiệu|home/i;
               var exactNextPhrases = [
-                'chương tiếp theo', 'chương tiếp', 'chương sau', 'chương kế tiếp', 'chương kế',
-                'chuong tiep theo', 'chuong tiep', 'chuong sau', 'chuong ke',
+                'chương tiếp theo', 'chương tiếp', 'chương sau', 'sang chương', 'chương kế tiếp', 'chương kế',
+                'chuong tiep theo', 'chuong tiep', 'chuong sau', 'sang chuong', 'chuong ke',
                 'đọc chương tiếp', 'đọc chương sau', 'chap tiếp', 'chap sau', 'ch. sau', 'ch. tiếp',
                 'chuyển chương', 'tập tiếp theo', 'tập tiếp', 'tập sau', 'phần tiếp theo', 'phần sau',
-                'trang tiếp theo', 'trang tiếp', 'trang sau', 'trang kế',
+                'trang tiếp theo', 'trang tiếp', 'trang sau', 'sang trang', 'trang kế',
+                'trang tiep theo', 'trang tiep', 'trang sau', 'sang trang',
                 'tiếp theo', 'kế tiếp', 'đọc tiếp', 'xem tiếp',
                 'next chapter', 'next page', 'next ep', 'next', 'sau', 'tiếp', 'tiep'
               ];
-              var arrowPhrases = ['→', '»', '›', '>>', '>', '▶', '❯', 'next →', 'tiếp →', 'sau →', 'chương sau →', 'tiếp »', 'sau »'];
+              var arrowPhrases = ['→', '»', '›', '>>', '>', '▶', '❯', 'next →', 'next »', 'tiếp →', 'sau →', 'chương sau →', 'trang sau →', 'tiếp »', 'sau »'];
               var iconRightRegex = /arrow[-_]?right|chevron[-_]?right|angle[-_]?right|caret[-_]?right|navigate[-_]?next|icon[-_]?next|fa-next|fa-forward|btn-next|chap-next|page-next/;
-              var iconRejectRegex = /(?:^|[\s_\-])(prev|left|back|comment|share|report|ad|ads|advert|banner|promo)(?:$|[\s_\-])/;
+              var iconRejectRegex = /(?:^|[\s_\-])(prev|left|back|comment|share|report|ad|ads|advert|banner|promo|home)(?:$|[\s_\-])/;
 
-              var allClickable = doc.querySelectorAll('a, button, [role="button"], span[onclick], div[onclick], li[onclick], div[class*="next"], span[class*="next"]');
+              // Trích số chương / số trang hiện tại để nhận diện nút kiểu "Chương N+1" hoặc "Trang N+1" ở cuối trang
+              var curNumFromPage = -1;
+              var curNumMatch = (chapterTitle + ' ' + docTitle + ' ' + curUrl).match(/(?:chương|chuong|chapter|chap|trang|page)[\s:\-_\/=]*(\d+)/i);
+              if (curNumMatch) {
+                curNumFromPage = parseInt(curNumMatch[1], 10);
+              }
+
+              // Gom cả thẻ bấm chuẩn lẫn thẻ div/span/li trong thanh điều hướng cuối trang (SPA React/Vue không có onclick inline)
+              var candidateSet = [];
+              var seenNodes = typeof Set === 'function' ? new Set() : null;
+              function pushCandidate(node) {
+                if (!node || node.nodeType !== 1) return;
+                if (seenNodes) {
+                  if (seenNodes.has(node)) return;
+                  seenNodes.add(node);
+                }
+                candidateSet.push(node);
+              }
+
+              var baseClickable = doc.querySelectorAll('a, button, [role="button"], [tabindex], [onclick], input[type="button"], input[type="submit"], .btn, [class*="next"], [class*="chap"], [class*="page"], [class*="nav"] > *, footer a, footer button, footer div, footer span, footer li');
+              for (var bi = 0; bi < baseClickable.length; bi++) {
+                pushCandidate(baseClickable[bi]);
+              }
+              // Bổ sung các thẻ div/span/li lá có chữ ngắn chứa "chương", "next", "trang", "sau", "tiếp" ở nửa dưới trang
+              var extraLeaves = doc.querySelectorAll('div, span, li');
+              for (var ei = 0; ei < extraLeaves.length; ei++) {
+                var elNode = extraLeaves[ei];
+                if (elNode.children && elNode.children.length > 2) continue;
+                var quickTxt = (elNode.textContent || '').replace(/\s+/g, ' ').trim();
+                if (!quickTxt || quickTxt.length > 36) continue;
+                if (/chương|chuong|next|trang|sau|tiếp|tiep|chap|»|→/i.test(quickTxt)) {
+                  pushCandidate(elNode);
+                }
+              }
+
               var bestNextScore = 0;
-
-              for (var ci = 0; ci < allClickable.length; ci++) {
-                var c = allClickable[ci];
+              for (var ci = 0; ci < candidateSet.length; ci++) {
+                var c = candidateSet[ci];
                 if (!isVisible(c)) continue;
-                var rawLabel = (c.innerText || c.textContent || c.getAttribute('title') || c.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                var rawLabel = (c.innerText || c.textContent || c.getAttribute('title') || c.getAttribute('aria-label') || c.value || '').replace(/\s+/g, ' ').trim();
                 var low = rawLabel.toLowerCase();
                 var iconSig = getElementIconSignal(c);
 
@@ -581,23 +614,56 @@ object WdeDomExtractorJs {
                 if (low && prevReject.test(low)) continue;
                 if (iconRejectRegex.test(iconSig) && !/next|sau|tiếp|tiep|kế/.test(low)) continue;
 
+                // Với thẻ div/span/li không phải a/button, yêu cầu phải có tín hiệu bấm được hoặc nằm trong thanh điều hướng/nửa dưới trang
+                var cTag = (c.tagName || '').toLowerCase();
+                var isNativeInteractive = (cTag === 'a' || cTag === 'button' || cTag === 'input' || c.getAttribute('role') === 'button' || !!c.getAttribute('onclick') || c.hasAttribute('tabindex'));
+                var vertRatio = getPageVerticalRatio(c);
+                var inNavOrFooter = !!(c.closest && c.closest('nav, footer, [class*="nav"], [class*="footer"], [class*="bottom"], [class*="pag"], [class*="chap"], [class*="ctrl"], [class*="action"]'));
+                if (!isNativeInteractive) {
+                  var looksClickable = inNavOrFooter || hasPrevOrTocSibling(c);
+                  if (!looksClickable) {
+                    try {
+                      var cst = window.getComputedStyle(c);
+                      if (cst && cst.cursor === 'pointer') looksClickable = true;
+                    } catch (e) {}
+                  }
+                  if (!looksClickable) continue;
+                }
+
                 var sc = 0;
                 if (low) {
                   for (var ep = 0; ep < exactNextPhrases.length; ep++) {
                     var phrase = exactNextPhrases[ep];
                     if (low === phrase) {
-                      sc = 150 - ep;
+                      sc = 155 - ep;
                       break;
                     } else if (low.indexOf(phrase) !== -1 && low.length <= phrase.length + 18) {
-                      sc = Math.max(sc, 108 - ep);
+                      sc = Math.max(sc, 114 - ep);
                     }
                   }
                   if (sc === 0) {
                     for (var ap = 0; ap < arrowPhrases.length; ap++) {
                       if (low === arrowPhrases[ap]) {
-                        sc = 72;
+                        sc = 74;
                         break;
                       }
+                    }
+                  }
+                  // Khớp nút dạng "Chương <N+1>" / "Trang <N+1>" ở cuối trang
+                  if (sc === 0 && curNumFromPage > 0) {
+                    var btnNumMatch = low.match(/(?:chương|chuong|chapter|chap|trang|page)\s*[:#\-]?\s*(\d+)/i);
+                    if (btnNumMatch && parseInt(btnNumMatch[1], 10) === curNumFromPage + 1) {
+                      sc = 122;
+                    }
+                  }
+                  // Nút ở cuối trang chứa chữ "chương" hoặc "trang" nằm cạnh nút trước/mục lục hoặc bên phải thanh chân trang
+                  if (sc === 0 && (inNavOrFooter || vertRatio >= 0.62) && /(?:chương|chuong|trang|next)/i.test(low)) {
+                    var bRect = c.getBoundingClientRect ? c.getBoundingClientRect() : null;
+                    var onRightHalf = !!(bRect && vw > 0 && (bRect.left + bRect.width / 2) >= vw * 0.52);
+                    if (hasPrevOrTocSibling(c) && onRightHalf) {
+                      sc = 92;
+                    } else if (onRightHalf && low.length <= 20) {
+                      sc = 78;
                     }
                   }
                 }
@@ -620,9 +686,9 @@ object WdeDomExtractorJs {
 
                 if (/next|sau|tiep|chap|page/.test(iconSig)) sc += 25;
                 if (candHref) sc += 22;
-                if (hasPrevOrTocSibling(clickTarget)) sc += 55;
-                var vertRatio = getPageVerticalRatio(clickTarget);
-                if (vertRatio >= 0.50) sc += Math.round(vertRatio * 25);
+                if (hasPrevOrTocSibling(clickTarget)) sc += 58;
+                if (inNavOrFooter) sc += 18;
+                if (vertRatio >= 0.50) sc += Math.round(vertRatio * 34);
 
                 if (sc > bestNextScore) {
                   bestNextScore = sc;
@@ -784,7 +850,7 @@ object WdeDomExtractorJs {
             // 7. Check whether the right edge of the viewport is safe for a tap-to-turn fallback
             var rightEdgeSafe = false;
             try {
-              var rx = Math.round(vw * 0.92);
+              var rx = Math.round(vw * 0.90);
               var ry = Math.round(vh * 0.50);
               var edgeEl = doc.elementFromPoint(rx, ry);
               if (edgeEl) {
@@ -851,20 +917,43 @@ object WdeDomExtractorJs {
     val CLICK_NEXT_CHAPTER_JS: String = """
         (function() {
           try {
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
             var el = document.querySelector('[data-wde-next="1"]');
             if (el) {
-              try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (e) {}
-              var rect = el.getBoundingClientRect();
-              var cx = Math.round(rect.left + rect.width / 2);
-              var cy = Math.round(rect.top + rect.height / 2);
+              try { el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' }); } catch (e) {}
+              var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+              var rectRelX = (rect && rect.width > 0 && vw > 0)
+                ? Math.max(0.02, Math.min(0.98, (rect.left + rect.width / 2) / vw))
+                : -1;
+              var rectRelY = (rect && rect.height > 0 && vh > 0)
+                ? Math.max(0.02, Math.min(0.98, (rect.top + rect.height / 2) / vh))
+                : -1;
+              var href = '';
+              if (el.tagName && el.tagName.toLowerCase() === 'a') {
+                href = el.href || '';
+              } else {
+                var childA = el.querySelector && el.querySelector('a[href]');
+                if (childA) href = childA.href || '';
+              }
+              if (href && (href.indexOf('javascript:') === 0 || href === window.location.href || href === window.location.href + '#')) {
+                href = '';
+              }
+              var cx = rect ? Math.round(rect.left + rect.width / 2) : Math.round(vw * 0.5);
+              var cy = rect ? Math.round(rect.top + rect.height / 2) : Math.round(vh * 0.5);
               var opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
               try { el.focus({ preventScroll: true }); } catch (e) {}
               try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
-              try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
               try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
-              try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
-              el.click();
-              return 'CLICKED_EL';
+              try { el.click(); } catch (e) {
+                try { el.dispatchEvent(new MouseEvent('click', opts)); } catch (e2) {}
+              }
+              return JSON.stringify({
+                status: 'CLICKED_EL',
+                href: href,
+                rectRelX: rectRelX,
+                rectRelY: rectRelY
+              });
             }
             var sel = document.querySelector('[data-wde-next-select]');
             if (sel) {
@@ -873,18 +962,18 @@ object WdeDomExtractorJs {
                 sel.selectedIndex = targetIdx;
                 sel.dispatchEvent(new Event('input', { bubbles: true }));
                 sel.dispatchEvent(new Event('change', { bubbles: true }));
-                return 'CHANGED_SELECT';
+                return JSON.stringify({ status: 'CHANGED_SELECT', href: '', rectRelX: -1, rectRelY: -1 });
               }
             }
-            return 'NOT_FOUND';
+            return JSON.stringify({ status: 'NOT_FOUND', href: '', rectRelX: -1, rectRelY: -1 });
           } catch (e) {
-            return 'ERROR:' + (e && e.message ? e.message : String(e));
+            return JSON.stringify({ status: 'ERROR', error: (e && e.message ? e.message : String(e)), href: '', rectRelX: -1, rectRelY: -1 });
           }
         })();
     """.trimIndent()
 
     /**
-     * Chạm tổng hợp vào vùng cạnh phải màn hình (92% chiều rộng, 50% chiều cao)
+     * Chạm tổng hợp sạch 1 nhịp vào đúng điểm cố định bên cạnh phải (90% chiều rộng, 50% chiều cao — ngang từ tâm màn hình sang sát mép phải)
      * dành cho các web đọc truyện kiểu lật trang khi chạm cạnh phải (hoạt động cả khi chạy ẩn).
      */
     val TAP_RIGHT_EDGE_JS: String = """
@@ -892,15 +981,13 @@ object WdeDomExtractorJs {
           try {
             var vw = window.innerWidth || 360;
             var vh = window.innerHeight || 640;
-            var x = Math.round(vw * 0.92);
+            var x = Math.round(vw * 0.90);
             var y = Math.round(vh * 0.50);
             var target = document.elementFromPoint(x, y) || document.body;
             if (!target) return 'NO_TARGET';
             var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y, button: 0 };
             try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
-            try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
             try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
-            try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
             try { target.dispatchEvent(new MouseEvent('click', opts)); } catch (e) {}
             return 'TAPPED_JS';
           } catch (e) {
@@ -986,7 +1073,8 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
-     * Nhảy tức thì xuống cuối trang (1 bước duy nhất, không chờ hiệu ứng cuộn) để kích hoạt nút Chương sau lazy-load.
+     * Nhảy tức thì xuống cuối trang (cả `window` lẫn khung cuộn nội bộ `overflow-y: auto/scroll`)
+     * để làm lộ thanh/nút chuyển chương, nút Next, nút Trang ở chân trang.
      */
     val INSTANT_SCROLL_BOTTOM_JS: String = """
         (function() {
@@ -999,6 +1087,23 @@ object WdeDomExtractorJs {
             );
             window.scrollTo(0, docH);
             if (se) se.scrollTop = docH;
+            var boxes = document.querySelectorAll('main, article, div, section');
+            var bestBox = null;
+            var bestOverflow = 0;
+            for (var i = 0; i < boxes.length; i++) {
+              var el = boxes[i];
+              var ov = el.scrollHeight - el.clientHeight;
+              if (ov > 80 && el.clientHeight >= 180 && ov > bestOverflow) {
+                var st = window.getComputedStyle(el);
+                if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay')) {
+                  bestOverflow = ov;
+                  bestBox = el;
+                }
+              }
+            }
+            if (bestBox) {
+              bestBox.scrollTop = bestOverflow;
+            }
             return 'OK';
           } catch (e) {
             return 'ERR';
@@ -1008,21 +1113,26 @@ object WdeDomExtractorJs {
 
     /**
      * Vòng lặp kiểm tra DOM siêu nhẹ chạy mỗi 150ms (Smart DOM Polling):
-     * Tính nhanh textHash (FNV-1a 32-bit) & độ dài nội dung chữ đọc chính để phát hiện đổi trang tức thì.
+     * Tính nhanh textHash (FNV-1a 32-bit), chữ đang hiển thị ngay trên khung nhìn (elementFromPoint)
+     * và vị trí cuộn ngang/dọc + CSS transform của trình đọc lật trang ngang để phát hiện sang trang tức thì.
      */
     val SMART_DOM_TEXT_PROBE_JS: String = """
         (function() {
           try {
             var loc = window.location.href || '';
             var ready = document.readyState || '';
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
             var selectors = ['#chapter-c', '#chapter-content', '.chapter-c', '.chapter-content', '#vung_doc', '.reading-content', '.nh-read__content', '.chapter-body', 'article', 'main'];
             var txt = '';
+            var mainEl = null;
             for (var i = 0; i < selectors.length; i++) {
               var el = document.querySelector(selectors[i]);
               if (el) {
                 var t = (el.innerText || el.textContent || '').trim();
                 if (t.length >= 80) {
                   txt = t;
+                  mainEl = el;
                   break;
                 }
               }
@@ -1032,10 +1142,29 @@ object WdeDomExtractorJs {
             }
             var len = txt.length;
             var sx = Math.round(window.scrollX || window.pageXOffset || (document.documentElement ? document.documentElement.scrollLeft : 0) || 0);
+            var sy = Math.round(window.scrollY || window.pageYOffset || (document.documentElement ? document.documentElement.scrollTop : 0) || 0);
+
+            // Lấy mẫu nội dung & trạng thái dịch chuyển (scrollLeft / CSS transform) ngay tại tâm màn hình
+            // để nhận ra ngay các trình đọc web lật trang ngang không đổi URL hay innerText toàn trang
+            var vpSig = '';
+            try {
+              var ys = [0.30, 0.50, 0.70];
+              for (var k = 0; k < ys.length; k++) {
+                var vpEl = document.elementFromPoint(Math.round(vw * 0.50), Math.round(vh * ys[k]));
+                if (vpEl) {
+                  vpSig += '|' + (vpEl.innerText || vpEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+                }
+              }
+              if (mainEl) {
+                var mst = window.getComputedStyle ? window.getComputedStyle(mainEl) : null;
+                vpSig += '|msl=' + Math.round(mainEl.scrollLeft || 0) + '|mt=' + (mst && mst.transform && mst.transform !== 'none' ? mst.transform : '');
+              }
+            } catch (e) {}
+
             var sample = len > 720
               ? (txt.slice(0, 320) + '|' + txt.slice(Math.floor(len / 2) - 80, Math.floor(len / 2) + 80) + '|' + txt.slice(-240))
               : txt;
-            var hashInput = sample + '|sx=' + sx;
+            var hashInput = sample + '|sx=' + sx + '|sy=' + sy + vpSig;
             var hash = 2166136261;
             for (var j = 0; j < hashInput.length; j++) {
               hash ^= hashInput.charCodeAt(j);
@@ -1428,7 +1557,8 @@ object WdeDomExtractorJs {
     }
 
     /**
-     * Gửi chạm tổng hợp JS vào tọa độ tương đối (relX, relY) khi WebView đang chạy ẩn dưới nền.
+     * Gửi ĐÚNG 1 nhịp chạm tổng hợp JS sạch vào tọa độ tương đối (relX, relY)
+     * (không bắn trùng lặp nhiều TouchEvent + MouseEvent + click gây nhảy trang lung tung).
      */
     fun tapAtPointJs(relX: Float, relY: Float): String {
         val cx = relX.coerceIn(0.02f, 0.98f)
@@ -1443,20 +1573,10 @@ object WdeDomExtractorJs {
                 var target = document.elementFromPoint(x, y) || document.body;
                 if (!target) return 'NO_TARGET';
                 var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, pageX: x + (window.scrollX || 0), pageY: y + (window.scrollY || 0), screenX: x, screenY: y, button: 0 };
-                // Gửi đầy đủ TouchEvent (cho web đọc sách di động bắt touchstart/touchend) + PointerEvent + MouseEvent + click
-                try {
-                  if (typeof Touch === 'function' && typeof TouchEvent === 'function') {
-                    var tObj = new Touch({ identifier: Date.now() % 10000, target: target, clientX: x, clientY: y, pageX: opts.pageX, pageY: opts.pageY, screenX: x, screenY: y, radiusX: 6, radiusY: 6, force: 1 });
-                    target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [tObj], targetTouches: [tObj], changedTouches: [tObj] }));
-                    target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [tObj] }));
-                  }
-                } catch (e) {}
                 try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
-                try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
                 try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
-                try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
-                try { target.click(); } catch (e) {
-                  try { target.dispatchEvent(new MouseEvent('click', opts)); } catch (e2) {}
+                try { target.dispatchEvent(new MouseEvent('click', opts)); } catch (e) {
+                  try { target.click(); } catch (e2) {}
                 }
                 return 'TAPPED_POINT';
               } catch (e) {

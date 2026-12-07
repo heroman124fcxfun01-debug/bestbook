@@ -2612,13 +2612,15 @@ object WdeScraperEngine {
                         }
                     }
 
-                    // 1b. Cuộn nhanh để lộ nút chuyển chương cuối trang (siêu tốc: 1 lệnh tức thì thay vì 920ms)
+                    // 1b. Cuộn xuống cuối trang để lộ nút chuyển chương / Next / Trang cuối trang
                     if (turnMode != WdePageTurnMode.TAP_RIGHT_EDGE) {
                         _state.update {
                             it.copy(statusMessage = "Đang trích xuất $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                         }
                         if (turboEnabled) {
                             evaluateJsSuspend(wv, WdeDomExtractorJs.INSTANT_SCROLL_BOTTOM_JS)
+                            // Chờ nhẹ để thanh điều hướng / nút chuyển trang cuối trang render xong
+                            delay(240L)
                         } else {
                             scrollPageToBottomSmoothly(wv)
                         }
@@ -2626,7 +2628,7 @@ object WdeScraperEngine {
                         _state.update {
                             it.copy(statusMessage = "Đang đọc nội dung $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                         }
-                        // Nghỉ ngắn để trình đọc web (SPA/JS) gắn xong bộ lắng nghe chạm lật trang trước khi quét & bấm tiếp
+                        // Nghỉ ngắn để trình đọc web (SPA/JS) ổn định khung nhìn trước khi quét & chạm cạnh phải
                         delay(if (turboEnabled) 220L else 320L)
                     }
 
@@ -2659,11 +2661,8 @@ object WdeScraperEngine {
                                 isHardCaptchaObstacle = true
                                 break
                             }
-                            // Quảng cáo mềm / lớp phủ tạm -> tự đóng hoặc ẩn rồi thử trích xuất lại
+                            // Quảng cáo mềm / lớp phủ tạm -> tự đóng hoặc ẩn rồi thử trích xuất lại (không chạm lung tung)
                             evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                            if (extractAttempt == 1 && turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
-                                performRightEdgeTap(wv)
-                            }
                             delay(if (extractAttempt == 0) 450L else 700L)
                             continue
                         }
@@ -2694,8 +2693,8 @@ object WdeScraperEngine {
                         cleaned = cleanedCandidate
 
                         if (cleanedCandidate.paragraphs.isNotEmpty() && charsCount >= 60) {
-                            // Nếu có lớp phủ quảng cáo mềm đang nổi bên trên nhưng chữ vẫn trích xuất được -> âm thầm dọn trước khi lật trang
-                            if (candidateObj.optBoolean("hasSoftOverlay", false)) {
+                            // Nếu có lớp phủ quảng cáo mềm đang nổi bên trên (chỉ dọn khi không ở chế độ chạm cạnh phải để tránh click nhầm nút đóng/UI)
+                            if (turnMode != WdePageTurnMode.TAP_RIGHT_EDGE && candidateObj.optBoolean("hasSoftOverlay", false)) {
                                 evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
                             }
                             break
@@ -2969,20 +2968,49 @@ object WdeScraperEngine {
                                     it.copy(statusMessage = "Đang $methodLabel (${collectedChapters.size + 1}/$effectiveLimit $unitLabel)…")
                                 }
 
+                                var effectiveNextHref = nextHref
                                 if (hasNextElement || hasNextSelect) {
-                                    val clickResult = evaluateJsSuspend(wv, WdeDomExtractorJs.CLICK_NEXT_CHAPTER_JS)
-                                    if (!clickResult.contains("NOT_FOUND") && !clickResult.contains("ERROR")) {
+                                    val clickRaw = evaluateJsSuspend(wv, WdeDomExtractorJs.CLICK_NEXT_CHAPTER_JS)
+                                    val clickObj = parseJsonObject(clickRaw)
+                                    val clickStatus = clickObj?.optString("status").orEmpty()
+                                    val clickedHref = clickObj?.optString("href").orEmpty().trim()
+                                    if (effectiveNextHref.isBlank() && clickedHref.startsWith("http") && clickedHref != prevUrl) {
+                                        effectiveNextHref = clickedHref
+                                    }
+                                    val rectRelX = clickObj?.optDouble("rectRelX", -1.0)?.toFloat() ?: -1f
+                                    val rectRelY = clickObj?.optDouble("rectRelY", -1.0)?.toFloat() ?: -1f
+
+                                    val clickSucceeded = clickStatus == "CLICKED_EL" ||
+                                        clickStatus == "CHANGED_SELECT" ||
+                                        (clickObj == null && !clickRaw.contains("NOT_FOUND") && !clickRaw.contains("ERROR"))
+                                    if (clickSucceeded) {
                                         advanced = waitForNavigationOrDomChange(
                                             wv = wv,
                                             prevSeq = prevSeq,
                                             prevUrl = prevUrl,
                                             prevProbeHash = prevProbeHash,
-                                            timeoutMs = if (hasValidNextHref) 6_000L else 12_000L
+                                            timeoutMs = 3_800L
+                                        )
+                                    }
+
+                                    // Nếu click JS chưa kích hoạt được SPA/trình đọc di động -> chạm thật bằng MotionEvent đúng tâm nút đã cuộn vào màn hình
+                                    if (!advanced && clickStatus == "CLICKED_EL" &&
+                                        rectRelX in 0.02f..0.98f && rectRelY in 0.02f..0.98f
+                                    ) {
+                                        delay(160L)
+                                        performPointTap(wv, rectRelX, rectRelY)
+                                        advanced = waitForNavigationOrDomChange(
+                                            wv = wv,
+                                            prevSeq = prevSeq,
+                                            prevUrl = prevUrl,
+                                            prevProbeHash = prevProbeHash,
+                                            timeoutMs = if (effectiveNextHref.isNotBlank()) 4_200L else 8_000L
                                         )
                                     }
                                 }
 
-                                if (!advanced && hasValidNextHref) {
+                                val canLoadNextHref = effectiveNextHref.startsWith("http") && effectiveNextHref != prevUrl
+                                if (!advanced && canLoadNextHref) {
                                     lastMainFrameError = null
                                     val refererHeaders = if (prevUrl.startsWith("http")) {
                                         mapOf("Referer" to prevUrl)
@@ -2990,9 +3018,9 @@ object WdeScraperEngine {
                                         emptyMap()
                                     }
                                     if (refererHeaders.isNotEmpty()) {
-                                        wv.loadUrl(nextHref, refererHeaders)
+                                        wv.loadUrl(effectiveNextHref, refererHeaders)
                                     } else {
-                                        wv.loadUrl(nextHref)
+                                        wv.loadUrl(effectiveNextHref)
                                     }
                                     advanced = waitForNavigationOrDomChange(
                                         wv = wv,
@@ -3004,7 +3032,7 @@ object WdeScraperEngine {
                                 }
                             }
 
-                            // 3b. Ở chế độ AUTO: dự phòng chạm đúng 1 điểm cố định bên cạnh phải (0.92, 0.50)
+                            // 3b. Ở chế độ AUTO: dự phòng chạm đúng 1 điểm cố định ngang từ tâm sang sát mép phải (0.90, 0.50)
                             if (turnMode == WdePageTurnMode.AUTO &&
                                 !advanced && !nextDisabled && !customTargetDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()
                             ) {
@@ -3448,10 +3476,10 @@ object WdeScraperEngine {
     }
 
     /**
-     * Thực hiện chạm ĐÚNG 1 điểm cố định bên cạnh phải (0.92, 0.50) và chờ trang mới tải:
-     * - Bước 1: Chạm thật `MotionEvent` chuẩn `SOURCE_TOUCHSCREEN` (như ngón tay chạm màn hình)
-     * - Bước 2 (nếu trang chưa sang sau 3.5s): Chạm JS đầy đủ `TouchEvent + PointerEvent + click` tại CÙNG điểm (0.92, 0.50)
-     * - Bước 3 (nếu vẫn chưa sang): Dọn quảng cáo mềm an toàn, đợi 350ms rồi chạm thật lại đúng điểm (0.92, 0.50)
+     * Thực hiện chạm ĐÚNG 1 điểm cố định ngang từ giữa màn hình sang gần sát mép cạnh phải (0.90, 0.50):
+     * - Bước 1: Chạm thật `MotionEvent` chuẩn `SOURCE_TOUCHSCREEN` đúng 1 nhịp tại (0.90, 0.50).
+     * - Bước 2 (chỉ khi Bước 1 chưa đổi trang — ví dụ WebView đang ẩn): Chạm JS sạch 1 nhịp tại CÙNG điểm (0.90, 0.50).
+     * Tuyệt đối không bấm quảng cáo hay chạm điểm thứ 3 lung tung.
      */
     private suspend fun performRightEdgeTapAndWait(
         wv: WebView,
@@ -3465,51 +3493,35 @@ object WdeScraperEngine {
                 prevSeq = prevSeq,
                 prevUrl = prevUrl,
                 prevProbeHash = prevProbeHash,
-                timeoutMs = 3_500L
+                timeoutMs = 3_200L
             )
         ) {
             return true
         }
 
-        // Bước 2: Gửi TouchEvent + Click JS ngay tại cùng điểm cố định (0.92, 0.50) (xử lý tốt cả khi chạy ẩn/mất tiêu điểm)
+        // Bước 2 dự phòng khi WebView đang chạy ẩn hoặc không nhận MotionEvent: 1 nhịp JS sạch tại đúng (0.90, 0.50)
         lastMainFrameError = null
-        evaluateJsSuspend(wv, WdeDomExtractorJs.tapAtPointJs(0.92f, 0.50f))
-        if (waitForNavigationOrDomChange(
-                wv = wv,
-                prevSeq = prevSeq,
-                prevUrl = prevUrl,
-                prevProbeHash = prevProbeHash,
-                timeoutMs = 3_500L
-            )
-        ) {
-            return true
-        }
-
-        // Bước 3: Dọn quảng cáo mềm (không đụng tới vùng chạm lật sách) rồi chạm thật lại 1 lần nữa
-        lastMainFrameError = null
-        evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-        delay(350L)
-        performRightEdgeTap(wv)
+        evaluateJsSuspend(wv, WdeDomExtractorJs.tapAtPointJs(0.90f, 0.50f))
         return waitForNavigationOrDomChange(
             wv = wv,
             prevSeq = prevSeq,
             prevUrl = prevUrl,
             prevProbeHash = prevProbeHash,
-            timeoutMs = 4_200L
+            timeoutMs = 3_200L
         )
     }
 
     /**
-     * Thực hiện chạm thật vào cạnh phải màn hình WebView (92% chiều rộng, 50% chiều cao)
-     * bằng Android MotionEvent chuẩn cảm ứng (khi đang hiển thị) hoặc JS chạm (khi chạy ẩn).
+     * Thực hiện chạm thật vào đúng điểm ngang từ giữa màn hình sang gần sát mép phải WebView (90% chiều rộng, 50% chiều cao)
+     * bằng Android MotionEvent chuẩn cảm ứng (khi đang hiển thị) hoặc JS chạm sạch (khi chạy ẩn).
      */
     private suspend fun performRightEdgeTap(wv: WebView) {
-        performPointTap(wv, 0.92f, 0.50f)
+        performPointTap(wv, 0.90f, 0.50f)
     }
 
     /**
      * Thực hiện chạm vào tọa độ tương đối (relX, relY) trên WebView bằng MotionEvent chuẩn `SOURCE_TOUCHSCREEN`
-     * khi đang mở hoặc JS TouchEvent/click tổng hợp khi WebView đang thu nhỏ chạy ẩn dưới nền.
+     * khi đang mở hoặc JS click sạch khi WebView đang thu nhỏ chạy ẩn dưới nền.
      */
     private suspend fun performPointTap(wv: WebView, relX: Float, relY: Float) {
         val cx = relX.coerceIn(0.02f, 0.98f)
@@ -3526,8 +3538,8 @@ object WdeScraperEngine {
             wv.dispatchTouchEvent(downEv)
             downEv.recycle()
 
-            // Giữ nhịp chạm 65ms giống ngón tay thật để trình duyệt không bỏ qua sự kiện tap sau nhiều lần lật trang
-            delay(65L)
+            // Giữ nhịp chạm 55ms gọn, giống ngón tay thật chạm 1 điểm cố định
+            delay(55L)
 
             val upTime = SystemClock.uptimeMillis()
             val upEv = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, tapX, tapY, 0).apply {

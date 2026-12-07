@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.webkit.WebView
@@ -156,6 +157,7 @@ import com.example.wde.WdeScraperEngine
 import com.example.wde.WdeSessionState
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /**
  * Màn hình Trình duyệt Web gốc (Native Android WebView) cho tính năng WDE:
@@ -225,7 +227,18 @@ fun WdeBrowserScreen(
     LaunchedEffect(wdeState.webReaderEnabled) {
         showReaderChromeBars = !wdeState.webReaderEnabled
     }
-    val showBrowserChrome = !wdeState.webReaderEnabled || showReaderChromeBars
+
+    // Chế độ Ẩn toàn bộ icon WDE (ấn nút đôi mắt trong menu +, chạm 2 lần vào màn hình để hiện lại)
+    var areWdeIconsHidden by remember { mutableStateOf(false) }
+    var showDoubleTapRestoreHint by remember { mutableStateOf(false) }
+    LaunchedEffect(showDoubleTapRestoreHint) {
+        if (showDoubleTapRestoreHint) {
+            delay(2400L)
+            showDoubleTapRestoreHint = false
+        }
+    }
+
+    val showBrowserChrome = !areWdeIconsHidden && (!wdeState.webReaderEnabled || showReaderChromeBars)
 
     // Floating water-droplet menu (+) & results popup window (☰) states
     var isWdeActionMenuExpanded by remember { mutableStateOf(false) }
@@ -276,6 +289,10 @@ fun WdeBrowserScreen(
             showResultsPopup -> showResultsPopup = false
             isWdeActionMenuExpanded -> isWdeActionMenuExpanded = false
             showWebReaderPopover -> showWebReaderPopover = false
+            areWdeIconsHidden -> {
+                areWdeIconsHidden = false
+                showDoubleTapRestoreHint = false
+            }
             wdeState.webReaderEnabled && !showReaderChromeBars -> showReaderChromeBars = true
             !WdeScraperEngine.goBack(context) -> onCloseBrowser()
         }
@@ -294,13 +311,23 @@ fun WdeBrowserScreen(
     val isBusyBuilding = wdeState.phase == WdeScrapePhase.BUILDING_EPUB
 
     val currentOnCenterTap by rememberUpdatedState(newValue = {
-        if (wdeState.webReaderEnabled) {
+        if (!areWdeIconsHidden && wdeState.webReaderEnabled) {
             if (showReaderChromeBars) {
                 showWebReaderPopover = false
                 isWdeActionMenuExpanded = false
                 showResultsPopup = false
                 showReaderChromeBars = false
             } else {
+                showReaderChromeBars = true
+            }
+        }
+    })
+
+    val currentOnDoubleTapRestore by rememberUpdatedState(newValue = {
+        if (areWdeIconsHidden) {
+            areWdeIconsHidden = false
+            showDoubleTapRestoreHint = false
+            if (wdeState.webReaderEnabled) {
                 showReaderChromeBars = true
             }
         }
@@ -328,17 +355,17 @@ fun WdeBrowserScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(paperBg)
-                        .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 6.dp),
+                        .padding(start = 8.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     // Back button
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .background(trayBg)
-                            .border(1.2.dp, borderCol.copy(alpha = 0.7f), CircleShape)
+                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), CircleShape)
                             .clickable {
                                 if (!WdeScraperEngine.goBack(context)) {
                                     onCloseBrowser()
@@ -351,7 +378,7 @@ fun WdeBrowserScreen(
                             imageVector = Icons.Rounded.ArrowBackIosNew,
                             contentDescription = "Quay lại",
                             tint = primaryInk,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                     }
 
@@ -359,11 +386,11 @@ fun WdeBrowserScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp)
+                            .height(32.dp)
                             .clip(RoundedCornerShape(50))
                             .background(trayBg)
-                            .border(1.2.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(50))
-                            .padding(horizontal = 11.dp),
+                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -372,7 +399,7 @@ fun WdeBrowserScreen(
                             onValueChange = { urlDraft = it },
                             singleLine = true,
                             textStyle = TextStyle(
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 color = primaryInk,
                                 fontWeight = FontWeight.Medium
                             ),
@@ -397,7 +424,7 @@ fun WdeBrowserScreen(
                                 contentDescription = "Xóa địa chỉ",
                                 tint = secondaryInk,
                                 modifier = Modifier
-                                    .size(14.dp)
+                                    .size(12.dp)
                                     .clickable { urlDraft = "" }
                             )
                         }
@@ -406,10 +433,10 @@ fun WdeBrowserScreen(
                     // Reload button
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .background(trayBg)
-                            .border(1.2.dp, borderCol.copy(alpha = 0.7f), CircleShape)
+                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), CircleShape)
                             .clickable { WdeScraperEngine.reload(context) }
                             .testTag("wde_browser_reload_button"),
                         contentAlignment = Alignment.Center
@@ -418,7 +445,7 @@ fun WdeBrowserScreen(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Tải lại",
                             tint = primaryInk,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
 
@@ -441,18 +468,18 @@ fun WdeBrowserScreen(
                             }
                         },
                         isPill = true,
-                        shadowOffset = 2.dp,
-                        pressDepth = 1.5.dp,
-                        borderWidth = 1.3.dp,
+                        shadowOffset = 1.5.dp,
+                        pressDepth = 1.dp,
+                        borderWidth = 1.1.dp,
                         containerColor = if (readerActive) IosOrange else trayBg,
                         borderColor = borderCol,
                         shadowColor = shadowCol,
                         modifier = Modifier
-                            .height(34.dp)
+                            .height(28.dp)
                             .testTag("wde_browser_reader_mode_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -460,11 +487,11 @@ fun WdeBrowserScreen(
                                 imageVector = Icons.Rounded.MenuBook,
                                 contentDescription = "Chế độ đọc sách trên web",
                                 tint = if (readerActive) NeoInkLight else primaryInk,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = "Đọc",
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (readerActive) NeoInkLight else primaryInk,
                                 maxLines = 1,
@@ -476,7 +503,7 @@ fun WdeBrowserScreen(
                     // Close / Return to WDE Hub
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onCloseBrowser)
                             .testTag("wde_browser_close_button"),
@@ -486,7 +513,7 @@ fun WdeBrowserScreen(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Đóng trình duyệt",
                             tint = secondaryInk,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
@@ -524,14 +551,18 @@ fun WdeBrowserScreen(
                 factory = { ctx ->
                     WdeCenterTapFrameLayout(ctx).also { frame ->
                         frame.readerModeActive = wdeState.webReaderEnabled
+                        frame.iconsHidden = areWdeIconsHidden
                         frame.onCenterTap = { currentOnCenterTap() }
+                        frame.onDoubleTap = { currentOnDoubleTapRestore() }
                         hostContainer = frame
                         WdeScraperEngine.attachWebView(ctx, frame)
                     }
                 },
                 update = { frame ->
                     frame.readerModeActive = wdeState.webReaderEnabled
+                    frame.iconsHidden = areWdeIconsHidden
                     frame.onCenterTap = { currentOnCenterTap() }
+                    frame.onDoubleTap = { currentOnDoubleTapRestore() }
                     hostContainer = frame
                     WdeScraperEngine.attachWebView(frame.context, frame)
                 },
@@ -1218,7 +1249,7 @@ fun WdeBrowserScreen(
                     .padding(
                         start = 12.dp,
                         end = 12.dp,
-                        bottom = floatingBottomPadding + 84.dp
+                        bottom = floatingBottomPadding + 58.dp
                     )
                     .widthIn(max = 520.dp)
             ) {
@@ -1237,6 +1268,47 @@ fun WdeBrowserScreen(
             }
 
             // =====================================================================
+            // 2g-bis. GỢI Ý NHẸ KHI ĐÃ ẨN TOÀN BỘ ICON WDE (TỰ TẮT SAU 2.4 GIÂY)
+            // =====================================================================
+            androidx.compose.animation.AnimatedVisibility(
+                visible = areWdeIconsHidden && showDoubleTapRestoreHint,
+                enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+                exit = fadeOut(tween(240)) + slideOutVertically { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 20.dp, vertical = 22.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xD91A1D24),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Chạm 2 lần vào màn hình để hiện lại nút",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Kích thước giọt nước WDE thu gọn đúng 2/3 (72.dp -> 48.dp)
+            val wdeDropletSize = 48.dp
+
+            // =====================================================================
             // 2h. NÚT TRÒN GIỌT NƯỚC BÊN TRÁI DƯỚI CÙNG (☰ Mở cửa sổ kết quả quét)
             // =====================================================================
             androidx.compose.animation.AnimatedVisibility(
@@ -1245,7 +1317,7 @@ fun WdeBrowserScreen(
                 exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.88f),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 14.dp, bottom = floatingBottomPadding)
+                    .padding(start = 12.dp, bottom = floatingBottomPadding)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     ReaderWaterDropletButton(
@@ -1256,7 +1328,7 @@ fun WdeBrowserScreen(
                             showResultsPopup = !showResultsPopup
                         },
                         isDarkReaderPaper = isDarkDroplet,
-                        size = 72.dp,
+                        size = wdeDropletSize,
                         accentColor = if (showResultsPopup) IosBlue else null,
                         modifier = Modifier.testTag("wde_results_menu_button")
                     ) {
@@ -1264,7 +1336,7 @@ fun WdeBrowserScreen(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "Mở cửa sổ kết quả quét",
                             tint = if (showResultsPopup) IosBlue else dropletInk,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -1275,13 +1347,13 @@ fun WdeBrowserScreen(
                                 .offset(x = 2.dp, y = (-2).dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(IosGreen)
-                                .border(1.4.dp, borderCol, RoundedCornerShape(50))
-                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                .border(1.2.dp, borderCol, RoundedCornerShape(50))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "${wdeState.scrapedChapterCount}",
-                                fontSize = 10.sp,
+                                fontSize = 9.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
                                 maxLines = 1
@@ -1293,7 +1365,7 @@ fun WdeBrowserScreen(
 
             // =====================================================================
             // 2i. NÚT TRÒN GIỌT NƯỚC BÊN PHẢI DƯỚI CÙNG (+)
-            //     Ấn vào xổ dọc 3 nút tròn giọt nước: Quét, Quét tiếp, Lưu
+            //     Ấn vào xổ dọc 4 nút tròn giọt nước: Quét, Quét tiếp, Lưu, Ẩn (Đôi mắt)
             // =====================================================================
             val addIconRotation by animateFloatAsState(
                 targetValue = if (isWdeActionMenuExpanded) 45f else 0f,
@@ -1310,11 +1382,11 @@ fun WdeBrowserScreen(
                 exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.88f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = floatingBottomPadding)
+                    .padding(end = 12.dp, bottom = floatingBottomPadding)
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     androidx.compose.animation.AnimatedVisibility(
                         visible = isWdeActionMenuExpanded,
@@ -1332,7 +1404,7 @@ fun WdeBrowserScreen(
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             // 1. Nút tròn Quét (hoặc Dừng khi đang quét)
                             val scanAccent = if (isScanningOrPaused) IosRed else IosBlue
@@ -1360,23 +1432,24 @@ fun WdeBrowserScreen(
                                     }
                                 },
                                 isDarkReaderPaper = isDarkDroplet,
-                                size = 72.dp,
+                                size = wdeDropletSize,
                                 accentColor = scanAccent,
                                 modifier = Modifier.testTag("wde_browser_scan_button")
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isScanningOrPaused) Icons.Rounded.Stop else Icons.Rounded.AutoAwesome,
                                         contentDescription = if (isScanningOrPaused) "Dừng quét" else "Quét",
                                         tint = scanAccent,
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Text(
                                         text = if (isScanningOrPaused) "Dừng" else "Quét",
-                                        fontSize = 10.5.sp,
+                                        fontSize = 8.sp,
+                                        lineHeight = 9.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = dropletInk,
                                         maxLines = 1,
@@ -1399,23 +1472,24 @@ fun WdeBrowserScreen(
                                     }
                                 },
                                 isDarkReaderPaper = isDarkDroplet,
-                                size = 72.dp,
+                                size = wdeDropletSize,
                                 accentColor = if (canContinueScan) IosOrange else null,
                                 modifier = Modifier.testTag("wde_browser_continue_scan_button")
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.LibraryAdd,
                                         contentDescription = "Quét tiếp vào sách đã có",
                                         tint = if (canContinueScan) IosOrange else dropletInk.copy(alpha = 0.45f),
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Quét tiếp",
-                                        fontSize = 10.sp,
+                                        text = "Tiếp",
+                                        fontSize = 8.sp,
+                                        lineHeight = 9.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = if (canContinueScan) dropletInk else dropletInk.copy(alpha = 0.45f),
                                         maxLines = 1,
@@ -1439,25 +1513,63 @@ fun WdeBrowserScreen(
                                     }
                                 },
                                 isDarkReaderPaper = isDarkDroplet,
-                                size = 72.dp,
+                                size = wdeDropletSize,
                                 accentColor = if (canSaveNow) IosGreen else null,
                                 modifier = Modifier.testTag("wde_toolbar_collect_save_button")
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Save,
                                         contentDescription = "Lưu sách đã quét",
                                         tint = if (canSaveNow) IosGreen else dropletInk.copy(alpha = 0.72f),
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = if (hasCollectedChapters) "Lưu (${wdeState.scrapedChapterCount})" else "Lưu",
-                                        fontSize = 10.sp,
+                                        text = if (hasCollectedChapters) "Lưu(${wdeState.scrapedChapterCount})" else "Lưu",
+                                        fontSize = 8.sp,
+                                        lineHeight = 9.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = if (canSaveNow) dropletInk else dropletInk.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            // 4. Nút tròn Đôi mắt (Ẩn toàn bộ nút WDE — chạm 2 lần vào màn hình để hiện lại)
+                            ReaderWaterDropletButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    showWebReaderPopover = false
+                                    showResultsPopup = false
+                                    isWdeActionMenuExpanded = false
+                                    areWdeIconsHidden = true
+                                    showDoubleTapRestoreHint = true
+                                },
+                                isDarkReaderPaper = isDarkDroplet,
+                                size = wdeDropletSize,
+                                accentColor = null,
+                                modifier = Modifier.testTag("wde_hide_icons_button")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = "Ẩn các nút điều khiển WDE",
+                                        tint = dropletInk,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Ẩn",
+                                        fontSize = 8.sp,
+                                        lineHeight = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = dropletInk,
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -1475,7 +1587,7 @@ fun WdeBrowserScreen(
                             isWdeActionMenuExpanded = !isWdeActionMenuExpanded
                         },
                         isDarkReaderPaper = isDarkDroplet,
-                        size = 72.dp,
+                        size = wdeDropletSize,
                         accentColor = if (isWdeActionMenuExpanded) IosBlue else null,
                         modifier = Modifier.testTag("wde_floating_add_menu_button")
                     ) {
@@ -1484,7 +1596,7 @@ fun WdeBrowserScreen(
                             contentDescription = if (isWdeActionMenuExpanded) "Đóng menu quét" else "Mở menu quét",
                             tint = if (isWdeActionMenuExpanded) IosBlue else dropletInk,
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(23.dp)
                                 .graphicsLayer { rotationZ = addIconRotation }
                         )
                     }
@@ -1612,12 +1724,16 @@ fun WdeBrowserScreen(
 
 
 /**
- * Khung chứa WebView giúp nhận diện chạm nhẹ ở vùng giữa màn hình khi đang bật Chế độ Đọc trên web
- * (để ẩn/hiện thanh địa chỉ và thanh công cụ) mà không cản trở thao tác cuộn hay bấm link.
+ * Khung chứa WebView giúp nhận diện:
+ * - Chạm 2 lần vào bất kỳ đâu trên màn hình khi đang ẩn icon WDE -> hiện lại toàn bộ nút WDE.
+ * - Chạm nhẹ ở vùng giữa màn hình khi đang bật Chế độ Đọc trên web -> bật/tắt thanh công cụ.
+ * Hoàn toàn không cản trở thao tác cuộn hay bấm link trên WebView.
  */
 private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     var readerModeActive: Boolean = false
+    var iconsHidden: Boolean = false
     var onCenterTap: (() -> Unit)? = null
+    var onDoubleTap: (() -> Unit)? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -1626,8 +1742,23 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     private var moved = false
     private var multiTouch = false
 
+    private val doubleTapDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (iconsHidden) {
+                    post { onDoubleTap?.invoke() }
+                    return true
+                }
+                return false
+            }
+        }
+    )
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (readerModeActive) {
+        if (iconsHidden) {
+            doubleTapDetector.onTouchEvent(ev)
+        } else if (readerModeActive) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.x

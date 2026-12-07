@@ -47,7 +47,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import android.content.Context
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import android.net.Uri
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
@@ -111,6 +114,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -136,8 +140,13 @@ import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.IosPrimaryButton
 import com.example.ui.components.LibraryBookActionDialogs
 import com.example.ui.components.LibraryBookCoverThumbnail
+import com.example.ui.components.LibraryBookGrid2ColumnView
+import com.example.ui.components.LibraryBookGrid3ColumnView
+import com.example.ui.components.LibraryBookshelf3DCarouselView
 import com.example.ui.components.LibraryImportFlowDialogs
 import com.example.ui.components.LibraryInfoStatsDialog
+import com.example.ui.components.LibraryPillDropdownSelector
+import com.example.ui.components.LibraryViewMode
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.NeoLiquidGlassDropletPill
@@ -260,10 +269,20 @@ fun BookLibraryScreen(
     val subtleBorder = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E7EB)
     val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFF3F4F6)
 
+    val context = LocalContext.current
+    val libraryUiPrefs = remember(context) {
+        context.getSharedPreferences("library_ui_prefs", Context.MODE_PRIVATE)
+    }
+
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(LibraryFilterMode.BOOKS) }
     var sortOption by remember { mutableStateOf(LibrarySortOption.RECENT) }
     var statusFilter by remember { mutableStateOf(LibraryReadStatusFilter.ALL) }
+    var viewMode by remember {
+        mutableStateOf(
+            LibraryViewMode.fromStorageKey(libraryUiPrefs.getString("library_view_mode", null))
+        )
+    }
 
     var openedCollectionId by remember { mutableStateOf<String?>(null) }
     var drillDownGroup by remember { mutableStateOf<LibraryGroupDrillDown?>(null) }
@@ -923,7 +942,8 @@ fun BookLibraryScreen(
                                     onActionClick = { pickerTargetCollection = currentActiveCollection }
                                 )
                             } else {
-                                ModernBookVerticalList(
+                                LibraryBooksDisplaySwitch(
+                                    viewMode = viewMode,
                                     books = booksInCollection,
                                     isMultiSelectMode = isMultiSelectMode,
                                     selectedBookIds = selectedBookIds,
@@ -954,7 +974,8 @@ fun BookLibraryScreen(
 
                         currentDrillDown != null -> {
                             val groupBooks = currentDrillDown.books
-                            ModernBookVerticalList(
+                            LibraryBooksDisplaySwitch(
+                                viewMode = viewMode,
                                 books = groupBooks,
                                 isMultiSelectMode = isMultiSelectMode,
                                 selectedBookIds = selectedBookIds,
@@ -1034,7 +1055,8 @@ fun BookLibraryScreen(
                                     }
                                 )
                             } else {
-                                ModernBookVerticalList(
+                                LibraryBooksDisplaySwitch(
+                                    viewMode = viewMode,
                                     books = processedBooks,
                                     isMultiSelectMode = isMultiSelectMode,
                                     selectedBookIds = selectedBookIds,
@@ -1182,154 +1204,73 @@ fun BookLibraryScreen(
                     .testTag("library_sort_filter_sheet"),
                 verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Sắp xếp & Bộ lọc",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    NeoBrutalistPressBox(
-                        onClick = {
-                            sortOption = LibrarySortOption.RECENT
-                            statusFilter = LibraryReadStatusFilter.ALL
-                        },
-                        isPill = true,
-                        shadowOffset = 2.dp,
-                        pressDepth = 1.4.dp,
-                        borderWidth = 1.4.dp,
-                        containerColor = neoPaperSurfaceColor(),
-                        modifier = Modifier
-                            .height(32.dp)
-                            .testTag("library_filter_reset_button")
-                    ) {
-                        Text(
-                            text = "Đặt lại",
-                            fontSize = 12.sp,
-                            color = LibraryCoralRed,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = "Sắp xếp & Bộ lọc",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("library_sort_filter_title")
+                )
 
                 Text(
                     text = "TRẠNG THÁI ĐỌC",
-                    fontSize = 11.sp,
+                    fontSize = 10.5.sp,
                     letterSpacing = 0.6.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    LibraryReadStatusFilter.entries.forEach { st ->
-                        val active = st == statusFilter
-                        NeoBrutalistPressBox(
-                            onClick = { statusFilter = st },
-                            isPill = true,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = if (active) IosOrange else neoPaperSurfaceColor(),
-                            borderColor = filterInk,
-                            shadowColor = filterShadow,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .testTag("library_status_chip_${st.name.lowercase()}")
-                        ) {
-                            Text(
-                                text = st.label,
-                                fontSize = 11.sp,
-                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Bold,
-                                color = if (active) NeoInkLight else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                        }
-                    }
-                }
+                LibraryPillDropdownSelector(
+                    selectedLabel = statusFilter.label,
+                    options = LibraryReadStatusFilter.entries,
+                    selectedOption = statusFilter,
+                    optionLabel = { it.label },
+                    onSelectOption = { statusFilter = it },
+                    leadingIcon = Icons.Rounded.FilterList,
+                    testTagPrefix = "library_status_dropdown"
+                )
 
                 Text(
                     text = "SẮP XẾP DANH SÁCH",
-                    fontSize = 11.sp,
+                    fontSize = 10.5.sp,
                     letterSpacing = 0.6.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                val sortCardShape = RoundedCornerShape(16.dp)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = 3.dp, bottom = 3.dp)
-                        .neoHardOffsetShadow(
-                            cornerRadius = 16.dp,
-                            offsetX = 3.dp,
-                            offsetY = 3.dp,
-                            shadowColor = filterShadow
-                        )
-                        .clip(sortCardShape)
-                        .background(neoPaperSurfaceColor())
-                        .border(1.5.dp, filterInk, sortCardShape)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        LibrarySortOption.entries.forEachIndexed { idx, opt ->
-                            val selected = opt == sortOption
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp)
-                                    .background(if (selected) IosOrange.copy(alpha = 0.22f) else Color.Transparent)
-                                    .clickable { sortOption = opt }
-                                    .padding(horizontal = 14.dp)
-                                    .testTag("library_sort_option_${opt.name.lowercase()}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = opt.label,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                if (selected) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(IosOrange)
-                                            .border(1.2.dp, filterInk, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Đang chọn",
-                                            tint = NeoInkLight,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            if (idx < LibrarySortOption.entries.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                    thickness = 1.dp,
-                                    color = filterInk.copy(alpha = 0.14f)
-                                )
-                            }
-                        }
-                    }
-                }
+                LibraryPillDropdownSelector(
+                    selectedLabel = sortOption.label,
+                    options = LibrarySortOption.entries,
+                    selectedOption = sortOption,
+                    optionLabel = { it.label },
+                    onSelectOption = { sortOption = it },
+                    leadingIcon = Icons.AutoMirrored.Rounded.Sort,
+                    testTagPrefix = "library_sort_dropdown"
+                )
+
+                Text(
+                    text = "CHẾ ĐỘ XEM",
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.6.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                LibraryPillDropdownSelector(
+                    selectedLabel = viewMode.label,
+                    options = LibraryViewMode.entries,
+                    selectedOption = viewMode,
+                    optionLabel = { it.label },
+                    optionIcon = { it.icon },
+                    onSelectOption = { selected ->
+                        viewMode = selected
+                        libraryUiPrefs.edit().putString("library_view_mode", selected.storageKey).apply()
+                    },
+                    leadingIcon = viewMode.icon,
+                    testTagPrefix = "library_view_mode_dropdown"
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
 
                 IosPrimaryButton(
                     text = "Cài đặt đọc sách",
@@ -1915,6 +1856,96 @@ private fun LibraryFilterTabSlot(
  * - Three-dot overflow menu (`•••`) on far right
  * - Generous bottom content padding (`96.dp`) to clear the Floating Bottom Navigation Pill
  */
+@Composable
+private fun LibraryBooksDisplaySwitch(
+    viewMode: LibraryViewMode,
+    books: List<LibraryBook>,
+    isMultiSelectMode: Boolean,
+    selectedBookIds: Set<String>,
+    dividerColor: Color,
+    deleteLabel: String,
+    onToggleSelect: (String) -> Unit,
+    onOpenBook: (LibraryBook, TransformOrigin) -> Unit,
+    onEditBook: (LibraryBook) -> Unit,
+    onPreTranslateBook: (LibraryBook) -> Unit,
+    onCleanBook: (LibraryBook) -> Unit,
+    onExportBook: (LibraryBook) -> Unit,
+    onAddToCollection: (LibraryBook) -> Unit,
+    onDeleteBook: (String) -> Unit
+) {
+    AnimatedContent(
+        targetState = viewMode,
+        transitionSpec = {
+            fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(160))
+        },
+        label = "library_view_mode_transition",
+        modifier = Modifier.fillMaxSize()
+    ) { mode ->
+        when (mode) {
+            LibraryViewMode.LIST -> ModernBookVerticalList(
+                books = books,
+                isMultiSelectMode = isMultiSelectMode,
+                selectedBookIds = selectedBookIds,
+                dividerColor = dividerColor,
+                deleteLabel = deleteLabel,
+                onToggleSelect = onToggleSelect,
+                onOpenBook = onOpenBook,
+                onEditBook = onEditBook,
+                onPreTranslateBook = onPreTranslateBook,
+                onCleanBook = onCleanBook,
+                onExportBook = onExportBook,
+                onAddToCollection = onAddToCollection,
+                onDeleteBook = onDeleteBook
+            )
+
+            LibraryViewMode.GRID_3_COL -> LibraryBookGrid3ColumnView(
+                books = books,
+                isMultiSelectMode = isMultiSelectMode,
+                selectedBookIds = selectedBookIds,
+                deleteLabel = deleteLabel,
+                onToggleSelect = onToggleSelect,
+                onOpenBook = onOpenBook,
+                onEditBook = onEditBook,
+                onPreTranslateBook = onPreTranslateBook,
+                onCleanBook = onCleanBook,
+                onExportBook = onExportBook,
+                onAddToCollection = onAddToCollection,
+                onDeleteBook = onDeleteBook
+            )
+
+            LibraryViewMode.GRID_2_COL -> LibraryBookGrid2ColumnView(
+                books = books,
+                isMultiSelectMode = isMultiSelectMode,
+                selectedBookIds = selectedBookIds,
+                deleteLabel = deleteLabel,
+                onToggleSelect = onToggleSelect,
+                onOpenBook = onOpenBook,
+                onEditBook = onEditBook,
+                onPreTranslateBook = onPreTranslateBook,
+                onCleanBook = onCleanBook,
+                onExportBook = onExportBook,
+                onAddToCollection = onAddToCollection,
+                onDeleteBook = onDeleteBook
+            )
+
+            LibraryViewMode.BOOKSHELF_3D -> LibraryBookshelf3DCarouselView(
+                books = books,
+                isMultiSelectMode = isMultiSelectMode,
+                selectedBookIds = selectedBookIds,
+                deleteLabel = deleteLabel,
+                onToggleSelect = onToggleSelect,
+                onOpenBook = onOpenBook,
+                onEditBook = onEditBook,
+                onPreTranslateBook = onPreTranslateBook,
+                onCleanBook = onCleanBook,
+                onExportBook = onExportBook,
+                onAddToCollection = onAddToCollection,
+                onDeleteBook = onDeleteBook
+            )
+        }
+    }
+}
+
 @Composable
 private fun ModernBookVerticalList(
     books: List<LibraryBook>,

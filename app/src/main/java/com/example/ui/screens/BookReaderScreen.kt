@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -817,19 +818,6 @@ fun BookReaderScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {
-                            if (showAppearancePopover || showAudioBar || isRightSettingsMenuExpanded) {
-                                showAppearancePopover = false
-                                isRightSettingsMenuExpanded = false
-                                showAudioBar = false
-                            } else {
-                                showTopChrome = !showTopChrome
-                            }
-                        }
-                    )
             ) {
                 val viewportWidthDp = maxWidth.value
                 val viewportHeightDp = maxHeight.value
@@ -876,7 +864,63 @@ fun BookReaderScreen(
                     }
 
                     if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
-                        // --- VERTICAL SCROLL READING MODE ---
+                        // --- VERTICAL SCROLL READING MODE (Hỗ trợ chạm trái/phải lùi & sang trang + cuộn dọc mượt) ---
+                        val isListenModeVertical = isPlayingAudio || showAudioBar
+                        val verticalViewportWidthPx = with(densityLocal) { maxWidth.toPx().coerceAtLeast(120f) }
+                        val verticalViewportHeightPx = with(densityLocal) { maxHeight.toPx().coerceAtLeast(200f) }
+                        val verticalMarginPx = with(densityLocal) { pageMarginDp.toPx() }
+                        val verticalScrollStepPx = (verticalViewportHeightPx * 0.84f).coerceAtLeast(160f)
+
+                        fun toggleVerticalChrome() {
+                            if (showAppearancePopover || isRightSettingsMenuExpanded) {
+                                showAppearancePopover = false
+                                isRightSettingsMenuExpanded = false
+                            } else {
+                                showTopChrome = !showTopChrome
+                            }
+                        }
+
+                        fun turnVerticalPrevPage() {
+                            if (showAppearancePopover || isRightSettingsMenuExpanded) {
+                                showAppearancePopover = false
+                                isRightSettingsMenuExpanded = false
+                                return
+                            }
+                            if (listState.canScrollBackward) {
+                                coroutineScope.launch {
+                                    listState.animateScrollBy(
+                                        value = -verticalScrollStepPx,
+                                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                                    )
+                                }
+                            } else if (readerState.currentChapterIndex > 0) {
+                                triggerSwipeChapterTurn(-1)
+                            }
+                        }
+
+                        fun turnVerticalNextPage() {
+                            if (showAppearancePopover || isRightSettingsMenuExpanded) {
+                                showAppearancePopover = false
+                                isRightSettingsMenuExpanded = false
+                                return
+                            }
+                            if (listState.canScrollForward) {
+                                coroutineScope.launch {
+                                    listState.animateScrollBy(
+                                        value = verticalScrollStepPx,
+                                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                                    )
+                                }
+                            } else if (readerState.currentChapterIndex + 1 < readerState.toc.size) {
+                                triggerSwipeChapterTurn(+1)
+                            }
+                        }
+
+                        val latestVerticalListenMode by rememberUpdatedState(isListenModeVertical)
+                        val latestVerticalPrev by rememberUpdatedState(::turnVerticalPrevPage)
+                        val latestVerticalNext by rememberUpdatedState(::turnVerticalNextPage)
+                        val latestVerticalToggleCenter by rememberUpdatedState(::toggleVerticalChrome)
+
                         val verticalEdgeNestedScroll = remember(
                             readerState.chapterLoadNonce,
                             readerState.currentChapterIndex,
@@ -928,6 +972,23 @@ fun BookReaderScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .nestedScroll(verticalEdgeNestedScroll)
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onTap = { offset ->
+                                            if (latestVerticalListenMode) {
+                                                latestVerticalToggleCenter()
+                                            } else {
+                                                val w = size.width.coerceAtLeast(1).toFloat()
+                                                val fraction = (offset.x / w).coerceIn(0f, 1f)
+                                                when {
+                                                    fraction < 0.35f -> latestVerticalPrev()
+                                                    fraction > 0.65f -> latestVerticalNext()
+                                                    else -> latestVerticalToggleCenter()
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
                                 .pointerInput(
                                     readerState.chapterLoadNonce,
                                     readerState.currentChapterIndex,
@@ -970,7 +1031,7 @@ fun BookReaderScreen(
                                 start = pageMarginDp,
                                 end = pageMarginDp,
                                 top = topMarginDp,
-                                bottom = bottomMarginDp + (if (showAudioBar) 124.dp else 88.dp)
+                                bottom = bottomMarginDp + (if (showAudioBar) 96.dp else 88.dp)
                             ),
                             verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
                         ) {
@@ -1033,8 +1094,21 @@ fun BookReaderScreen(
                                         isInBreathPause = isSpeakingThis && speakingInBreathPause,
                                         sliceStartCharInParagraph = 0,
                                         isDarkPaper = isDarkReaderPaper,
+                                        horizontalMarginPx = verticalMarginPx,
+                                        fullViewportWidthPx = verticalViewportWidthPx,
                                         onClickAtCharOffset = { charOff -> handleParagraphTap(index, charOff) },
-                                        onLongClick = { handleParagraphLongPress(index) }
+                                        onLongClick = { handleParagraphLongPress(index) },
+                                        onPagedTapZone = { screenFraction, charOff ->
+                                            if (latestVerticalListenMode) {
+                                                handleParagraphTap(index, charOff)
+                                            } else {
+                                                when {
+                                                    screenFraction < 0.35f -> latestVerticalPrev()
+                                                    screenFraction > 0.65f -> latestVerticalNext()
+                                                    else -> latestVerticalToggleCenter()
+                                                }
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -1058,8 +1132,8 @@ fun BookReaderScreen(
                             }
                         }
                     } else {
-                        // --- CHẾ ĐỘ LẬT TRANG SÁCH IN (HorizontalPager + targetPageIndex đồng bộ + Chia trang chuẩn sách in) ---
-                        val isListenModeActive = isTtsReadingModeActive || showAudioBar || isPlayingAudio
+                        // --- CHẾ ĐỘ LẬT TRANG SÁCH IN (HorizontalPager + RealBook3DPageTurnContainer + Chạm trái/phải lùi & sang trang) ---
+                        val isListenModeActive = isPlayingAudio || showAudioBar
                         val chapterHeaderTitleText = readerState.currentChapterTitle.ifBlank {
                             "Chương ${readerState.currentChapterIndex + 1}"
                         }
@@ -1815,6 +1889,22 @@ fun BookReaderScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
+                                                .pointerInput(Unit) {
+                                                    detectTapGestures(
+                                                        onTap = { offset ->
+                                                            if (latestIsListenMode) {
+                                                                latestToggleCenter()
+                                                            } else {
+                                                                val fraction = (offset.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                                                when {
+                                                                    fraction < 0.35f -> latestTurnPrev()
+                                                                    fraction > 0.65f -> latestTurnNext()
+                                                                    else -> latestToggleCenter()
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                }
                                                 .graphicsLayer {
                                                     val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
                                                     val absOffset = abs(pageOffset)
@@ -1999,11 +2089,11 @@ fun BookReaderScreen(
             }
         }
 
-        // 2. Bố cục điều khiển tối giản 4 nút giọt nước trong suốt thu gọn còn 1/2 (38.dp):
+        // 2. Bố cục điều khiển tối giản 4 nút giọt nước trong suốt tăng lên 1.25x (48.dp):
         // - Cạnh trái: 2 nút dọc (trên: Mục lục, dưới: Quay lại thoát trang)
         // - Cạnh phải: 2 nút dọc (trên: Phát âm thanh, dưới: Cài đặt — bấm vào xổ dọc hàng nút chức năng)
         val sideControlsBottomPadding by animateDpAsState(
-            targetValue = if (showAudioBar) 104.dp else 28.dp,
+            targetValue = if (showAudioBar) 78.dp else 28.dp,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow
@@ -2011,7 +2101,7 @@ fun BookReaderScreen(
             label = "reader_side_controls_bottom_padding"
         )
         val dropletIconTint = if (isDarkReaderPaper) Color(0xFFF5F2EB) else NeoInkLight
-        val compactDropletSize = 38.dp
+        val compactDropletSize = 48.dp
 
         // 2a. Cột trái 2 nút giọt nước trong suốt (Trên: Mục lục | Dưới: Quay lại thoát trang)
         AnimatedVisibility(
@@ -2031,7 +2121,7 @@ fun BookReaderScreen(
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // ☰ Mục lục (phía trên bên trái)
                 ReaderWaterDropletButton(
@@ -2049,7 +2139,7 @@ fun BookReaderScreen(
                         imageVector = Icons.Rounded.Menu,
                         contentDescription = "Mục lục",
                         tint = if (showTocSheet) IosOrange else dropletIconTint,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
@@ -2064,7 +2154,7 @@ fun BookReaderScreen(
                         imageVector = Icons.Rounded.ArrowBackIosNew,
                         contentDescription = "Quay lại thư viện",
                         tint = dropletIconTint,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -2102,7 +2192,7 @@ fun BookReaderScreen(
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // 🎧 Phát âm thanh (nằm phía trên nút Cài đặt bên phải)
                 ReaderWaterDropletButton(
@@ -2140,21 +2230,21 @@ fun BookReaderScreen(
                             imageVector = Icons.Rounded.Headphones,
                             contentDescription = "Nghe đọc sách",
                             tint = if (audioActive) IosBlue else dropletIconTint,
-                            modifier = Modifier.size(if (isAnyAudioPlaying) 13.dp else 17.dp)
+                            modifier = Modifier.size(if (isAnyAudioPlaying) 16.dp else 21.dp)
                         )
                         if (isAnyAudioPlaying) {
-                            Spacer(modifier = Modifier.height(1.5.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             AnimatedAudioPlayingBars(
                                 color = IosBlue,
-                                maxHeight = 6.dp,
-                                barWidth = 1.6.dp,
+                                maxHeight = 7.dp,
+                                barWidth = 1.8.dp,
                                 modifier = Modifier.testTag("reader_audio_running_indicator")
                             )
                         }
                     }
                 }
 
-                // Hàng dọc các nút chức năng xổ ra khi bấm vào nút Cài đặt (thu gọn còn 1/2: 38.dp)
+                // Hàng dọc các nút chức năng xổ ra khi bấm vào nút Cài đặt (48.dp)
                 AnimatedVisibility(
                     visible = isRightSettingsMenuExpanded,
                     enter = expandVertically(
@@ -2171,7 +2261,7 @@ fun BookReaderScreen(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // + Tùy chỉnh chữ, nền giấy, lề, dịch và kiểu lật trang
                         ReaderWaterDropletButton(
@@ -2185,7 +2275,7 @@ fun BookReaderScreen(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Tùy chỉnh chữ, lề và kiểu lật trang",
                                 tint = if (showAppearancePopover) IosBlue else dropletIconTint,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
@@ -2206,7 +2296,7 @@ fun BookReaderScreen(
                                 imageVector = Icons.Rounded.RecordVoiceOver,
                                 contentDescription = "Cài đặt nghe sách",
                                 tint = if (settingsActive) IosOrange else dropletIconTint,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -2239,7 +2329,7 @@ fun BookReaderScreen(
                             dropletIconTint
                         },
                         modifier = Modifier
-                            .size(17.dp)
+                            .size(21.dp)
                             .graphicsLayer { rotationZ = settingsGearRotation }
                     )
                 }
@@ -3817,31 +3907,30 @@ private fun IosFloatingAudioPill(
 
     ReaderTranslucentGlassPillContainer(
         isDarkReaderPaper = isDarkReaderPaper,
-        cornerRadius = 38.dp,
+        cornerRadius = 24.dp,
         modifier = Modifier
-            .widthIn(max = 396.dp)
-            .heightIn(min = 74.dp)
-            .padding(bottom = 3.dp)
+            .widthIn(max = 368.dp)
+            .height(48.dp)
             .testTag("reader_floating_audio_pill")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             ReaderGlassInnerButton(
                 onClick = onPrevParagraph,
                 isDarkReaderPaper = isDarkReaderPaper,
                 isCircle = true,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(34.dp)
                     .testTag("audio_prev_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = "Lùi đoạn",
                     tint = inkColor,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
 
@@ -3852,14 +3941,14 @@ private fun IosFloatingAudioPill(
                 accentColor = IosBlue,
                 filledAccent = true,
                 modifier = Modifier
-                    .size(50.dp)
+                    .size(38.dp)
                     .testTag("audio_play_pause_button")
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
                     tint = Color.White,
-                    modifier = Modifier.size(27.dp)
+                    modifier = Modifier.size(21.dp)
                 )
             }
 
@@ -3868,14 +3957,14 @@ private fun IosFloatingAudioPill(
                 isDarkReaderPaper = isDarkReaderPaper,
                 isCircle = true,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(34.dp)
                     .testTag("audio_next_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = "Tới đoạn",
                     tint = inkColor,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
 
@@ -3883,7 +3972,7 @@ private fun IosFloatingAudioPill(
                 modifier = Modifier
                     .padding(horizontal = 1.dp)
                     .width(1.dp)
-                    .height(28.dp)
+                    .height(20.dp)
                     .background(inkColor.copy(alpha = 0.22f))
             )
 
@@ -3895,18 +3984,18 @@ private fun IosFloatingAudioPill(
                     isCircle = false,
                     accentColor = if (showSpeedMenu) IosOrange else null,
                     modifier = Modifier
-                        .height(42.dp)
+                        .height(34.dp)
                         .testTag("audio_speed_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 8.dp, end = 5.dp),
+                        modifier = Modifier.padding(start = 6.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         Text(
                             text = LibraryManager.formatSpeechRate(speechRate),
-                            fontSize = 12.5.sp,
-                            lineHeight = 14.sp,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = inkColor,
                             maxLines = 1,
@@ -3916,7 +4005,7 @@ private fun IosFloatingAudioPill(
                             imageVector = Icons.Rounded.UnfoldMore,
                             contentDescription = "Chọn tốc độ đọc",
                             tint = inkColor.copy(alpha = 0.72f),
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                 }
@@ -4015,19 +4104,19 @@ private fun IosFloatingAudioPill(
                 isCircle = false,
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .height(42.dp)
-                    .widthIn(min = 50.dp, max = 94.dp)
+                    .height(34.dp)
+                    .widthIn(min = 44.dp, max = 82.dp)
                     .testTag("audio_voice_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 8.dp, end = 5.dp),
+                    modifier = Modifier.padding(start = 6.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     Text(
                         text = voiceLabel,
-                        fontSize = 12.5.sp,
-                        lineHeight = 14.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = inkColor,
                         maxLines = 1,
@@ -4039,7 +4128,7 @@ private fun IosFloatingAudioPill(
                         imageVector = Icons.Rounded.UnfoldMore,
                         contentDescription = "Chọn giọng đọc",
                         tint = inkColor.copy(alpha = 0.72f),
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(11.dp)
                     )
                 }
             }
@@ -4053,26 +4142,26 @@ private fun IosFloatingAudioPill(
                     accentColor = if (sleepTimerActive) IosOrange else null,
                     modifier = Modifier
                         .then(
-                            if (sleepTimerBadge == null) Modifier.size(40.dp) else Modifier.height(40.dp)
+                            if (sleepTimerBadge == null) Modifier.size(34.dp) else Modifier.height(34.dp)
                         )
                         .testTag("audio_sleep_timer_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (sleepTimerBadge != null) 8.dp else 0.dp),
+                        modifier = Modifier.padding(horizontal = if (sleepTimerBadge != null) 6.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Timer,
                             contentDescription = "Hẹn giờ tự tắt nghe sách",
                             tint = if (sleepTimerActive) IosOrange else inkColor,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         if (sleepTimerBadge != null) {
                             Text(
                                 text = sleepTimerBadge,
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = inkColor,
                                 maxLines = 1,
@@ -4122,14 +4211,14 @@ private fun IosFloatingAudioPill(
                 isDarkReaderPaper = isDarkReaderPaper,
                 isCircle = true,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(34.dp)
                     .testTag("audio_stop_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Dừng đọc sách",
                     tint = inkColor,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

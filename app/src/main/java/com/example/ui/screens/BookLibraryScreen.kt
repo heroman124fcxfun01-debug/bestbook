@@ -219,6 +219,8 @@ fun BookLibraryScreen(
     isImporting: Boolean,
     importFlowState: LibraryImportFlowState = LibraryImportFlowState.Idle,
     onImportBookClick: () -> Unit,
+    onImportCollectionClick: () -> Unit = {},
+    onConfirmCollectionImportName: (String) -> Unit = {},
     isCloudSyncConnected: Boolean = false,
     isDarkMode: Boolean = LocalIsDarkTheme.current,
     onToggleDarkMode: (Boolean) -> Unit = {},
@@ -660,7 +662,7 @@ fun BookLibraryScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Quét & nhập nhiều sách",
+                                        text = "Nhập nhiều sách",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = accentBlue
@@ -683,9 +685,47 @@ fun BookLibraryScreen(
                                         )
                                     }
                                 },
+                                modifier = Modifier.testTag("menu_import_multiple_books"),
                                 onClick = {
                                     showQuickLinkMenu = false
                                     onImportBookClick()
+                                }
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                thickness = 1.dp,
+                                color = itemDividerColor
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Nhập bộ sưu tập",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = LibraryCoralRed
+                                    )
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(LibraryCoralRed.copy(alpha = 0.14f))
+                                            .border(1.2.dp, badgeBorder, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CollectionsBookmark,
+                                            contentDescription = null,
+                                            tint = LibraryCoralRed,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_import_collection"),
+                                onClick = {
+                                    showQuickLinkMenu = false
+                                    onImportCollectionClick()
                                 }
                             )
                         }
@@ -1362,6 +1402,8 @@ fun BookLibraryScreen(
     // Dialog 4: Streamlined Multi-Format Import & Unified 2-Layer Deep-Clean Workflow
     LibraryImportFlowDialogs(
         flowState = importFlowState,
+        existingCollections = collections,
+        onConfirmCollectionImportName = onConfirmCollectionImportName,
         onChooseScanClean = onChooseScanClean,
         onChooseSkipScan = onChooseSkipScan,
         onChooseKeepOriginal = onChooseKeepOriginal,

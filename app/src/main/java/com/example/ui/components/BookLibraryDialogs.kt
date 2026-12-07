@@ -909,6 +909,8 @@ fun PickCollectionForBookDialog(
 @Composable
 fun LibraryImportFlowDialogs(
     flowState: LibraryImportFlowState,
+    existingCollections: List<BookCollection> = emptyList(),
+    onConfirmCollectionImportName: (String) -> Unit = {},
     onChooseScanClean: () -> Unit = {},
     onChooseSkipScan: () -> Unit = {},
     onChooseKeepOriginal: () -> Unit = {},
@@ -926,6 +928,100 @@ fun LibraryImportFlowDialogs(
 
     when (flowState) {
         is LibraryImportFlowState.Idle -> Unit
+
+        is LibraryImportFlowState.CollectionNamePrompt -> {
+            var collectionName by remember(flowState) { mutableStateOf("") }
+            val trimmed = collectionName.trim()
+            val matchedExisting = remember(trimmed, existingCollections) {
+                if (trimmed.isEmpty()) null
+                else existingCollections.firstOrNull { it.name.trim().equals(trimmed, ignoreCase = true) }
+            }
+
+            IosFloatingDialog(onDismissRequest = onDismiss) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Đặt tên bộ sưu tập",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Đã chọn ${flowState.items.size} file EPUB · Toàn bộ sách sẽ được thêm vào Tất cả sách và bộ sưu tập này.",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(neoSecondaryPaperColor())
+                            .border(
+                                width = 1.5.dp,
+                                color = neoInkBorderColor(),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        if (collectionName.isEmpty()) {
+                            Text(
+                                text = "Nhập tên bộ sưu tập mới hoặc đã có…",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                            )
+                        }
+                        BasicTextField(
+                            value = collectionName,
+                            onValueChange = { collectionName = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("import_collection_name_input")
+                        )
+                    }
+
+                    if (matchedExisting != null) {
+                        Text(
+                            text = "Bộ sưu tập \"${matchedExisting.name}\" đã tồn tại — nhấn OK để thêm toàn bộ sách vào bộ sưu tập này.",
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = accentBlue
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Hủy", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(modifier = Modifier.width(104.dp)) {
+                            IosPrimaryButton(
+                                text = "OK",
+                                height = 36.dp,
+                                enabled = trimmed.isNotEmpty(),
+                                onClick = { onConfirmCollectionImportName(trimmed) },
+                                modifier = Modifier.testTag("confirm_import_collection_button")
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         is LibraryImportFlowState.TextBookScanChoice -> {
             val items = flowState.items

@@ -2279,6 +2279,49 @@ class LibraryManager(
         return updated
     }
 
+    /**
+     * Thêm danh sách [bookIds] vào bộ sưu tập có tên khớp [rawName] (không phân biệt hoa/thường).
+     * - Nếu đã tồn tại bộ sưu tập trùng tên: tự động gộp toàn bộ sách mới vào bộ sưu tập đó (`createdNew = false`).
+     * - Nếu chưa có: tạo bộ sưu tập mới chứa toàn bộ sách đó (`createdNew = true`).
+     */
+    @Synchronized
+    fun getOrCreateCollectionAndAddBooks(
+        rawName: String,
+        bookIds: Collection<String>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Pair<List<BookCollection>, Boolean> {
+        val cleanName = rawName.trim()
+        val (books, collections) = loadLibraryIndex()
+        if (cleanName.isEmpty()) return collections to false
+
+        val validBookIds = books.map { it.id }.toSet()
+        val incomingIds = bookIds.filter { it in validBookIds }.distinct()
+        val existing = collections.firstOrNull { it.name.trim().equals(cleanName, ignoreCase = true) }
+
+        return if (existing != null) {
+            val updated = collections.map { col ->
+                if (col.id == existing.id) {
+                    val mergedIds = (col.bookIds + incomingIds).distinct()
+                    col.copy(bookIds = mergedIds)
+                } else {
+                    col
+                }
+            }
+            saveLibraryIndex(books, updated)
+            updated to false
+        } else {
+            val created = BookCollection(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                createdAtMillis = nowMillis,
+                bookIds = incomingIds
+            )
+            val updated = listOf(created) + collections
+            saveLibraryIndex(books, updated)
+            updated to true
+        }
+    }
+
     @Synchronized
     fun deleteCollection(collectionId: String): List<BookCollection> {
         val (books, collections) = loadLibraryIndex()

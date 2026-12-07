@@ -543,16 +543,10 @@ fun VieNeuNanoSettingsSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Thư viện giọng VieNeu Turbo (48 kHz)",
+                    text = "Thư viện giọng",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk
-                )
-                Text(
-                    text = "${voices.size} giọng • Bấm để tìm & lọc",
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = IosBlue
                 )
             }
 

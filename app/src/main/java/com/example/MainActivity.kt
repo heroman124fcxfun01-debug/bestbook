@@ -492,6 +492,16 @@ private fun EpubCleanNavHost(
         }
     )
 
+    // Multi-EPUB picker for "Nhập bộ sưu tập" -> prompts collection name -> imports to All Books & Collection
+    val libraryImportCollectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                libraryViewModel.onCollectionEpubFilesPicked(uris)
+            }
+        }
+    )
+
     // SAF "Lưu mới" (1 sách) -> saves cleaned EPUB to chosen file & imports exact URI into Library
     val librarySaveNewEpubLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/epub+zip"),
@@ -922,6 +932,18 @@ private fun EpubCleanNavHost(
                                         "*/*"
                                     )
                                 )
+                            },
+                            onImportCollectionClick = {
+                                libraryImportCollectionLauncher.launch(
+                                    arrayOf(
+                                        "application/epub+zip",
+                                        "application/octet-stream",
+                                        "*/*"
+                                    )
+                                )
+                            },
+                            onConfirmCollectionImportName = { name ->
+                                libraryViewModel.confirmImportCollectionWithName(name)
                             },
                             onChooseScanClean = {
                                 libraryViewModel.chooseScanAndCleanTextBooks()

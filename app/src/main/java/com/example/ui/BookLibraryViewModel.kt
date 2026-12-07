@@ -152,6 +152,14 @@ sealed interface LibraryImportFlowState {
     ) : LibraryImportFlowState
 
     /**
+     * Prompt user to enter a collection name after selecting multiple EPUB files
+     * via "Nhập bộ sưu tập".
+     */
+    data class CollectionNamePrompt(
+        val items: List<PendingImportFile>
+    ) : LibraryImportFlowState
+
+    /**
      * Step 2 when user chose "Không quét" and selected non-EPUB format(s)
      * (.pdf, .txt, .mobi, .azw3, .fb2):
      * 2 buttons: "Giữ nguyên file đọc" vs "Chuyển thành EPUB".
@@ -878,6 +886,84 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             importComicsDirectly(comics = comics, remainingTextBooks = textBooks)
         } else if (textBooks.isNotEmpty()) {
             _importFlowState.value = LibraryImportFlowState.TextBookScanChoice(items = textBooks)
+        }
+    }
+
+    /**
+     * Luồng "Nhập bộ sưu tập": chọn nhiều file EPUB -> hiện hộp thoại đặt tên bộ sưu tập.
+     */
+    fun onCollectionEpubFilesPicked(uris: List<Uri>) {
+        if (_isImporting.value || uris.isEmpty()) return
+        val appCtx = getApplication<Application>()
+        val validEpubs = uris.mapNotNull { uri ->
+            FilePathResolver.inspectSourceFile(appCtx, uri)
+                ?.takeIf { it.fileType == com.example.pipeline.InputFileType.EPUB }
+                ?.let { source -> PendingImportFile(uri = uri, source = source) }
+        }
+        if (validEpubs.isEmpty()) {
+            _statusMessage.value = "Vui lòng chọn các tệp .epub để nhập bộ sưu tập."
+            return
+        }
+        _importFlowState.value = LibraryImportFlowState.CollectionNamePrompt(items = validEpubs)
+    }
+
+    /**
+     * Xác nhận tên bộ sưu tập: nạp toàn bộ file EPUB vào "Tất cả sách",
+     * đồng thời tạo mới hoặc tự động gộp vào bộ sưu tập trùng tên đã có.
+     */
+    fun confirmImportCollectionWithName(rawCollectionName: String) {
+        val state = _importFlowState.value as? LibraryImportFlowState.CollectionNamePrompt ?: return
+        val cleanName = rawCollectionName.trim()
+        if (cleanName.isEmpty() || state.items.isEmpty()) return
+
+        val items = state.items
+        _isImporting.value = true
+        _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+            title = "Đang nhập bộ sưu tập (${items.size} sách)…",
+            statusDetail = items.first().source.displayName
+        )
+
+        importScanJob?.cancel()
+        importScanJob = viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val importedBookIds = ArrayList<String>(items.size)
+            var lastError: String? = null
+
+            for ((idx, item) in items.withIndex()) {
+                _importFlowState.value = LibraryImportFlowState.SavingAndImporting(
+                    title = "Đang nhập bộ sưu tập (${idx + 1}/${items.size})…",
+                    statusDetail = item.source.displayName
+                )
+                val res = libraryManager.importOriginalTextBookFromUri(appCtx, item.uri, item.source)
+                res.onSuccess { book ->
+                    importedBookIds.add(book.id)
+                }.onFailure { err ->
+                    lastError = err.localizedMessage
+                }
+            }
+
+            if (importedBookIds.isNotEmpty()) {
+                val (_, createdNew) = withContext(Dispatchers.IO) {
+                    libraryManager.getOrCreateCollectionAndAddBooks(
+                        rawName = cleanName,
+                        bookIds = importedBookIds
+                    )
+                }
+                reloadLibraryIndexNow()
+                _isImporting.value = false
+                _importFlowState.value = LibraryImportFlowState.Idle
+                _statusMessage.value = if (createdNew) {
+                    "Đã nhập ${importedBookIds.size} sách và tạo bộ sưu tập \"$cleanName\""
+                } else {
+                    "Đã nhập ${importedBookIds.size} sách vào bộ sưu tập \"$cleanName\""
+                }
+            } else {
+                reloadLibraryIndexNow()
+                _isImporting.value = false
+                _importFlowState.value = LibraryImportFlowState.Error(
+                    message = lastError ?: "Không thể nhập các tệp EPUB đã chọn vào bộ sưu tập."
+                )
+            }
         }
     }
 

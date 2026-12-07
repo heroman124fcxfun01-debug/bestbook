@@ -13,6 +13,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +31,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,20 +58,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -124,6 +128,7 @@ import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.ReaderWaterDropletButton
 import com.example.ui.components.rememberTwoTapDeleteArmed
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
@@ -222,8 +227,9 @@ fun WdeBrowserScreen(
     }
     val showBrowserChrome = !wdeState.webReaderEnabled || showReaderChromeBars
 
-    // Compact bottom scraped results table state
-    var resultsTrayExpanded by remember { mutableStateOf(false) }
+    // Floating water-droplet menu (+) & results popup window (☰) states
+    var isWdeActionMenuExpanded by remember { mutableStateOf(false) }
+    var showResultsPopup by remember { mutableStateOf(false) }
 
     // Sync address bar whenever WebView navigates to a new URL
     LaunchedEffect(wdeState.currentUrl) {
@@ -261,12 +267,14 @@ fun WdeBrowserScreen(
         }
     }
 
-    // Back button closes dialogs/popover/restores chrome first, then navigates WebView history, then exits browser
+    // Back button closes dialogs/popups/menus/restores chrome first, then navigates WebView history, then exits browser
     BackHandler {
         when {
             wdeState.phase == WdeScrapePhase.READY_TO_SAVE -> WdeScraperEngine.dismissReadyToSaveDialog()
             showContinueScanDialog -> showContinueScanDialog = false
             showScanConfigDialog -> showScanConfigDialog = false
+            showResultsPopup -> showResultsPopup = false
+            isWdeActionMenuExpanded -> isWdeActionMenuExpanded = false
             showWebReaderPopover -> showWebReaderPopover = false
             wdeState.webReaderEnabled && !showReaderChromeBars -> showReaderChromeBars = true
             !WdeScraperEngine.goBack(context) -> onCloseBrowser()
@@ -289,6 +297,8 @@ fun WdeBrowserScreen(
         if (wdeState.webReaderEnabled) {
             if (showReaderChromeBars) {
                 showWebReaderPopover = false
+                isWdeActionMenuExpanded = false
+                showResultsPopup = false
                 showReaderChromeBars = false
             } else {
                 showReaderChromeBars = true
@@ -1150,82 +1160,334 @@ fun WdeBrowserScreen(
                     onClose = { showWebReaderPopover = false }
                 )
             }
-        }
 
-        // =====================================================================
-        // 2f-bis. NEO-BRUTALIST BOTTOM CHAPTER & SCAN TOOLBAR
-        //         (Chuyển nút "Quét" và "Quét tiếp" xuống vị trí thay thế nút "Tự sang chương")
-        //         Tự ẩn khi đang ở Chế độ Đọc trên web; chạm giữa màn hình để hiện lại
-        // =====================================================================
-        AnimatedVisibility(
-            visible = showBrowserChrome,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                WdeBrowserChapterToolbar(
-                    isScanningOrPaused = isScanningOrPaused,
-                    isAppendSession = wdeState.isAppendSession,
-                    scrapedChapterCount = wdeState.scrapedChapterCount,
-                    isBusyBuilding = isBusyBuilding,
-                    onPrevChapter = { WdeScraperEngine.goToPrevChapter(context) },
-                    onNextChapter = { WdeScraperEngine.goToNextChapter(context) },
-                    onScanClick = {
-                        focusManager.clearFocus()
-                        showWebReaderPopover = false
-                        if (isScanningOrPaused) {
-                            if (wdeState.scrapedChapterCount > 0) {
-                                if (wdeState.isAppendSession) {
-                                    WdeScraperEngine.stopAndBuildEpub(context)
-                                } else {
-                                    WdeScraperEngine.openSaveDialogForCollectedChapters(context)
-                                }
-                            } else {
-                                WdeScraperEngine.cancelAndExitScraping(context)
-                            }
-                        } else if (!isBusyBuilding) {
-                            ensureNotificationPermission()
-                            pendingBookTitle = wdeState.detectedStory?.bookTitle?.ifBlank { null }
-                                ?: wdeState.pageTitle
-                            WdeScraperEngine.inspectCurrentSourcePage(context)
-                            showScanConfigDialog = true
+            // =====================================================================
+            // 2g. CỬA SỔ NỔI KẾT QUẢ QUÉT (mở khi bấm nút ☰ giọt nước bên trái dưới)
+            // =====================================================================
+            val isDarkDroplet = if (wdeState.webReaderEnabled) {
+                readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT
+            } else {
+                isSystemInDarkTheme()
+            }
+            val dropletInk = if (isDarkDroplet) Color(0xFFF5F2EB) else NeoInkLight
+            val hasBottomStatusBanner = wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE ||
+                wdeState.phase == WdeScrapePhase.RUNNING ||
+                wdeState.phase == WdeScrapePhase.BUILDING_EPUB ||
+                (wdeState.phase == WdeScrapePhase.COMPLETED && !wdeState.completedBookId.isNullOrBlank()) ||
+                wdeState.phase == WdeScrapePhase.ERROR
+            val floatingBottomPadding by animateDpAsState(
+                targetValue = if (hasBottomStatusBanner) 86.dp else 18.dp,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "wde_floating_droplet_bottom_padding"
+            )
+
+            if (showResultsPopup) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.16f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showResultsPopup = false
                         }
+                )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showResultsPopup,
+                enter = fadeIn(tween(180)) + scaleIn(
+                    initialScale = 0.90f,
+                    transformOrigin = TransformOrigin(0.12f, 1f),
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ),
+                exit = fadeOut(tween(140)) + scaleOut(
+                    targetScale = 0.92f,
+                    transformOrigin = TransformOrigin(0.12f, 1f),
+                    animationSpec = tween(140)
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        bottom = floatingBottomPadding + 84.dp
+                    )
+                    .widthIn(max = 520.dp)
+            ) {
+                WdeScrapedResultsPopupWindow(
+                    chapterCount = wdeState.scrapedChapterCount,
+                    chapters = wdeState.scrapedChaptersPreview,
+                    isRunning = wdeState.phase == WdeScrapePhase.RUNNING,
+                    isBuilding = isBusyBuilding,
+                    onSaveClick = {
+                        showResultsPopup = false
+                        WdeScraperEngine.openSaveDialogForCollectedChapters(context)
                     },
-                    onContinueScanClick = {
-                        focusManager.clearFocus()
-                        showWebReaderPopover = false
-                        ensureNotificationPermission()
-                        WdeScraperEngine.inspectCurrentSourcePage(context)
-                        showContinueScanDialog = true
-                    },
-                    onSaveCollectedClick = {
-                        focusManager.clearFocus()
-                        showWebReaderPopover = false
-                        if (wdeState.scrapedChapterCount > 0 && !isScanningOrPaused) {
-                            WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                    onResetClick = { WdeScraperEngine.resetScrapedResults(context) },
+                    onClose = { showResultsPopup = false }
+                )
+            }
+
+            // =====================================================================
+            // 2h. NÚT TRÒN GIỌT NƯỚC BÊN TRÁI DƯỚI CÙNG (☰ Mở cửa sổ kết quả quét)
+            // =====================================================================
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showBrowserChrome,
+                enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.88f),
+                exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.88f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 14.dp, bottom = floatingBottomPadding)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    ReaderWaterDropletButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            showWebReaderPopover = false
+                            isWdeActionMenuExpanded = false
+                            showResultsPopup = !showResultsPopup
+                        },
+                        isDarkReaderPaper = isDarkDroplet,
+                        size = 72.dp,
+                        accentColor = if (showResultsPopup) IosBlue else null,
+                        modifier = Modifier.testTag("wde_results_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "Mở cửa sổ kết quả quét",
+                            tint = if (showResultsPopup) IosBlue else dropletInk,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+
+                    if (wdeState.scrapedChapterCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(IosGreen)
+                                .border(1.4.dp, borderCol, RoundedCornerShape(50))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${wdeState.scrapedChapterCount}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
                         }
                     }
-                )
+                }
+            }
 
-                // =====================================================================
-                // 2g. COMPACT BOTTOM SCRAPED RESULTS PANEL (Shows scraped chapters + Save / Reset to 0)
-                // =====================================================================
-                val showResultsPanel = wdeState.scrapedChaptersPreview.isNotEmpty() ||
-                    wdeState.phase == WdeScrapePhase.RUNNING ||
-                    wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE ||
-                    wdeState.phase == WdeScrapePhase.BUILDING_EPUB
-                if (showResultsPanel) {
-                    WdeScrapedResultsBottomTray(
-                        chapterCount = wdeState.scrapedChapterCount,
-                        chapters = wdeState.scrapedChaptersPreview,
-                        isRunning = wdeState.phase == WdeScrapePhase.RUNNING,
-                        isBuilding = wdeState.phase == WdeScrapePhase.BUILDING_EPUB,
-                        savedTargetLabel = null,
-                        expanded = resultsTrayExpanded,
-                        onToggleExpanded = { resultsTrayExpanded = !resultsTrayExpanded },
-                        onSaveClick = { WdeScraperEngine.openSaveDialogForCollectedChapters(context) },
-                        onResetClick = { WdeScraperEngine.resetScrapedResults(context) }
-                    )
+            // =====================================================================
+            // 2i. NÚT TRÒN GIỌT NƯỚC BÊN PHẢI DƯỚI CÙNG (+)
+            //     Ấn vào xổ dọc 3 nút tròn giọt nước: Quét, Quét tiếp, Lưu
+            // =====================================================================
+            val addIconRotation by animateFloatAsState(
+                targetValue = if (isWdeActionMenuExpanded) 45f else 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.65f,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "wde_floating_add_rotation"
+            )
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showBrowserChrome,
+                enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.88f),
+                exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.88f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = floatingBottomPadding)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isWdeActionMenuExpanded,
+                        enter = expandVertically(
+                            expandFrom = Alignment.Bottom,
+                            animationSpec = spring(
+                                dampingRatio = 0.72f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(180)),
+                        exit = shrinkVertically(
+                            shrinkTowards = Alignment.Bottom,
+                            animationSpec = tween(170)
+                        ) + fadeOut(tween(140))
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            // 1. Nút tròn Quét (hoặc Dừng khi đang quét)
+                            val scanAccent = if (isScanningOrPaused) IosRed else IosBlue
+                            ReaderWaterDropletButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    showWebReaderPopover = false
+                                    isWdeActionMenuExpanded = false
+                                    if (isScanningOrPaused) {
+                                        if (wdeState.scrapedChapterCount > 0) {
+                                            if (wdeState.isAppendSession) {
+                                                WdeScraperEngine.stopAndBuildEpub(context)
+                                            } else {
+                                                WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                                            }
+                                        } else {
+                                            WdeScraperEngine.cancelAndExitScraping(context)
+                                        }
+                                    } else if (!isBusyBuilding) {
+                                        ensureNotificationPermission()
+                                        pendingBookTitle = wdeState.detectedStory?.bookTitle?.ifBlank { null }
+                                            ?: wdeState.pageTitle
+                                        WdeScraperEngine.inspectCurrentSourcePage(context)
+                                        showScanConfigDialog = true
+                                    }
+                                },
+                                isDarkReaderPaper = isDarkDroplet,
+                                size = 72.dp,
+                                accentColor = scanAccent,
+                                modifier = Modifier.testTag("wde_browser_scan_button")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isScanningOrPaused) Icons.Rounded.Stop else Icons.Rounded.AutoAwesome,
+                                        contentDescription = if (isScanningOrPaused) "Dừng quét" else "Quét",
+                                        tint = scanAccent,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Text(
+                                        text = if (isScanningOrPaused) "Dừng" else "Quét",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = dropletInk,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            // 2. Nút tròn Quét tiếp
+                            val canContinueScan = !isScanningOrPaused && !isBusyBuilding
+                            ReaderWaterDropletButton(
+                                onClick = {
+                                    if (canContinueScan) {
+                                        focusManager.clearFocus()
+                                        showWebReaderPopover = false
+                                        isWdeActionMenuExpanded = false
+                                        ensureNotificationPermission()
+                                        WdeScraperEngine.inspectCurrentSourcePage(context)
+                                        showContinueScanDialog = true
+                                    }
+                                },
+                                isDarkReaderPaper = isDarkDroplet,
+                                size = 72.dp,
+                                accentColor = if (canContinueScan) IosOrange else null,
+                                modifier = Modifier.testTag("wde_browser_continue_scan_button")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LibraryAdd,
+                                        contentDescription = "Quét tiếp vào sách đã có",
+                                        tint = if (canContinueScan) IosOrange else dropletInk.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Text(
+                                        text = "Quét tiếp",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (canContinueScan) dropletInk else dropletInk.copy(alpha = 0.45f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            // 3. Nút tròn Lưu
+                            val hasCollectedChapters = wdeState.scrapedChapterCount > 0
+                            val canSaveNow = hasCollectedChapters && !isScanningOrPaused && !isBusyBuilding
+                            ReaderWaterDropletButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    showWebReaderPopover = false
+                                    isWdeActionMenuExpanded = false
+                                    if (canSaveNow) {
+                                        WdeScraperEngine.openSaveDialogForCollectedChapters(context)
+                                    } else {
+                                        showResultsPopup = true
+                                    }
+                                },
+                                isDarkReaderPaper = isDarkDroplet,
+                                size = 72.dp,
+                                accentColor = if (canSaveNow) IosGreen else null,
+                                modifier = Modifier.testTag("wde_toolbar_collect_save_button")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Save,
+                                        contentDescription = "Lưu sách đã quét",
+                                        tint = if (canSaveNow) IosGreen else dropletInk.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Text(
+                                        text = if (hasCollectedChapters) "Lưu (${wdeState.scrapedChapterCount})" else "Lưu",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (canSaveNow) dropletInk else dropletInk.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Nút chính dấu cộng (+) nổi khối giọt nước trong suốt
+                    ReaderWaterDropletButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            showWebReaderPopover = false
+                            showResultsPopup = false
+                            isWdeActionMenuExpanded = !isWdeActionMenuExpanded
+                        },
+                        isDarkReaderPaper = isDarkDroplet,
+                        size = 72.dp,
+                        accentColor = if (isWdeActionMenuExpanded) IosBlue else null,
+                        modifier = Modifier.testTag("wde_floating_add_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = if (isWdeActionMenuExpanded) "Đóng menu quét" else "Mở menu quét",
+                            tint = if (isWdeActionMenuExpanded) IosBlue else dropletInk,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .graphicsLayer { rotationZ = addIconRotation }
+                        )
+                    }
                 }
             }
         }
@@ -1348,213 +1610,6 @@ fun WdeBrowserScreen(
     }
 }
 
-/**
- * Thanh công cụ nổi khối dưới trình duyệt WDE:
- * - Chương trước (<) / Chương sau (>)
- * - Hai nút chính "Quét" (hoặc "Dừng" khi đang quét) & "Quét tiếp" đặt gọn ngay khu vực trung tâm
- * - Nút "Gom" / "Lưu" nhanh
- */
-@Composable
-private fun WdeBrowserChapterToolbar(
-    isScanningOrPaused: Boolean,
-    isAppendSession: Boolean,
-    scrapedChapterCount: Int,
-    isBusyBuilding: Boolean,
-    onPrevChapter: () -> Unit,
-    onNextChapter: () -> Unit,
-    onScanClick: () -> Unit,
-    onContinueScanClick: () -> Unit,
-    onSaveCollectedClick: () -> Unit
-) {
-    val paperBg = neoPaperSurfaceColor()
-    val trayBg = neoSecondaryPaperColor()
-    val borderCol = neoInkBorderColor()
-    val shadowCol = neoHardShadowColor()
-    val primaryInk = MaterialTheme.colorScheme.onSurface
-    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
-    val isBusy = isScanningOrPaused || isBusyBuilding
-    val hasCollectedChapters = scrapedChapterCount > 0
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(paperBg)
-            .border(width = 1.dp, color = borderCol.copy(alpha = 0.3f))
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .testTag("wde_browser_chapter_toolbar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        // Chương trước
-        NeoBrutalistPressBox(
-            onClick = onPrevChapter,
-            enabled = !isBusy,
-            cornerRadius = 11.dp,
-            shadowOffset = 2.dp,
-            pressDepth = 1.5.dp,
-            borderWidth = 1.3.dp,
-            containerColor = trayBg,
-            borderColor = borderCol,
-            shadowColor = shadowCol,
-            modifier = Modifier
-                .height(36.dp)
-                .width(36.dp)
-                .testTag("wde_toolbar_prev_chapter")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ChevronLeft,
-                contentDescription = "Chương trước",
-                tint = primaryInk,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        // Chương sau
-        NeoBrutalistPressBox(
-            onClick = onNextChapter,
-            enabled = !isBusy,
-            cornerRadius = 11.dp,
-            shadowOffset = 2.dp,
-            pressDepth = 1.5.dp,
-            borderWidth = 1.3.dp,
-            containerColor = trayBg,
-            borderColor = borderCol,
-            shadowColor = shadowCol,
-            modifier = Modifier
-                .height(36.dp)
-                .width(36.dp)
-                .testTag("wde_toolbar_next_chapter")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "Chương sau",
-                tint = primaryInk,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        // Nút Quét (hoặc Dừng / Dừng & Gộp khi đang quét)
-        NeoBrutalistPressBox(
-            onClick = onScanClick,
-            enabled = !isBusyBuilding,
-            isPill = true,
-            shadowOffset = 2.dp,
-            pressDepth = 1.5.dp,
-            borderWidth = 1.3.dp,
-            containerColor = if (isScanningOrPaused) IosRed else IosBlue,
-            borderColor = borderCol,
-            shadowColor = shadowCol,
-            modifier = Modifier
-                .weight(1f)
-                .height(36.dp)
-                .testTag("wde_browser_scan_button")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = if (isScanningOrPaused) Icons.Rounded.Stop else Icons.Rounded.AutoAwesome,
-                    contentDescription = if (isScanningOrPaused) "Dừng quét" else "Quét mới",
-                    tint = Color.White,
-                    modifier = Modifier.size(13.5.dp)
-                )
-                Text(
-                    text = if (isScanningOrPaused) {
-                        if (isAppendSession && hasCollectedChapters) "Dừng & Gộp"
-                        else "Dừng"
-                    } else {
-                        "Quét"
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Nút Quét tiếp (gộp chương mới vào sách đã có)
-        NeoBrutalistPressBox(
-            onClick = onContinueScanClick,
-            enabled = !isBusy,
-            isPill = true,
-            shadowOffset = 2.dp,
-            pressDepth = 1.5.dp,
-            borderWidth = 1.3.dp,
-            containerColor = if (isBusy) trayBg else IosOrange,
-            borderColor = borderCol,
-            shadowColor = shadowCol,
-            modifier = Modifier
-                .weight(1.15f)
-                .height(36.dp)
-                .testTag("wde_browser_continue_scan_button")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.LibraryAdd,
-                    contentDescription = "Quét tiếp vào sách đã có",
-                    tint = if (isBusy) secondaryInk else NeoInkLight,
-                    modifier = Modifier.size(13.5.dp)
-                )
-                Text(
-                    text = "Quét tiếp",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isBusy) secondaryInk else NeoInkLight,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Chỉ hiện nút "Lưu" nhanh khi đang có chương tạm chưa lưu
-        if (hasCollectedChapters && !isBusy) {
-            NeoBrutalistPressBox(
-                onClick = onSaveCollectedClick,
-                isPill = true,
-                shadowOffset = 2.dp,
-                pressDepth = 1.5.dp,
-                borderWidth = 1.3.dp,
-                containerColor = IosGreen,
-                borderColor = borderCol,
-                shadowColor = shadowCol,
-                modifier = Modifier
-                    .height(36.dp)
-                    .testTag("wde_toolbar_collect_save_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Save,
-                        contentDescription = "Lưu sách",
-                        tint = Color.White,
-                        modifier = Modifier.size(13.5.dp)
-                    )
-                    Text(
-                        text = "Lưu",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-    }
-}
 
 /**
  * Khung chứa WebView giúp nhận diện chạm nhẹ ở vùng giữa màn hình khi đang bật Chế độ Đọc trên web
@@ -2177,20 +2232,18 @@ private fun WdePaperImageSwatch(
 }
 
 /**
- * Bảng nhỏ hiển thị kết quả các chương/nội dung đã quét bên dưới màn hình WDE
- * kèm hai nút thao tác rõ ràng: "Lưu lại" (đóng gói EPUB vào Thư viện) và "Reset 0" (đặt lại về 0).
+ * Cửa sổ nổi hiển thị kết quả các chương/nội dung đã quét trong WDE
+ * (xổ ra khi bấm nút tròn ☰ giọt nước bên trái dưới cùng), kèm nút "Lưu lại", "Về 0" và đóng.
  */
 @Composable
-private fun WdeScrapedResultsBottomTray(
+private fun WdeScrapedResultsPopupWindow(
     chapterCount: Int,
     chapters: List<WdeScrapedChapterSummary>,
     isRunning: Boolean,
     isBuilding: Boolean,
-    savedTargetLabel: String?,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
     onSaveClick: () -> Unit,
-    onResetClick: () -> Unit
+    onResetClick: () -> Unit,
+    onClose: () -> Unit
 ) {
     val cardBg = neoPaperSurfaceColor()
     val trayBg = neoSecondaryPaperColor()
@@ -2202,84 +2255,172 @@ private fun WdeScrapedResultsBottomTray(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .neoHardOffsetShadow(
+                cornerRadius = 18.dp,
+                offsetX = 4.dp,
+                offsetY = 4.dp,
+                shadowColor = shadowCol
+            )
+            .clip(RoundedCornerShape(18.dp))
             .background(cardBg)
-            .border(1.4.dp, borderCol)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
-            .testTag("wde_scraped_results_bottom_tray"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .border(1.8.dp, borderCol, RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 11.dp)
+            .testTag("wde_scraped_results_popup"),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // Header row: Count + Expand/Collapse + Save + Reset to 0
+        // Header: Title + Close button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
+            Icon(
+                imageVector = Icons.Rounded.MenuBook,
+                contentDescription = null,
+                tint = IosBlue,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Kết quả quét ($chapterCount chương)",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onToggleExpanded)
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(trayBg)
+                    .border(1.2.dp, borderCol.copy(alpha = 0.7f), CircleShape)
+                    .clickable(onClick = onClose)
+                    .testTag("wde_results_popup_close_button"),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                    contentDescription = if (expanded) "Thu gọn bảng kết quả" else "Mở rộng bảng kết quả",
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Đóng cửa sổ kết quả quét",
                     tint = primaryInk,
                     modifier = Modifier.size(16.dp)
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Kết quả quét ($chapterCount chương)",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = primaryInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!savedTargetLabel.isNullOrBlank()) {
+            }
+        }
+
+        // Scrollable list of scraped chapter titles & snippets
+        if (chapters.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(trayBg)
+                    .border(1.dp, borderCol.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 14.dp)
+            ) {
+                Text(
+                    text = if (isRunning) "Đang quét nội dung chương đầu tiên…" else "Chưa có chương nào được quét (0 chương).",
+                    fontSize = 12.sp,
+                    color = secondaryInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            val displayList = remember(chapters) { chapters.asReversed() }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(trayBg)
+                    .border(1.dp, borderCol.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("wde_results_chapter_list"),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                items(items = displayList, key = { it.index }) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(cardBg)
+                            .border(0.9.dp, borderCol.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
                         Text(
-                            text = "Điểm sang trang: $savedTargetLabel",
-                            fontSize = 9.5.sp,
-                            color = Color(0xFFC62828),
+                            text = "#${item.index + 1}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = IosBlue
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.previewSnippet.isNotBlank()) {
+                                Text(
+                                    text = item.previewSnippet,
+                                    fontSize = 10.sp,
+                                    color = secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${item.paragraphCount} đoạn",
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = secondaryInk
                         )
                     }
                 }
             }
+        }
 
-            // Button: Lưu lại
+        // Action row: Lưu lại + Về 0 (xác nhận 2 lần bấm)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             NeoBrutalistPressBox(
                 onClick = onSaveClick,
                 enabled = chapterCount > 0 && !isBuilding,
                 isPill = true,
-                shadowOffset = 2.dp,
+                shadowOffset = 2.5.dp,
                 pressDepth = 1.5.dp,
-                borderWidth = 1.2.dp,
+                borderWidth = 1.3.dp,
                 containerColor = if (chapterCount > 0 && !isBuilding) IosGreen else trayBg,
                 borderColor = borderCol,
                 shadowColor = shadowCol,
                 modifier = Modifier
-                    .height(32.dp)
+                    .weight(1f)
+                    .height(40.dp)
                     .testTag("wde_results_save_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Save,
                         contentDescription = "Lưu lại kết quả đã quét",
                         tint = if (chapterCount > 0 && !isBuilding) Color.White else secondaryInk,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = "Lưu lại",
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (chapterCount > 0 && !isBuilding) Color.White else secondaryInk,
                         maxLines = 1,
@@ -2288,7 +2429,6 @@ private fun WdeScrapedResultsBottomTray(
                 }
             }
 
-            // Button: Reset về 0 (xác nhận 2 lần bấm)
             val resetArmedState = rememberTwoTapDeleteArmed(key = chapterCount)
             val isResetArmed = resetArmedState.value
             NeoBrutalistPressBox(
@@ -2302,113 +2442,35 @@ private fun WdeScrapedResultsBottomTray(
                 },
                 enabled = !isBuilding,
                 isPill = true,
-                shadowOffset = 2.dp,
+                shadowOffset = 2.5.dp,
                 pressDepth = 1.5.dp,
-                borderWidth = 1.2.dp,
+                borderWidth = 1.3.dp,
                 containerColor = if (isResetArmed) IosRed else trayBg,
                 borderColor = if (isResetArmed) borderCol else IosRed,
                 shadowColor = shadowCol,
                 modifier = Modifier
-                    .height(32.dp)
+                    .height(40.dp)
                     .testTag("wde_results_reset_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RestartAlt,
                         contentDescription = if (isResetArmed) "Bấm lần nữa để xác nhận xóa về 0" else "Đặt lại về 0",
                         tint = if (isResetArmed) Color.White else IosRed,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = if (isResetArmed) "Bấm lại về 0" else "Về 0",
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (isResetArmed) Color.White else IosRed,
                         maxLines = 1,
                         softWrap = false
                     )
-                }
-            }
-        }
-
-        // Scrollable mini-list of scraped chapter titles & snippets
-        if (chapters.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(trayBg)
-                    .border(1.dp, borderCol.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = if (isRunning) "Đang quét nội dung chương đầu tiên…" else "Chưa có chương nào được quét (0 chương).",
-                    fontSize = 11.sp,
-                    color = secondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        } else {
-            val displayList = remember(chapters) { chapters.asReversed() }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = if (expanded) 185.dp else 74.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(trayBg)
-                    .border(1.dp, borderCol.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("wde_results_chapter_list"),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                items(items = displayList, key = { it.index }) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(cardBg)
-                            .border(0.8.dp, borderCol.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "#${item.index + 1}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = IosBlue
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (item.previewSnippet.isNotBlank()) {
-                                Text(
-                                    text = item.previewSnippet,
-                                    fontSize = 9.5.sp,
-                                    color = secondaryInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Text(
-                            text = "${item.paragraphCount} đoạn",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = secondaryInk
-                        )
-                    }
                 }
             }
         }

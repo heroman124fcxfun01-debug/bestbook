@@ -147,6 +147,9 @@ object WdeDomExtractorJs {
               var idCls = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('src') || '')).toLowerCase();
               if (captchaRegex.test(idCls)) continue;
               if (hasStoryContainer(el)) continue;
+              // Tuyệt đối không ẩn lớp chạm lật trang / vùng điều hướng đọc sách trong suốt của web đọc truyện
+              var readerTapZoneRegex = /reader|chapter|chap|book|page|pager|turn|tap|touch|swiper|slide|carousel|viewer|epub|novel|story|next|prev|nav|click[-_]?zone|content/i;
+              if (readerTapZoneRegex.test(idCls) && !adTokenRegex.test(idCls)) continue;
 
               var rect = el.getBoundingClientRect();
               var areaRatio = (rect.width * rect.height) / Math.max(1, vw * vh);
@@ -154,18 +157,12 @@ object WdeDomExtractorJs {
               // Never hide real long story text containers
               if (elText.length > 450 && el.tagName.toLowerCase() !== 'iframe') continue;
 
-              var isTransparentShield =
-                areaRatio >= 0.45 &&
-                elText.length < 30 &&
-                (pos === 'fixed' || pos === 'absolute') &&
-                z >= 500 &&
-                el.querySelectorAll('p, article, h1, h2').length === 0;
-
+              // Chỉ ẩn các thẻ quảng cáo rõ ràng (iframe, ins, hoặc class/id quảng cáo/popup/popunder)
+              // KHÔNG tự ý ẩn các div trong suốt chung chung vì rất nhiều web đọc sách dùng div trong suốt để bắt thao tác chạm cạnh phải lật trang!
               var isAdOverlay =
                 (el.tagName.toLowerCase() === 'iframe' && areaRatio >= 0.25) ||
                 (el.tagName.toLowerCase() === 'ins' && areaRatio >= 0.15) ||
-                (adTokenRegex.test(idCls) && areaRatio >= 0.25) ||
-                isTransparentShield;
+                (adTokenRegex.test(idCls) && areaRatio >= 0.25);
 
               if (isAdOverlay) {
                 el.style.setProperty('display', 'none', 'important');
@@ -962,7 +959,8 @@ object WdeDomExtractorJs {
               var st = document.createElement('style');
               st.id = id;
               st.type = 'text/css';
-              st.textContent = '* { transition: none !important; animation: none !important; scroll-behavior: auto !important; }';
+              // Dùng 1ms thay vì none để các web đọc sách lật trang ngang vẫn nhận đủ sự kiện transitionend/animationend (không bị treo khóa lật trang sau 2-3 trang!)
+              st.textContent = '* { transition-duration: 1ms !important; transition-delay: 0ms !important; animation-duration: 1ms !important; animation-delay: 0ms !important; scroll-behavior: auto !important; }';
               (document.head || document.documentElement || document.body).appendChild(st);
             }
             return 'OK';
@@ -1033,12 +1031,14 @@ object WdeDomExtractorJs {
               txt = (document.body.innerText || document.body.textContent || '').trim();
             }
             var len = txt.length;
+            var sx = Math.round(window.scrollX || window.pageXOffset || (document.documentElement ? document.documentElement.scrollLeft : 0) || 0);
             var sample = len > 720
               ? (txt.slice(0, 320) + '|' + txt.slice(Math.floor(len / 2) - 80, Math.floor(len / 2) + 80) + '|' + txt.slice(-240))
               : txt;
+            var hashInput = sample + '|sx=' + sx;
             var hash = 2166136261;
-            for (var j = 0; j < sample.length; j++) {
-              hash ^= sample.charCodeAt(j);
+            for (var j = 0; j < hashInput.length; j++) {
+              hash ^= hashInput.charCodeAt(j);
               hash = Math.imul(hash, 16777619);
             }
             return JSON.stringify({
@@ -1442,7 +1442,15 @@ object WdeDomExtractorJs {
                 var y = Math.round(vh * $cy);
                 var target = document.elementFromPoint(x, y) || document.body;
                 if (!target) return 'NO_TARGET';
-                var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
+                var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, pageX: x + (window.scrollX || 0), pageY: y + (window.scrollY || 0), screenX: x, screenY: y, button: 0 };
+                // Gửi đầy đủ TouchEvent (cho web đọc sách di động bắt touchstart/touchend) + PointerEvent + MouseEvent + click
+                try {
+                  if (typeof Touch === 'function' && typeof TouchEvent === 'function') {
+                    var tObj = new Touch({ identifier: Date.now() % 10000, target: target, clientX: x, clientY: y, pageX: opts.pageX, pageY: opts.pageY, screenX: x, screenY: y, radiusX: 6, radiusY: 6, force: 1 });
+                    target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [tObj], targetTouches: [tObj], changedTouches: [tObj] }));
+                    target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [tObj] }));
+                  }
+                } catch (e) {}
                 try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
                 try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
                 try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}

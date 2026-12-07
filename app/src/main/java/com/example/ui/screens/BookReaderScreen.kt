@@ -225,6 +225,8 @@ import com.example.ui.components.ReaderImageLightboxDialog
 import com.example.ui.components.ReaderInlineImageCard
 import com.example.ui.components.ReaderPaperBackgroundLayer
 import com.example.ui.components.ReaderPaperTextureCache
+import com.example.ui.components.RealBook3DPageTurnContainer
+import com.example.ui.components.RealBook3DPageTurnController
 import com.example.ui.components.VieNeuVoiceLibraryContent
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
@@ -266,6 +268,8 @@ fun BookReaderScreen(
     readerPrefs: ReaderPreferences,
     customFonts: List<CustomImportedFont>,
     audioPlaybackState: BookAudioPlaybackState,
+    openAudioInterfaceOnLaunch: Boolean = false,
+    onConsumeOpenAudioInterface: () -> Unit = {},
     onBackClick: (chapterIndex: Int, paragraphIndex: Int) -> Unit,
     onSelectChapter: (chapterIndex: Int, startParagraphIndex: Int, continueAudio: Boolean) -> Unit,
     onConsumeAutoContinueAudio: () -> Unit,
@@ -418,8 +422,16 @@ fun BookReaderScreen(
     var isRightSettingsMenuExpanded by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showAppearancePopover by remember { mutableStateOf(false) }
-    var showAudioBar by remember { mutableStateOf(false) }
-    var isTtsReadingModeActive by remember { mutableStateOf(false) }
+    var showAudioBar by remember { mutableStateOf(openAudioInterfaceOnLaunch) }
+    var isTtsReadingModeActive by remember { mutableStateOf(openAudioInterfaceOnLaunch) }
+    LaunchedEffect(openAudioInterfaceOnLaunch) {
+        if (openAudioInterfaceOnLaunch) {
+            showAudioBar = true
+            isTtsReadingModeActive = true
+            showTopChrome = true
+            onConsumeOpenAudioInterface()
+        }
+    }
     var showAudioSettingsSheet by remember { mutableStateOf(false) }
     var showPronunciationSheet by remember { mutableStateOf(false) }
     var showPillVoicePickerSheet by remember { mutableStateOf(false) }
@@ -849,14 +861,16 @@ fun BookReaderScreen(
                     val latestIsPlayingForSwipe by rememberUpdatedState(isPlayingAudio)
                     val latestOnSelectChapterSwipe by rememberUpdatedState(onSelectChapter)
                     var lastSwipedChapterNonce by remember { mutableStateOf(-1L) }
+                    var pendingLandOnLastPageOfChapter by remember { mutableStateOf(false) }
 
-                    fun triggerSwipeChapterTurn(delta: Int) {
+                    fun triggerSwipeChapterTurn(delta: Int, landOnLastPage: Boolean = false) {
                         if (readerState.isLoadingChapter) return
                         val nonce = readerState.chapterLoadNonce
                         if (lastSwipedChapterNonce == nonce) return
                         val target = readerState.currentChapterIndex + delta
                         if (target in 0 until readerState.toc.size) {
                             lastSwipedChapterNonce = nonce
+                            pendingLandOnLastPageOfChapter = landOnLastPage
                             latestOnSelectChapterSwipe(target, 0, latestIsPlayingForSwipe)
                         }
                     }
@@ -933,16 +947,18 @@ fun BookReaderScreen(
                                             val dx = change.position.x - startPos.x
                                             val dy = change.position.y - startPos.y
                                             if (!triggered) {
-                                                // Cho phép lướt ngang trực tiếp (đặc biệt trên mục Bìa hoặc chương ngắn) để sang trang/chương
+                                                // Cho phép lướt ngang trực tiếp để sang chương trước / chương sau ngay
                                                 if (abs(dx) >= swipeThresholdPx && abs(dx) > abs(dy) * 1.35f) {
                                                     triggered = true
                                                     if (dx < 0f) triggerSwipeChapterTurn(+1) else triggerSwipeChapterTurn(-1)
-                                                } else if (!listState.canScrollForward && !listState.canScrollBackward &&
-                                                    abs(dy) >= swipeThresholdPx && abs(dy) > abs(dx) * 1.25f
-                                                ) {
-                                                    // Trang bìa / chương ngắn không đủ dài để cuộn: lướt dọc lên/xuống cũng qua trang ngay
+                                                } else if (dy <= -swipeThresholdPx && !listState.canScrollForward && abs(dy) > abs(dx) * 1.2f) {
+                                                    // Đã cuộn tới cuối chương: vuốt lên thêm một nhịp sẽ qua chương tiếp theo luôn
                                                     triggered = true
-                                                    if (dy < 0f) triggerSwipeChapterTurn(+1) else triggerSwipeChapterTurn(-1)
+                                                    triggerSwipeChapterTurn(+1)
+                                                } else if (dy >= swipeThresholdPx && !listState.canScrollBackward && abs(dy) > abs(dx) * 1.2f) {
+                                                    // Đang ở đầu chương: vuốt xuống thêm một nhịp sẽ về chương trước luôn
+                                                    triggered = true
+                                                    triggerSwipeChapterTurn(-1)
                                                 }
                                             }
                                             if (!change.pressed) break
@@ -1317,10 +1333,19 @@ fun BookReaderScreen(
                                 }
                         }
 
+                        val useRealBook3DEngine = readerPrefs.horizontalPageEffect == HorizontalPageEffect.PAGE_CURL
+                        val book3DController = remember(readerState.chapterLoadNonce) {
+                            RealBook3DPageTurnController()
+                        }
+
                         // Giữ đúng vị trí đoạn/từ đang đọc khi đổi chương, cỡ chữ, lề, giãn dòng hoặc font chữ
+                        // Nếu vừa lùi sang chương trước thì tự động mở ngay trang cuối của chương trước
                         LaunchedEffect(readerState.chapterLoadNonce, pages) {
                             if (pages.isEmpty()) return@LaunchedEffect
-                            val targetPage = if (isPlayingAudio && speakingParagraphIndex >= 0) {
+                            val targetPage = if (pendingLandOnLastPageOfChapter) {
+                                pendingLandOnLastPageOfChapter = false
+                                pages.lastIndex
+                            } else if (isPlayingAudio && speakingParagraphIndex >= 0) {
                                 ReaderLinePaginator.findPageIndexForSpokenWord(
                                     pages = pages,
                                     paragraphIndex = speakingParagraphIndex,
@@ -1335,6 +1360,7 @@ fun BookReaderScreen(
                             }
                             val clamped = targetPage.coerceIn(0, pages.lastIndex)
                             targetPageIndex = clamped
+                            updateReadingAnchorFromPage(clamped)
                             if (pagerState.currentPage != clamped || pagerState.currentPageOffsetFraction != 0f) {
                                 val syncToken = ++nextProgrammaticTurnToken
                                 activeProgrammaticTurnToken = syncToken
@@ -1364,8 +1390,12 @@ fun BookReaderScreen(
                                 if (targetPage != lastAutoSyncedSpokenPage) {
                                     lastAutoSyncedSpokenPage = targetPage
                                     if (targetPageIndex != targetPage) {
-                                        targetPageIndex = targetPage
-                                        animateToTargetPage(targetPage)
+                                        if (useRealBook3DEngine && targetPage == targetPageIndex + 1) {
+                                            book3DController.turnNext()
+                                        } else {
+                                            targetPageIndex = targetPage
+                                            animateToTargetPage(targetPage)
+                                        }
                                     }
                                 }
                             } else if (!isPlayingAudio) {
@@ -1413,14 +1443,20 @@ fun BookReaderScreen(
                                 showAppearancePopover = false
                                 return
                             }
-                            val cur = targetPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                            if (useRealBook3DEngine) {
+                                book3DController.turnPrev()
+                                return
+                            }
+                            val maxIdx = (pages.size - 1).coerceAtLeast(0)
+                            val cur = (if (activeProgrammaticTurnToken == 0L) pagerState.currentPage else targetPageIndex)
+                                .coerceIn(0, maxIdx)
                             if (cur > 0) {
                                 val nextIdx = cur - 1
                                 targetPageIndex = nextIdx
                                 updateReadingAnchorFromPage(nextIdx)
                                 animateToTargetPage(nextIdx, explicitDirection = -1)
                             } else if (readerState.currentChapterIndex > 0) {
-                                triggerSwipeChapterTurn(-1)
+                                triggerSwipeChapterTurn(-1, landOnLastPage = true)
                             }
                         }
 
@@ -1429,15 +1465,20 @@ fun BookReaderScreen(
                                 showAppearancePopover = false
                                 return
                             }
+                            if (useRealBook3DEngine) {
+                                book3DController.turnNext()
+                                return
+                            }
                             val maxIdx = (pages.size - 1).coerceAtLeast(0)
-                            val cur = targetPageIndex.coerceIn(0, maxIdx)
+                            val cur = (if (activeProgrammaticTurnToken == 0L) pagerState.currentPage else targetPageIndex)
+                                .coerceIn(0, maxIdx)
                             if (cur < maxIdx) {
                                 val nextIdx = cur + 1
                                 targetPageIndex = nextIdx
                                 updateReadingAnchorFromPage(nextIdx)
                                 animateToTargetPage(nextIdx, explicitDirection = +1)
                             } else if (readerState.currentChapterIndex + 1 < readerState.toc.size) {
-                                triggerSwipeChapterTurn(+1)
+                                triggerSwipeChapterTurn(+1, landOnLastPage = false)
                             }
                         }
 
@@ -1458,7 +1499,7 @@ fun BookReaderScreen(
                         val latestLastPageIdx by rememberUpdatedState((pages.size - 1).coerceAtLeast(0))
 
                         // Cho phép vuốt vượt mép ở trang đầu/trang cuối để tự động chuyển Chương trước / Chương sau
-                        val edgeChapterTurnThresholdPx = with(densityLocal) { 56.dp.toPx() }
+                        val edgeChapterTurnThresholdPx = with(densityLocal) { 44.dp.toPx() }
                         val chapterOverscrollConnection = remember(pagerState, edgeChapterTurnThresholdPx) {
                             object : NestedScrollConnection {
                                 var overscrollAccumX = 0f
@@ -1484,334 +1525,402 @@ fun BookReaderScreen(
                                     val acc = overscrollAccumX
                                     overscrollAccumX = 0f
                                     if (acc > edgeChapterTurnThresholdPx && latestChapterIndex > 0) {
-                                        triggerSwipeChapterTurn(-1)
+                                        triggerSwipeChapterTurn(-1, landOnLastPage = true)
                                     } else if (acc < -edgeChapterTurnThresholdPx && latestChapterIndex + 1 < latestTocSize) {
-                                        triggerSwipeChapterTurn(+1)
+                                        triggerSwipeChapterTurn(+1, landOnLastPage = false)
                                     }
                                     return Velocity.Zero
                                 }
                             }
                         }
 
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .nestedScroll(chapterOverscrollConnection)
-                                    .pointerInput(Unit) {
-                                        detectTapGestures(
-                                            onTap = { offset ->
-                                                if (latestIsListenMode) {
-                                                    // Chế độ nghe: khóa chạm lật trang, chạm vùng trống chỉ bật/tắt menu
-                                                    latestToggleCenter()
-                                                } else {
-                                                    // Chế độ đọc: trái 35% lùi 1 trang | phải 35% tiến 1 trang | giữa 30% bật/tắt menu
-                                                    val fraction = (offset.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                                                    when {
-                                                        fraction < 0.35f -> latestTurnPrev()
-                                                        fraction > 0.65f -> latestTurnNext()
-                                                        else -> latestToggleCenter()
-                                                    }
-                                                }
-                                            }
+                        // Composable dùng chung để vẽ nội dung 1 trang giấy cho cả chế độ Lật 3D vật lý và HorizontalPager
+                        val renderBookPageContent: @Composable (Int) -> Unit = { pageIdx ->
+                            val renderedPage = pages.getOrNull(pageIdx)
+                                ?: ReaderPageData(isFirstPageOfChapter = pageIdx == 0, slices = emptyList())
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                // Mặt giấy riêng cho từng trang để hiệu ứng trượt/lật mượt như sách thật
+                                ReaderPaperBackgroundLayer(
+                                    theme = readerPrefs.paperTheme,
+                                    customImagePath = readerPrefs.customPaperBgPath,
+                                    customImageUpdatedAt = readerPrefs.customPaperBgUpdatedAt,
+                                    customOverlayAlpha = readerPrefs.customPaperBgOverlayAlpha,
+                                    customOverlayDark = readerPrefs.customPaperBgOverlayDark,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    // 1. Tiêu đề chương nhỏ in nghiêng tinh tế sát mép trên + đường kẻ mảnh
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(runningHeaderHeightDp)
+                                            .padding(horizontal = pageMarginDp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Bottom
+                                    ) {
+                                        Text(
+                                            text = chapterHeaderTitleText,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            fontFamily = activeFontFamily,
+                                            fontStyle = FontStyle.Italic,
+                                            fontWeight = FontWeight.Normal,
+                                            color = inkColor.copy(alpha = 0.56f),
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 5.dp)
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 0.6.dp,
+                                            color = inkColor.copy(alpha = 0.16f)
                                         )
                                     }
-                                    .testTag("reader_horizontal_pager")
-                            ) {
-                                HorizontalPager(
-                                    state = pagerState,
-                                    userScrollEnabled = true, // Luôn cho phép vuốt ngang lật trang mượt mà ở cả chế độ Đọc và chế độ Nghe (TTS)
-                                    beyondViewportPageCount = 1,
-                                    modifier = Modifier.fillMaxSize()
-                                ) { pageIdx ->
-                                    val renderedPage = pages.getOrNull(pageIdx)
-                                        ?: ReaderPageData(isFirstPageOfChapter = pageIdx == 0, slices = emptyList())
-                                    val activeEffect = readerPrefs.horizontalPageEffect
 
-                                    Box(
+                                    // 2. Vùng nội dung chữ được chia kín từng dòng xuống sát lề dưới an toàn
+                                    Column(
                                         modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
-                                                val absOffset = abs(pageOffset)
-                                                val effectiveDir = if (isProgrammaticTurn) {
-                                                    lastTurnDirection
-                                                } else {
-                                                    when {
-                                                        pagerState.currentPage > pagerState.settledPage -> +1
-                                                        pagerState.currentPage < pagerState.settledPage -> -1
-                                                        pagerState.currentPageOffsetFraction > 0.001f -> +1
-                                                        pagerState.currentPageOffsetFraction < -0.001f -> -1
-                                                        else -> lastTurnDirection
-                                                    }
-                                                }
-                                                val isGoingBackward = effectiveDir < 0
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .padding(
+                                                start = pageMarginDp,
+                                                end = pageMarginDp,
+                                                top = pageTopPadDp,
+                                                bottom = pageBottomPadDp
+                                            ),
+                                        verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
+                                    ) {
+                                        if (renderedPage.isFirstPageOfChapter) {
+                                            Text(
+                                                text = chapterHeaderTitleText,
+                                                fontSize = (fontSize + 2.5f).coerceAtMost(40f).sp,
+                                                lineHeight = ((fontSize + 2.5f).coerceAtMost(40f) * 1.28f).sp,
+                                                letterSpacing = readerPrefs.letterSpacingSp.sp,
+                                                fontFamily = activeFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = inkColor,
+                                                style = TextStyle(
+                                                    shadow = null,
+                                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 4.dp)
+                                            )
+                                        }
 
-                                                // Giữ trang ngoài khung hình đứng yên ở ngoài lề để tuyệt đối không đè lên trang hiện tại hay cướp thao tác chạm
-                                                if (absOffset >= 0.999f) {
-                                                    translationX = 0f
-                                                    rotationY = 0f
-                                                    alpha = if (activeEffect == HorizontalPageEffect.FADE || activeEffect == HorizontalPageEffect.FLIP_3D) 0f else 1f
-                                                    return@graphicsLayer
-                                                }
-
-                                                when (activeEffect) {
-                                                    HorizontalPageEffect.NONE,
-                                                    HorizontalPageEffect.SLIDE -> {
-                                                        // Đẩy ngang tự nhiên: chạm phải -> trang sau trượt từ phải vào; chạm trái -> trang trước trượt từ trái vào
-                                                    }
-                                                    HorizontalPageEffect.COVER -> {
-                                                        // Đối xứng 2 chiều:
-                                                        // - Chạm phải (tiến): trang cũ đứng yên bên dưới, trang sau trượt đè từ mép PHẢI vào
-                                                        // - Chạm trái (lùi): trang cũ đứng yên & cắt lề trái ở drawWithContent, trang trước trượt từ mép TRÁI vào
-                                                        val isOutgoing = (!isGoingBackward && pageOffset > 0f) || (isGoingBackward && pageOffset < 0f)
-                                                        if (isOutgoing) {
-                                                            translationX = size.width * pageOffset
-                                                            alpha = (1f - absOffset * 0.18f).coerceIn(0.74f, 1f)
-                                                        }
-                                                    }
-                                                    HorizontalPageEffect.PAGE_CURL -> {
-                                                        // Lật trang 3D đối xứng:
-                                                        // - Chạm phải (tiến): trang sau mở/uốn cong từ mép PHẢI vào
-                                                        // - Chạm trái (lùi): trang trước mở/uốn cong từ mép TRÁI vào
-                                                        val isOutgoing = (!isGoingBackward && pageOffset > 0f) || (isGoingBackward && pageOffset < 0f)
-                                                        if (isOutgoing) {
-                                                            translationX = size.width * pageOffset
-                                                            alpha = (1f - absOffset * 0.20f).coerceIn(0.72f, 1f)
-                                                        } else if (absOffset > 0.001f) {
-                                                            val progressIn = (1f - absOffset).coerceIn(0f, 1f)
-                                                            // Gắn trục xoay ngay mép dẫn đầu đang di chuyển để khớp khít 100% không hở khe
-                                                            transformOrigin = TransformOrigin(
-                                                                pivotFractionX = if (isGoingBackward) 1f else 0f,
-                                                                pivotFractionY = 0.5f
+                                        renderedPage.slices.forEach { slice ->
+                                            val imageEntry = remember(slice.text) {
+                                                ReaderMediaToken.parseImageParagraph(slice.text)
+                                            }
+                                            if (imageEntry != null) {
+                                                ReaderInlineImageCard(
+                                                    entry = imageEntry,
+                                                    inkColor = inkColor,
+                                                    fontFamily = activeFontFamily,
+                                                    onOpenZoom = { zoomedImageEntry = it },
+                                                    maxHeightDp = maxImageHeightDp
+                                                )
+                                            } else {
+                                                val isSpeakingThis = speakingParagraphIndex == slice.paragraphIndex &&
+                                                    (isPlayingAudio || showAudioBar)
+                                                val sliceTranslated = slice.translatedText
+                                                    ?: readerState.translatedParagraphs[slice.paragraphIndex]
+                                                val isPendingTrans = readerPrefs.translationMode.isActive &&
+                                                    sliceTranslated == null &&
+                                                    readerState.translationStatus != ReaderTranslationStatus.AlreadyVietnamese
+                                                ReaderParagraphBox(
+                                                    text = slice.text,
+                                                    translatedText = sliceTranslated,
+                                                    translationMode = readerPrefs.translationMode,
+                                                    isPendingTranslation = isPendingTrans,
+                                                    fontSize = fontSize,
+                                                    fontWeight = activeBodyFontWeight,
+                                                    lineHeightMultiplier = readerPrefs.lineHeightMultiplier,
+                                                    lineHeightSp = lineHeightSp,
+                                                    letterSpacingSp = letterSpacingSp,
+                                                    fontFamily = activeFontFamily,
+                                                    inkColor = inkColor,
+                                                    isParagraphStart = slice.isParagraphStart,
+                                                    firstLineIndentDp = paragraphFirstLineIndentDp,
+                                                    useFakeBold = useFakeBoldForCustomFont,
+                                                    fakeBoldTypeface = customFakeBoldTypeface,
+                                                    highlighted = isSpeakingThis,
+                                                    activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
+                                                    activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
+                                                    activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
+                                                    activeWordIndex = if (isSpeakingThis) speakingWordIndex else -1,
+                                                    isInBreathPause = isSpeakingThis && speakingInBreathPause,
+                                                    sliceStartCharInParagraph = slice.startCharInParagraph,
+                                                    isDarkPaper = isDarkReaderPaper,
+                                                    horizontalMarginPx = pageHorizontalMarginPx,
+                                                    fullViewportWidthPx = fullViewportWidthPx,
+                                                    onClickAtCharOffset = { localOffset ->
+                                                        handleParagraphTap(
+                                                            slice.paragraphIndex,
+                                                            slice.startCharInParagraph + localOffset
+                                                        )
+                                                    },
+                                                    onLongClick = { handleParagraphLongPress(slice.paragraphIndex) },
+                                                    onPagedTapZone = { screenFraction, localOffset ->
+                                                        if (latestIsListenMode) {
+                                                            // Chế độ nghe: khóa chạm lật trang — chỉ nhảy giọng đọc tới đúng từ vừa chạm
+                                                            handleParagraphTap(
+                                                                slice.paragraphIndex,
+                                                                slice.startCharInParagraph + localOffset
                                                             )
-                                                            rotationY = if (isGoingBackward) {
-                                                                -(1f - progressIn) * 16f
-                                                            } else {
-                                                                (1f - progressIn) * 16f
+                                                        } else {
+                                                            // Chế độ đọc: chạm 35% bên trái lùi trang/chương | 35% bên phải tiến trang/chương | 30% giữa bật/tắt menu
+                                                            when {
+                                                                screenFraction < 0.35f -> latestTurnPrev()
+                                                                screenFraction > 0.65f -> latestTurnNext()
+                                                                else -> latestToggleCenter()
                                                             }
-                                                            cameraDistance = 16f * density
                                                         }
                                                     }
-                                                    HorizontalPageEffect.FLIP_3D -> {
-                                                        translationX = size.width * pageOffset
-                                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                                        rotationY = (-pageOffset * 180f).coerceIn(-180f, 180f)
-                                                        cameraDistance = 18f * density
-                                                        alpha = if (absOffset <= 0.5f) 1f else 0f
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (useRealBook3DEngine) {
+                                // =================================================================
+                                // CHẾ ĐỘ LẬT TRANG 3D VẬT LÝ CHÂN THỰC (TransformOrigin mép trái,
+                                // kéo thả theo ngón tay ngưỡng 35%, mặt sau tờ giấy > 90°, bóng đổ
+                                // nếp gấp & lớp phủ tối đa 25%, chỉ render 3 trang bằng graphicsLayer)
+                                // =================================================================
+                                RealBook3DPageTurnContainer(
+                                    pageCount = pages.size,
+                                    currentPageIndex = safePageIndex,
+                                    hasPrevChapter = readerState.currentChapterIndex > 0,
+                                    hasNextChapter = readerState.currentChapterIndex + 1 < readerState.toc.size,
+                                    pageTurnSpeed = readerPrefs.pageTurnSpeed,
+                                    paperBackColor = paperBg,
+                                    isDarkPaper = isDarkReaderPaper,
+                                    enableTapToTurn = !isListenModeActive,
+                                    controller = book3DController,
+                                    onPageCommitted = { newPage ->
+                                        val clamped = newPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                                        targetPageIndex = clamped
+                                        updateReadingAnchorFromPage(clamped)
+                                    },
+                                    onCrossToPrevChapter = {
+                                        triggerSwipeChapterTurn(-1, landOnLastPage = true)
+                                    },
+                                    onCrossToNextChapter = {
+                                        triggerSwipeChapterTurn(+1, landOnLastPage = false)
+                                    },
+                                    onTapCenter = ::toggleCenterChrome,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .testTag("reader_horizontal_pager"),
+                                    chapterBoundaryPlaceholder = { isNextChap ->
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ReaderPaperBackgroundLayer(
+                                                theme = readerPrefs.paperTheme,
+                                                customImagePath = readerPrefs.customPaperBgPath,
+                                                customImageUpdatedAt = readerPrefs.customPaperBgUpdatedAt,
+                                                customOverlayAlpha = readerPrefs.customPaperBgOverlayAlpha,
+                                                customOverlayDark = readerPrefs.customPaperBgOverlayDark,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            Text(
+                                                text = if (isNextChap) "Đang mở chương tiếp theo…" else "Đang quay lại chương trước…",
+                                                fontSize = 13.sp,
+                                                fontFamily = activeFontFamily,
+                                                fontStyle = FontStyle.Italic,
+                                                color = inkColor.copy(alpha = 0.52f)
+                                            )
+                                        }
+                                    },
+                                    pageContent = renderBookPageContent
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .nestedScroll(chapterOverscrollConnection)
+                                        .pointerInput(
+                                            readerState.chapterLoadNonce,
+                                            pages.size,
+                                            edgeChapterTurnThresholdPx
+                                        ) {
+                                            // Bắt trực tiếp vuốt vượt mép ở trang cuối / trang đầu (vượt qua StretchOverscrollEffect của Android 12+)
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(
+                                                    requireUnconsumed = false,
+                                                    pass = PointerEventPass.Final
+                                                )
+                                                val startPos = down.position
+                                                val startedAtFirst = pagerState.currentPage == 0 && !pagerState.canScrollBackward
+                                                val startedAtLast = pagerState.currentPage >= latestLastPageIdx && !pagerState.canScrollForward
+                                                var triggeredBoundary = false
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!triggeredBoundary && (startedAtFirst || startedAtLast)) {
+                                                        val dx = change.position.x - startPos.x
+                                                        val dy = change.position.y - startPos.y
+                                                        if (abs(dx) >= edgeChapterTurnThresholdPx && abs(dx) > abs(dy) * 1.2f) {
+                                                            if (startedAtLast && dx < 0f && latestChapterIndex + 1 < latestTocSize) {
+                                                                triggeredBoundary = true
+                                                                triggerSwipeChapterTurn(+1, landOnLastPage = false)
+                                                            } else if (startedAtFirst && dx > 0f && latestChapterIndex > 0) {
+                                                                triggeredBoundary = true
+                                                                triggerSwipeChapterTurn(-1, landOnLastPage = true)
+                                                            }
+                                                        }
                                                     }
-                                                    HorizontalPageEffect.FADE -> {
-                                                        translationX = size.width * pageOffset
-                                                        alpha = (1f - absOffset).coerceIn(0f, 1f)
-                                                    }
+                                                    if (!change.pressed) break
                                                 }
                                             }
-                                            .drawWithContent {
-                                                val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
-                                                val absOffset = abs(pageOffset)
-                                                val effectiveDir = if (isProgrammaticTurn) {
-                                                    lastTurnDirection
-                                                } else {
-                                                    when {
-                                                        pagerState.currentPage > pagerState.settledPage -> +1
-                                                        pagerState.currentPage < pagerState.settledPage -> -1
-                                                        pagerState.currentPageOffsetFraction > 0.001f -> +1
-                                                        pagerState.currentPageOffsetFraction < -0.001f -> -1
-                                                        else -> lastTurnDirection
+                                        }
+                                        .pointerInput(Unit) {
+                                            detectTapGestures(
+                                                onTap = { offset ->
+                                                    if (latestIsListenMode) {
+                                                        latestToggleCenter()
+                                                    } else {
+                                                        val fraction = (offset.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                                        when {
+                                                            fraction < 0.35f -> latestTurnPrev()
+                                                            fraction > 0.65f -> latestTurnNext()
+                                                            else -> latestToggleCenter()
+                                                        }
                                                     }
                                                 }
-                                                val isGoingBackward = effectiveDir < 0
-                                                val isLayeredEffect = activeEffect == HorizontalPageEffect.COVER ||
-                                                    activeEffect == HorizontalPageEffect.PAGE_CURL
+                                            )
+                                        }
+                                        .testTag("reader_horizontal_pager")
+                                ) {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        userScrollEnabled = true,
+                                        beyondViewportPageCount = 1,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) { pageIdx ->
+                                        val activeEffect = readerPrefs.horizontalPageEffect
 
-                                                if (isLayeredEffect && isGoingBackward && pageOffset < -0.001f && absOffset < 0.999f) {
-                                                    // Khi lùi trang (chạm/vuốt trái): cắt bỏ phần bên trái của trang cũ đang nằm trên Z-order
-                                                    // để trang trước trượt từ mép TRÁI vào hiển thị rõ ràng phía trên kèm bóng đổ tự nhiên
-                                                    val seamX = (absOffset * size.width).coerceIn(0f, size.width)
-                                                    clipRect(left = seamX, top = 0f, right = size.width, bottom = size.height) {
-                                                        this@drawWithContent.drawContent()
-                                                        val shadowW = 36f.coerceAtMost(size.width * 0.14f)
-                                                        val shadowEnd = (seamX + shadowW).coerceAtMost(size.width)
-                                                        if (shadowEnd > seamX) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                                                    val absOffset = abs(pageOffset)
+                                                    val effectiveDir = if (isProgrammaticTurn) {
+                                                        lastTurnDirection
+                                                    } else {
+                                                        when {
+                                                            pagerState.currentPage > pagerState.settledPage -> +1
+                                                            pagerState.currentPage < pagerState.settledPage -> -1
+                                                            pagerState.currentPageOffsetFraction > 0.001f -> +1
+                                                            pagerState.currentPageOffsetFraction < -0.001f -> -1
+                                                            else -> lastTurnDirection
+                                                        }
+                                                    }
+                                                    val isGoingBackward = effectiveDir < 0
+
+                                                    if (absOffset >= 0.999f) {
+                                                        translationX = 0f
+                                                        rotationY = 0f
+                                                        alpha = if (activeEffect == HorizontalPageEffect.FADE || activeEffect == HorizontalPageEffect.FLIP_3D) 0f else 1f
+                                                        return@graphicsLayer
+                                                    }
+
+                                                    when (activeEffect) {
+                                                        HorizontalPageEffect.NONE,
+                                                        HorizontalPageEffect.SLIDE -> {
+                                                            // Đẩy ngang tự nhiên
+                                                        }
+                                                        HorizontalPageEffect.COVER -> {
+                                                            val isOutgoing = (!isGoingBackward && pageOffset > 0f) || (isGoingBackward && pageOffset < 0f)
+                                                            if (isOutgoing) {
+                                                                translationX = size.width * pageOffset
+                                                                alpha = (1f - absOffset * 0.18f).coerceIn(0.74f, 1f)
+                                                            }
+                                                        }
+                                                        HorizontalPageEffect.PAGE_CURL -> {
+                                                            // Handled above by RealBook3DPageTurnContainer
+                                                        }
+                                                        HorizontalPageEffect.FLIP_3D -> {
+                                                            translationX = size.width * pageOffset
+                                                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                                            rotationY = (-pageOffset * 180f).coerceIn(-180f, 180f)
+                                                            cameraDistance = 24f * density
+                                                            alpha = if (absOffset <= 0.5f) 1f else 0f
+                                                        }
+                                                        HorizontalPageEffect.FADE -> {
+                                                            translationX = size.width * pageOffset
+                                                            alpha = (1f - absOffset).coerceIn(0f, 1f)
+                                                        }
+                                                    }
+                                                }
+                                                .drawWithContent {
+                                                    val pageOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                                                    val absOffset = abs(pageOffset)
+                                                    val effectiveDir = if (isProgrammaticTurn) {
+                                                        lastTurnDirection
+                                                    } else {
+                                                        when {
+                                                            pagerState.currentPage > pagerState.settledPage -> +1
+                                                            pagerState.currentPage < pagerState.settledPage -> -1
+                                                            pagerState.currentPageOffsetFraction > 0.001f -> +1
+                                                            pagerState.currentPageOffsetFraction < -0.001f -> -1
+                                                            else -> lastTurnDirection
+                                                        }
+                                                    }
+                                                    val isGoingBackward = effectiveDir < 0
+                                                    val isLayeredEffect = activeEffect == HorizontalPageEffect.COVER
+
+                                                    if (isLayeredEffect && isGoingBackward && pageOffset < -0.001f && absOffset < 0.999f) {
+                                                        val seamX = (absOffset * size.width).coerceIn(0f, size.width)
+                                                        clipRect(left = seamX, top = 0f, right = size.width, bottom = size.height) {
+                                                            this@drawWithContent.drawContent()
+                                                            val shadowW = 36f.coerceAtMost(size.width * 0.14f)
+                                                            val shadowEnd = (seamX + shadowW).coerceAtMost(size.width)
+                                                            if (shadowEnd > seamX) {
+                                                                drawRect(
+                                                                    brush = Brush.horizontalGradient(
+                                                                        0f to Color.Black.copy(alpha = 0.24f * (1f - absOffset * 0.35f)),
+                                                                        1f to Color.Transparent,
+                                                                        startX = seamX,
+                                                                        endX = shadowEnd
+                                                                    ),
+                                                                    topLeft = Offset(seamX, 0f),
+                                                                    size = Size(shadowEnd - seamX, size.height)
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
+                                                        drawContent()
+                                                        if (isLayeredEffect && !isGoingBackward && pageOffset < -0.001f && absOffset < 0.999f) {
+                                                            val shadowW = 28f.coerceAtMost(size.width * 0.10f)
                                                             drawRect(
                                                                 brush = Brush.horizontalGradient(
-                                                                    0f to Color.Black.copy(alpha = 0.24f * (1f - absOffset * 0.35f)),
+                                                                    0f to Color.Black.copy(alpha = 0.16f * absOffset),
                                                                     1f to Color.Transparent,
-                                                                    startX = seamX,
-                                                                    endX = shadowEnd
+                                                                    startX = 0f,
+                                                                    endX = shadowW
                                                                 ),
-                                                                topLeft = Offset(seamX, 0f),
-                                                                size = Size(shadowEnd - seamX, size.height)
+                                                                topLeft = Offset.Zero,
+                                                                size = Size(shadowW, size.height)
                                                             )
                                                         }
                                                     }
-                                                } else {
-                                                    drawContent()
-                                                    // Bóng đổ mềm ở mép trái của trang sau khi trượt từ mép PHẢI vào
-                                                    if (isLayeredEffect && !isGoingBackward && pageOffset < -0.001f && absOffset < 0.999f) {
-                                                        val shadowW = 28f.coerceAtMost(size.width * 0.10f)
-                                                        drawRect(
-                                                            brush = Brush.horizontalGradient(
-                                                                0f to Color.Black.copy(alpha = 0.16f * absOffset),
-                                                                1f to Color.Transparent,
-                                                                startX = 0f,
-                                                                endX = shadowW
-                                                            ),
-                                                            topLeft = Offset.Zero,
-                                                            size = Size(shadowW, size.height)
-                                                        )
-                                                    }
                                                 }
-                                            }
-                                    ) {
-                                        // Mặt giấy riêng cho từng trang để hiệu ứng trượt/lật mượt như sách thật
-                                        ReaderPaperBackgroundLayer(
-                                            theme = readerPrefs.paperTheme,
-                                            customImagePath = readerPrefs.customPaperBgPath,
-                                            customImageUpdatedAt = readerPrefs.customPaperBgUpdatedAt,
-                                            customOverlayAlpha = readerPrefs.customPaperBgOverlayAlpha,
-                                            customOverlayDark = readerPrefs.customPaperBgOverlayDark,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        Column(
-                                            modifier = Modifier.fillMaxSize()
                                         ) {
-                                            // 1. Tiêu đề chương nhỏ in nghiêng tinh tế sát mép trên + đường kẻ mảnh (chuẩn ảnh mẫu 1)
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(runningHeaderHeightDp)
-                                                    .padding(horizontal = pageMarginDp),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Bottom
-                                            ) {
-                                                Text(
-                                                    text = chapterHeaderTitleText,
-                                                    fontSize = 11.5.sp,
-                                                    lineHeight = 14.sp,
-                                                    fontFamily = activeFontFamily,
-                                                    fontStyle = FontStyle.Italic,
-                                                    fontWeight = FontWeight.Normal,
-                                                    color = inkColor.copy(alpha = 0.56f),
-                                                    textAlign = TextAlign.Center,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(bottom = 5.dp)
-                                                )
-                                                HorizontalDivider(
-                                                    thickness = 0.6.dp,
-                                                    color = inkColor.copy(alpha = 0.16f)
-                                                )
-                                            }
-
-                                            // 2. Vùng nội dung chữ được chia kín từng dòng xuống sát lề dưới an toàn
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .weight(1f)
-                                                    .padding(
-                                                        start = pageMarginDp,
-                                                        end = pageMarginDp,
-                                                        top = pageTopPadDp,
-                                                        bottom = pageBottomPadDp
-                                                    ),
-                                                verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
-                                            ) {
-                                                if (renderedPage.isFirstPageOfChapter) {
-                                                    Text(
-                                                        text = chapterHeaderTitleText,
-                                                        fontSize = (fontSize + 2.5f).coerceAtMost(40f).sp,
-                                                        lineHeight = ((fontSize + 2.5f).coerceAtMost(40f) * 1.28f).sp,
-                                                        letterSpacing = readerPrefs.letterSpacingSp.sp,
-                                                        fontFamily = activeFontFamily,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = inkColor,
-                                                        style = TextStyle(
-                                                            shadow = null, // bỏ bóng đổ "in nổi": làm nét chữ dày và nhòe
-                                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                                        ),
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(bottom = 4.dp)
-                                                    )
-                                                }
-
-                                                renderedPage.slices.forEach { slice ->
-                                                    val imageEntry = remember(slice.text) {
-                                                        ReaderMediaToken.parseImageParagraph(slice.text)
-                                                    }
-                                                    if (imageEntry != null) {
-                                                        ReaderInlineImageCard(
-                                                            entry = imageEntry,
-                                                            inkColor = inkColor,
-                                                            fontFamily = activeFontFamily,
-                                                            onOpenZoom = { zoomedImageEntry = it },
-                                                            maxHeightDp = maxImageHeightDp
-                                                        )
-                                                    } else {
-                                                        val isSpeakingThis = speakingParagraphIndex == slice.paragraphIndex &&
-                                                            (isPlayingAudio || showAudioBar)
-                                                        val sliceTranslated = slice.translatedText
-                                                            ?: readerState.translatedParagraphs[slice.paragraphIndex]
-                                                        val isPendingTrans = readerPrefs.translationMode.isActive &&
-                                                            sliceTranslated == null &&
-                                                            readerState.translationStatus != ReaderTranslationStatus.AlreadyVietnamese
-                                                        ReaderParagraphBox(
-                                                            text = slice.text,
-                                                            translatedText = sliceTranslated,
-                                                            translationMode = readerPrefs.translationMode,
-                                                            isPendingTranslation = isPendingTrans,
-                                                            fontSize = fontSize,
-                                                            fontWeight = activeBodyFontWeight,
-                                                            lineHeightMultiplier = readerPrefs.lineHeightMultiplier,
-                                                            lineHeightSp = lineHeightSp,
-                                                            letterSpacingSp = letterSpacingSp,
-                                                            fontFamily = activeFontFamily,
-                                                            inkColor = inkColor,
-                                                            isParagraphStart = slice.isParagraphStart,
-                                                            firstLineIndentDp = paragraphFirstLineIndentDp,
-                                                            useFakeBold = useFakeBoldForCustomFont,
-                                                            fakeBoldTypeface = customFakeBoldTypeface,
-                                                            highlighted = isSpeakingThis,
-                                                            activeSentenceText = if (isSpeakingThis) speakingSentenceText else null,
-                                                            activeWordStartInParagraph = if (isSpeakingThis) speakingWordStart else -1,
-                                                            activeWordEndInParagraph = if (isSpeakingThis) speakingWordEnd else -1,
-                                                            activeWordIndex = if (isSpeakingThis) speakingWordIndex else -1,
-                                                            isInBreathPause = isSpeakingThis && speakingInBreathPause,
-                                                            sliceStartCharInParagraph = slice.startCharInParagraph,
-                                                            isDarkPaper = isDarkReaderPaper,
-                                                            horizontalMarginPx = pageHorizontalMarginPx,
-                                                            fullViewportWidthPx = fullViewportWidthPx,
-                                                            onClickAtCharOffset = { localOffset ->
-                                                                handleParagraphTap(
-                                                                    slice.paragraphIndex,
-                                                                    slice.startCharInParagraph + localOffset
-                                                                )
-                                                            },
-                                                            onLongClick = { handleParagraphLongPress(slice.paragraphIndex) },
-                                                            onPagedTapZone = { screenFraction, localOffset ->
-                                                                if (latestIsListenMode) {
-                                                                    // Chế độ nghe: khóa chạm lật trang — chỉ nhảy giọng đọc tới đúng từ vừa chạm
-                                                                    handleParagraphTap(
-                                                                        slice.paragraphIndex,
-                                                                        slice.startCharInParagraph + localOffset
-                                                                    )
-                                                                } else {
-                                                                    // Chế độ đọc: chạm 35% bên trái lùi 1 trang | 35% bên phải tiến 1 trang | 30% giữa bật/tắt menu
-                                                                    when {
-                                                                        screenFraction < 0.35f -> latestTurnPrev()
-                                                                        screenFraction > 0.65f -> latestTurnNext()
-                                                                        else -> latestToggleCenter()
-                                                                    }
-                                                                }
-                                                            }
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            renderBookPageContent(pageIdx)
                                         }
                                     }
                                 }
@@ -1890,12 +1999,11 @@ fun BookReaderScreen(
             }
         }
 
-        // 2. Bố cục điều khiển tối giản 4 nút giọt nước trong suốt kích thước lớn (72dp):
+        // 2. Bố cục điều khiển tối giản 4 nút giọt nước trong suốt thu gọn còn 1/2 (38.dp):
         // - Cạnh trái: 2 nút dọc (trên: Mục lục, dưới: Quay lại thoát trang)
         // - Cạnh phải: 2 nút dọc (trên: Phát âm thanh, dưới: Cài đặt — bấm vào xổ dọc hàng nút chức năng)
-        // Tự động trượt lên cao hơn thanh viên thuốc phát nhạc (cao 74dp) khi mở nghe sách.
         val sideControlsBottomPadding by animateDpAsState(
-            targetValue = if (showAudioBar) 106.dp else 32.dp,
+            targetValue = if (showAudioBar) 104.dp else 28.dp,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow
@@ -1903,6 +2011,7 @@ fun BookReaderScreen(
             label = "reader_side_controls_bottom_padding"
         )
         val dropletIconTint = if (isDarkReaderPaper) Color(0xFFF5F2EB) else NeoInkLight
+        val compactDropletSize = 38.dp
 
         // 2a. Cột trái 2 nút giọt nước trong suốt (Trên: Mục lục | Dưới: Quay lại thoát trang)
         AnimatedVisibility(
@@ -1918,11 +2027,11 @@ fun BookReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(start = 12.dp, bottom = sideControlsBottomPadding)
+                .padding(start = 10.dp, bottom = sideControlsBottomPadding)
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 // ☰ Mục lục (phía trên bên trái)
                 ReaderWaterDropletButton(
@@ -1932,7 +2041,7 @@ fun BookReaderScreen(
                         showTocSheet = true
                     },
                     isDarkReaderPaper = isDarkReaderPaper,
-                    size = 72.dp,
+                    size = compactDropletSize,
                     accentColor = if (showTocSheet) IosOrange else null,
                     modifier = Modifier.testTag("reader_toc_button")
                 ) {
@@ -1940,7 +2049,7 @@ fun BookReaderScreen(
                         imageVector = Icons.Rounded.Menu,
                         contentDescription = "Mục lục",
                         tint = if (showTocSheet) IosOrange else dropletIconTint,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
@@ -1948,21 +2057,20 @@ fun BookReaderScreen(
                 ReaderWaterDropletButton(
                     onClick = ::exitReader,
                     isDarkReaderPaper = isDarkReaderPaper,
-                    size = 72.dp,
+                    size = compactDropletSize,
                     modifier = Modifier.testTag("reader_back_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ArrowBackIosNew,
                         contentDescription = "Quay lại thư viện",
                         tint = dropletIconTint,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
         }
 
         // 2b. Cột phải tối giản 2 nút chính (Trên: Phát âm thanh | Dưới: Cài đặt xổ dọc menu nút giọt nước)
-        // Không gắn clickable/background lên Column để khoảng trống giữa các nút xuyên thấu hoàn toàn thao tác chạm mép phải lật trang.
         AnimatedVisibility(
             visible = showTopChrome || showAppearancePopover,
             enter = slideInHorizontally(
@@ -1976,7 +2084,7 @@ fun BookReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 12.dp, bottom = sideControlsBottomPadding)
+                .padding(end = 10.dp, bottom = sideControlsBottomPadding)
         ) {
             val audioActive = showAudioBar || isAnyAudioPlaying
             val settingsActive = showAudioSettingsSheet ||
@@ -1994,7 +2102,7 @@ fun BookReaderScreen(
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 // 🎧 Phát âm thanh (nằm phía trên nút Cài đặt bên phải)
                 ReaderWaterDropletButton(
@@ -2020,7 +2128,7 @@ fun BookReaderScreen(
                         }
                     },
                     isDarkReaderPaper = isDarkReaderPaper,
-                    size = 72.dp,
+                    size = compactDropletSize,
                     accentColor = if (audioActive) IosBlue else null,
                     modifier = Modifier.testTag("reader_audio_button")
                 ) {
@@ -2032,21 +2140,21 @@ fun BookReaderScreen(
                             imageVector = Icons.Rounded.Headphones,
                             contentDescription = "Nghe đọc sách",
                             tint = if (audioActive) IosBlue else dropletIconTint,
-                            modifier = Modifier.size(if (isAnyAudioPlaying) 25.dp else 32.dp)
+                            modifier = Modifier.size(if (isAnyAudioPlaying) 13.dp else 17.dp)
                         )
                         if (isAnyAudioPlaying) {
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(1.5.dp))
                             AnimatedAudioPlayingBars(
                                 color = IosBlue,
-                                maxHeight = 10.dp,
-                                barWidth = 2.6.dp,
+                                maxHeight = 6.dp,
+                                barWidth = 1.6.dp,
                                 modifier = Modifier.testTag("reader_audio_running_indicator")
                             )
                         }
                     }
                 }
 
-                // Hàng dọc các nút chức năng xổ ra khi bấm vào nút Cài đặt (cùng kiểu giọt nước 72dp trong suốt)
+                // Hàng dọc các nút chức năng xổ ra khi bấm vào nút Cài đặt (thu gọn còn 1/2: 38.dp)
                 AnimatedVisibility(
                     visible = isRightSettingsMenuExpanded,
                     enter = expandVertically(
@@ -2063,13 +2171,13 @@ fun BookReaderScreen(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         // + Tùy chỉnh chữ, nền giấy, lề, dịch và kiểu lật trang
                         ReaderWaterDropletButton(
                             onClick = { showAppearancePopover = !showAppearancePopover },
                             isDarkReaderPaper = isDarkReaderPaper,
-                            size = 72.dp,
+                            size = compactDropletSize,
                             accentColor = if (showAppearancePopover) IosBlue else null,
                             modifier = Modifier.testTag("reader_appearance_button")
                         ) {
@@ -2077,7 +2185,7 @@ fun BookReaderScreen(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Tùy chỉnh chữ, lề và kiểu lật trang",
                                 tint = if (showAppearancePopover) IosBlue else dropletIconTint,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
@@ -2090,7 +2198,7 @@ fun BookReaderScreen(
                                 showAudioSettingsSheet = true
                             },
                             isDarkReaderPaper = isDarkReaderPaper,
-                            size = 72.dp,
+                            size = compactDropletSize,
                             accentColor = if (settingsActive) IosOrange else null,
                             modifier = Modifier.testTag("reader_audio_settings_button")
                         ) {
@@ -2098,7 +2206,7 @@ fun BookReaderScreen(
                                 imageVector = Icons.Rounded.RecordVoiceOver,
                                 contentDescription = "Cài đặt nghe sách",
                                 tint = if (settingsActive) IosOrange else dropletIconTint,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -2114,7 +2222,7 @@ fun BookReaderScreen(
                         }
                     },
                     isDarkReaderPaper = isDarkReaderPaper,
-                    size = 72.dp,
+                    size = compactDropletSize,
                     accentColor = if (isRightSettingsMenuExpanded || showAppearancePopover || settingsActive) {
                         IosOrange
                     } else {
@@ -2131,7 +2239,7 @@ fun BookReaderScreen(
                             dropletIconTint
                         },
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(17.dp)
                             .graphicsLayer { rotationZ = settingsGearRotation }
                     )
                 }

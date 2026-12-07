@@ -77,7 +77,9 @@ enum class AppMainTab(val label: String, val testTagName: String) {
 fun FloatingBottomNavBar(
     selectedTab: AppMainTab,
     onSelectTab: (AppMainTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    includeOuterContainerPadding: Boolean = true,
+    compactMode: Boolean = false
 ) {
     val isDark = LocalIsDarkTheme.current
     val outerShape = RoundedCornerShape(50)
@@ -85,11 +87,17 @@ fun FloatingBottomNavBar(
     val inkBorder = neoInkBorderColor()
     val hardShadow = neoHardShadowColor()
 
-    Box(
-        modifier = modifier
+    val outerModifier = if (includeOuterContainerPadding) {
+        modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    } else {
+        modifier
+    }
+
+    Box(
+        modifier = outerModifier,
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -146,6 +154,7 @@ fun FloatingBottomNavBar(
                             tab = tab,
                             selected = tab == selectedTab,
                             isDark = isDark,
+                            compactMode = compactMode,
                             onClick = { onSelectTab(tab) },
                             modifier = Modifier.weight(1f)
                         )
@@ -161,6 +170,7 @@ private fun FloatingNavTabItem(
     tab: AppMainTab,
     selected: Boolean,
     isDark: Boolean,
+    compactMode: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -196,7 +206,7 @@ private fun FloatingNavTabItem(
                 role = Role.Tab,
                 onClick = onClick
             )
-            .padding(horizontal = 4.dp, vertical = 3.dp)
+            .padding(horizontal = if (compactMode) 2.dp else 4.dp, vertical = 3.dp)
             .testTag(tab.testTagName),
         contentAlignment = Alignment.Center
     ) {
@@ -245,8 +255,8 @@ private fun FloatingNavTabItem(
 
             Text(
                 text = tab.label,
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
+                fontSize = if (compactMode) 9.sp else 10.sp,
+                lineHeight = 11.5.sp,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                 color = contentTint,
                 maxLines = 1,

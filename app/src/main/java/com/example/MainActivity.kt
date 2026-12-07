@@ -20,16 +20,21 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -80,8 +85,8 @@ import com.example.ui.LibraryImportFlowState
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppMainTab
 import com.example.ui.components.EpubMetadataEditorDialog
-import com.example.ui.components.FloatingBackgroundAudioBanner
 import com.example.ui.components.FloatingBottomNavBar
+import com.example.ui.components.FloatingVinylAudioDisc
 import com.example.ui.components.FloatingWdeStatusBanner
 import com.example.ui.components.LibraryReaderGeneralSettingsSheet
 import com.example.ui.components.SettingsDialog
@@ -294,6 +299,7 @@ private fun EpubCleanNavHost(
 
     var activeMainTab by rememberSaveable { mutableStateOf(AppMainTab.CLEAN_EPUB) }
     var bookLaunchOrigin by remember { mutableStateOf(TransformOrigin.Center) }
+    var openReaderDirectlyToAudio by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showLibraryReaderSettingsSheet by remember { mutableStateOf(false) }
     var showReviewMetadataDialog by remember { mutableStateOf(false) }
@@ -1163,6 +1169,8 @@ private fun EpubCleanNavHost(
                 readerPrefs = bookReaderPrefs,
                 customFonts = customFonts,
                 audioPlaybackState = audioPlaybackState,
+                openAudioInterfaceOnLaunch = openReaderDirectlyToAudio,
+                onConsumeOpenAudioInterface = { openReaderDirectlyToAudio = false },
                 onBackClick = { chapIdx, paraIdx ->
                     libraryViewModel.saveReadingProgress(chapIdx, paraIdx)
                     cloudSyncViewModel.onReaderExitedBook(
@@ -1544,7 +1552,9 @@ private fun EpubCleanNavHost(
                 (wdeState.phase == WdeScrapePhase.READY_TO_SAVE && wdeState.scrapedChapterCount > 0) ||
                 (wdeState.phase == WdeScrapePhase.COMPLETED && !wdeState.completedBookId.isNullOrBlank())
             )
-        val hasAudioBannerVisible = audioPlaybackState.hasActiveSession && currentRoute != ROUTE_BOOK_READER
+        val hasAudioVinylVisible = audioPlaybackState.hasActiveSession &&
+            currentRoute != ROUTE_BOOK_READER &&
+            currentRoute != ROUTE_WDE_BROWSER
         AnimatedVisibility(
             visible = showWdeFloatingBanner,
             enter = slideInVertically { it } + fadeIn(),
@@ -1556,12 +1566,7 @@ private fun EpubCleanNavHost(
                 .padding(
                     start = 16.dp,
                     end = 16.dp,
-                    bottom = when {
-                        currentRoute == ROUTE_HOME && hasAudioBannerVisible -> 150.dp
-                        currentRoute == ROUTE_HOME -> 82.dp
-                        hasAudioBannerVisible -> 78.dp
-                        else -> 12.dp
-                    }
+                    bottom = if (currentRoute == ROUTE_HOME || hasAudioVinylVisible) 82.dp else 12.dp
                 )
         ) {
             FloatingWdeStatusBanner(
@@ -1639,54 +1644,82 @@ private fun EpubCleanNavHost(
             )
         }
 
-        // ==================== PHẦN 5: GIỌNG ĐỌC OFFLINE VIENEU-TTS (Engine ONNX, bảng âm vị G2P, trình phát & highlight) ====================
-
-        // Persistent floating Now Playing pill when background audio is active outside BookReaderScreen
-        AnimatedVisibility(
-            visible = audioPlaybackState.hasActiveSession && currentRoute != ROUTE_BOOK_READER && currentRoute != ROUTE_WDE_BROWSER,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .widthIn(max = 560.dp)
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    bottom = if (currentRoute == ROUTE_HOME) 82.dp else 10.dp
-                )
+        // ==================== PHẦN 1 & PHẦN 5: THANH DOCK CHÍNH & ICON ĐĨA THAN NGHE SÁCH NỀN ====================
+        val activeAudioBookCoverPath = remember(
+            libraryBooks,
+            audioPlaybackState.bookId,
+            bookReaderState.book
         ) {
-            FloatingBackgroundAudioBanner(
-                playbackState = audioPlaybackState,
-                onOpenBookClick = {
-                    libraryViewModel.openCurrentlyPlayingBook {
-                        navController.navigate(ROUTE_BOOK_READER) {
-                            launchSingleTop = true
-                        }
-                    }
-                },
-                onTogglePlayPause = {
-                    BookAudioPlaybackService.togglePlayPause(context)
-                },
-                onStopClick = {
-                    BookAudioPlaybackService.stop(context)
-                }
-            )
+            val activeId = audioPlaybackState.bookId
+            if (activeId.isNullOrBlank()) {
+                null
+            } else {
+                libraryBooks.firstOrNull { it.id == activeId }?.coverPath
+                    ?: bookReaderState.book?.takeIf { it.id == activeId }?.coverPath
+            }
         }
+        val showBottomDock = currentRoute == ROUTE_HOME
 
-        // ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
+        if (showBottomDock || hasAudioVinylVisible) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .widthIn(max = 532.dp)
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = if (showBottomDock && hasAudioVinylVisible) 12.dp else 16.dp,
+                        vertical = 10.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
+                if (showBottomDock) {
+                    FloatingBottomNavBar(
+                        selectedTab = activeMainTab,
+                        onSelectTab = { selected -> activeMainTab = selected },
+                        includeOuterContainerPadding = false,
+                        compactMode = hasAudioVinylVisible,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
 
-        // Frosted-Glass Floating Bottom Navigation Pill (4 Tabs: Cleanbook | Thư viện | Studio | WDE)
-        AnimatedVisibility(
-            visible = currentRoute == ROUTE_HOME,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            FloatingBottomNavBar(
-                selectedTab = activeMainTab,
-                onSelectTab = { selected -> activeMainTab = selected }
-            )
+                AnimatedVisibility(
+                    visible = hasAudioVinylVisible,
+                    enter = expandHorizontally(
+                        expandFrom = Alignment.End,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
+                    ) + scaleIn(
+                        initialScale = 0.72f,
+                        animationSpec = spring(dampingRatio = 0.70f, stiffness = 440f)
+                    ) + fadeIn(tween(180)),
+                    exit = shrinkHorizontally(
+                        shrinkTowards = Alignment.End,
+                        animationSpec = tween(170)
+                    ) + scaleOut(
+                        targetScale = 0.72f,
+                        animationSpec = tween(160)
+                    ) + fadeOut(tween(140))
+                ) {
+                    FloatingVinylAudioDisc(
+                        playbackState = audioPlaybackState,
+                        coverPath = activeAudioBookCoverPath,
+                        discSize = 60.dp,
+                        onOpenAudioReaderClick = {
+                            bookLaunchOrigin = TransformOrigin(0.92f, 0.94f)
+                            openReaderDirectlyToAudio = true
+                            libraryViewModel.openCurrentlyPlayingBook {
+                                navController.navigate(ROUTE_BOOK_READER) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(start = if (showBottomDock) 8.dp else 0.dp)
+                    )
+                }
+            }
         }
     }
 

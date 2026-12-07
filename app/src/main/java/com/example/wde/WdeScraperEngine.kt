@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Message
 import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -2625,9 +2626,8 @@ object WdeScraperEngine {
                         _state.update {
                             it.copy(statusMessage = "Đang đọc nội dung $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                         }
-                        if (!turboEnabled) {
-                            delay(200L)
-                        }
+                        // Nghỉ ngắn để trình đọc web (SPA/JS) gắn xong bộ lắng nghe chạm lật trang trước khi quét & bấm tiếp
+                        delay(if (turboEnabled) 220L else 320L)
                     }
 
                     // 2. Chạy bộ phân tích toàn bộ trang kèm tự động đóng quảng cáo mềm & thử lại tối đa 3 lần
@@ -2815,9 +2815,11 @@ object WdeScraperEngine {
                         }
                     } else {
                         consecutiveSameContentCount++
-                        // Nếu lần chạm trước chỉ mới đóng lớp phủ quảng cáo nên vẫn ở cùng trang -> dọn quảng cáo rồi chạm lại
-                        evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                        if (consecutiveSameContentCount >= 4) {
+                        if (consecutiveSameContentCount >= 2) {
+                            // Nếu nhiều lần chạm liên tiếp vẫn đứng yên do quảng cáo mềm che -> dọn quảng cáo rồi thử lại
+                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                        }
+                        if (consecutiveSameContentCount >= 5) {
                             // Đã thử lật nhiều lần mà nội dung vẫn không đổi -> coi như đã tới trang cuối truyện
                             break
                         }
@@ -2847,29 +2849,13 @@ object WdeScraperEngine {
                             _state.update {
                                 it.copy(statusMessage = "Chạm cạnh phải chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                             }
-                            // Chỉ chạm ĐÚNG 1 điểm cố định bên cạnh phải (0.92, 0.50) như khi chạm lật trang trong giao diện đọc sách
-                            performRightEdgeTap(wv)
-                            advanced = waitForNavigationOrDomChange(
+                            // Chỉ chạm ĐÚNG 1 điểm cố định bên cạnh phải (0.92, 0.50) — kết hợp chạm thật SOURCE_TOUCHSCREEN & chạm JS dự phòng cùng 1 điểm
+                            advanced = performRightEdgeTapAndWait(
                                 wv = wv,
                                 prevSeq = prevSeq,
                                 prevUrl = prevUrl,
-                                prevProbeHash = prevProbeHash,
-                                timeoutMs = 2_800L
+                                prevProbeHash = prevProbeHash
                             )
-                            // Nếu chạm lần 1 bị lớp phủ quảng cáo vô hình nuốt mất -> ẩn lớp phủ rồi chạm lại đúng 1 điểm đó
-                            if (!advanced) {
-                                lastMainFrameError = null
-                                evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                                delay(180L)
-                                performRightEdgeTap(wv)
-                                advanced = waitForNavigationOrDomChange(
-                                    wv = wv,
-                                    prevSeq = prevSeq,
-                                    prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_200L
-                                )
-                            }
                         }
 
                         WdePageTurnMode.CLICK_NEXT_CHAPTER,
@@ -3025,27 +3011,12 @@ object WdeScraperEngine {
                                 _state.update {
                                     it.copy(statusMessage = "Đang chạm cạnh phải màn hình để chuyển trang…")
                                 }
-                                performRightEdgeTap(wv)
-                                advanced = waitForNavigationOrDomChange(
+                                advanced = performRightEdgeTapAndWait(
                                     wv = wv,
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash,
-                                    timeoutMs = 2_800L
+                                    prevProbeHash = prevProbeHash
                                 )
-                                if (!advanced) {
-                                    lastMainFrameError = null
-                                    evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                                    delay(180L)
-                                    performRightEdgeTap(wv)
-                                    advanced = waitForNavigationOrDomChange(
-                                        wv = wv,
-                                        prevSeq = prevSeq,
-                                        prevUrl = prevUrl,
-                                        prevProbeHash = prevProbeHash,
-                                        timeoutMs = 3_200L
-                                    )
-                                }
                             }
                         }
                     }
@@ -3059,10 +3030,9 @@ object WdeScraperEngine {
                         val hadNoNextAtAll = !hasValidNextHref && !hasNextElement && !hasNextSelect
                         val hasCustomTarget = customNextTargetsByHost[normalizeHost(pageUrl)] != null
                         val isTapLikeMode = turnMode == WdePageTurnMode.TAP_RIGHT_EDGE || hasCustomTarget
-                        // Trong chế độ chạm màn hình, nếu 1 nhịp không qua trang do mạng chậm hoặc quảng cáo vô hình -> thử thêm 1 nhịp nữa trước khi dừng
-                        if (isTapLikeMode && !nextDisabled && !customTargetDisabled && consecutiveNoAdvanceCount < 2) {
-                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                            delay(400L)
+                        // Trong chế độ chạm màn hình, nếu trang tải chậm hoặc nhịp chạm bị lỡ -> thử lại tới 3 chu kỳ trước khi kết luận hết truyện
+                        if (isTapLikeMode && !nextDisabled && !customTargetDisabled && consecutiveNoAdvanceCount < 3) {
+                            delay(550L)
                             continue
                         }
                         if (nextDisabled || customTargetDisabled || (hadNoNextAtAll && collectedChapters.size >= 2)) {
@@ -3478,34 +3448,91 @@ object WdeScraperEngine {
     }
 
     /**
+     * Thực hiện chạm ĐÚNG 1 điểm cố định bên cạnh phải (0.92, 0.50) và chờ trang mới tải:
+     * - Bước 1: Chạm thật `MotionEvent` chuẩn `SOURCE_TOUCHSCREEN` (như ngón tay chạm màn hình)
+     * - Bước 2 (nếu trang chưa sang sau 3.5s): Chạm JS đầy đủ `TouchEvent + PointerEvent + click` tại CÙNG điểm (0.92, 0.50)
+     * - Bước 3 (nếu vẫn chưa sang): Dọn quảng cáo mềm an toàn, đợi 350ms rồi chạm thật lại đúng điểm (0.92, 0.50)
+     */
+    private suspend fun performRightEdgeTapAndWait(
+        wv: WebView,
+        prevSeq: Long,
+        prevUrl: String,
+        prevProbeHash: Int
+    ): Boolean {
+        performRightEdgeTap(wv)
+        if (waitForNavigationOrDomChange(
+                wv = wv,
+                prevSeq = prevSeq,
+                prevUrl = prevUrl,
+                prevProbeHash = prevProbeHash,
+                timeoutMs = 3_500L
+            )
+        ) {
+            return true
+        }
+
+        // Bước 2: Gửi TouchEvent + Click JS ngay tại cùng điểm cố định (0.92, 0.50) (xử lý tốt cả khi chạy ẩn/mất tiêu điểm)
+        lastMainFrameError = null
+        evaluateJsSuspend(wv, WdeDomExtractorJs.tapAtPointJs(0.92f, 0.50f))
+        if (waitForNavigationOrDomChange(
+                wv = wv,
+                prevSeq = prevSeq,
+                prevUrl = prevUrl,
+                prevProbeHash = prevProbeHash,
+                timeoutMs = 3_500L
+            )
+        ) {
+            return true
+        }
+
+        // Bước 3: Dọn quảng cáo mềm (không đụng tới vùng chạm lật sách) rồi chạm thật lại 1 lần nữa
+        lastMainFrameError = null
+        evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+        delay(350L)
+        performRightEdgeTap(wv)
+        return waitForNavigationOrDomChange(
+            wv = wv,
+            prevSeq = prevSeq,
+            prevUrl = prevUrl,
+            prevProbeHash = prevProbeHash,
+            timeoutMs = 4_200L
+        )
+    }
+
+    /**
      * Thực hiện chạm thật vào cạnh phải màn hình WebView (92% chiều rộng, 50% chiều cao)
-     * bằng Android MotionEvent (khi đang hiển thị) kết hợp sự kiện chạm JS (hỗ trợ cả khi chạy ẩn).
+     * bằng Android MotionEvent chuẩn cảm ứng (khi đang hiển thị) hoặc JS chạm (khi chạy ẩn).
      */
     private suspend fun performRightEdgeTap(wv: WebView) {
         performPointTap(wv, 0.92f, 0.50f)
     }
 
     /**
-     * Thực hiện chạm vào tọa độ tương đối (relX, relY) trên WebView bằng MotionEvent khi đang mở
-     * hoặc JS click tổng hợp khi WebView đang thu nhỏ chạy ẩn dưới nền.
+     * Thực hiện chạm vào tọa độ tương đối (relX, relY) trên WebView bằng MotionEvent chuẩn `SOURCE_TOUCHSCREEN`
+     * khi đang mở hoặc JS TouchEvent/click tổng hợp khi WebView đang thu nhỏ chạy ẩn dưới nền.
      */
     private suspend fun performPointTap(wv: WebView, relX: Float, relY: Float) {
         val cx = relX.coerceIn(0.02f, 0.98f)
         val cy = relY.coerceIn(0.02f, 0.98f)
         val w = wv.width
         val h = wv.height
-        if (w >= 48 && h >= 48) {
+        if (w >= 48 && h >= 48 && wv.isAttachedToWindow) {
             val tapX = w * cx
             val tapY = h * cy
             val downTime = SystemClock.uptimeMillis()
-            val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, tapX, tapY, 0)
+            val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, tapX, tapY, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
             wv.dispatchTouchEvent(downEv)
             downEv.recycle()
 
-            delay(if (isTurboScanActive) 24L else 55L)
+            // Giữ nhịp chạm 65ms giống ngón tay thật để trình duyệt không bỏ qua sự kiện tap sau nhiều lần lật trang
+            delay(65L)
 
             val upTime = SystemClock.uptimeMillis()
-            val upEv = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, tapX, tapY, 0)
+            val upEv = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, tapX, tapY, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
             wv.dispatchTouchEvent(upEv)
             upEv.recycle()
         } else {

@@ -22,8 +22,12 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Thiết lập Android SDK & chấp nhận bản quyền
-        uses: android-actions/setup-android@v3
+      - name: Chấp nhận bản quyền Android SDK có sẵn
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Cài Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4

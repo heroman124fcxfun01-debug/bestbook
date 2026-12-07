@@ -6,6 +6,7 @@ import android.webkit.WebResourceResponse
 import com.example.R
 import com.example.data.CustomImportedFont
 import com.example.data.ReaderPaperTheme
+import com.example.data.ReaderFontWeight
 import com.example.data.ReaderPreferences
 import java.io.File
 import java.io.FileInputStream
@@ -19,7 +20,8 @@ data class WdeWebReaderConfig(
     val paperTheme: ReaderPaperTheme = ReaderPaperTheme.BOOK_BROWN,
     val fontId: String = "literata",
     val fontSizeSp: Float = 18f,
-    val customFontPath: String? = null
+    val customFontPath: String? = null,
+    val fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR
 )
 
 /**
@@ -56,7 +58,8 @@ object WdeWebReaderStyleHelper {
             paperTheme = prefs.paperTheme,
             fontId = prefs.fontId,
             fontSizeSp = prefs.fontSizeSp.coerceIn(13f, 36f),
-            customFontPath = customPath
+            customFontPath = customPath,
+            fontWeight = prefs.fontWeight
         )
     }
 
@@ -167,8 +170,27 @@ object WdeWebReaderStyleHelper {
         )
     }
 
+    /** Chọn đúng file tĩnh theo độ đậm (font tĩnh không tự đổi nét, nên phải đổi sang file khác). */
+    private fun weightVariantId(fontId: String, weight: ReaderFontWeight): String {
+        val suffix = when (weight) {
+            ReaderFontWeight.LIGHT -> "_light"
+            ReaderFontWeight.SEMI_BOLD -> "_semibold"
+            ReaderFontWeight.REGULAR -> ""
+        }
+        return when (fontId) {
+            "literata", "merriweather", "noto_serif" -> fontId + suffix
+            else -> fontId
+        }
+    }
+
     private fun resolveBuiltInFontRes(fontId: String): Int? = when (fontId) {
         "literata" -> R.font.literata
+        "literata_light" -> R.font.literata_light
+        "literata_semibold" -> R.font.literata_semibold
+        "merriweather_light" -> R.font.merriweather_light
+        "merriweather_semibold" -> R.font.merriweather_semibold
+        "noto_serif_light" -> R.font.noto_serif_light
+        "noto_serif_semibold" -> R.font.noto_serif_semibold
         "merriweather" -> R.font.merriweather
         "lora" -> R.font.lora
         "noto_serif" -> R.font.noto_serif
@@ -265,7 +287,9 @@ object WdeWebReaderStyleHelper {
         val headingH2Px = (fontSizePx * 1.18f).coerceAtMost(36f)
         val fontExt = if (config.customFontPath?.lowercase()?.endsWith(".otf") == true) "otf" else "ttf"
         val fontFormat = if (fontExt == "otf") "opentype" else "truetype"
-        val fontUrl = "${FONT_PATH_PREFIX}${Uri.encode(config.fontId)}.$fontExt?v=$rev"
+        val weightVariantId = weightVariantId(config.fontId, config.fontWeight)
+        val cssWeight = config.fontWeight.numericWeight
+        val fontUrl = "${FONT_PATH_PREFIX}${Uri.encode(weightVariantId)}.$fontExt?v=$rev"
         val fontFaceName = "WdeReaderFont_$rev"
 
         val isTexturedSolidPaper = config.paperTheme in setOf(
@@ -306,7 +330,7 @@ object WdeWebReaderStyleHelper {
             @font-face {
               font-family: '$fontFaceName';
               src: url('$fontUrl') format('$fontFormat');
-              font-weight: 100 900;
+              font-weight: $cssWeight;
               font-style: normal;
               font-display: swap;
             }
@@ -320,6 +344,7 @@ object WdeWebReaderStyleHelper {
               background-image: none !important;
               color: ${palette.inkHex} !important;
               font-family: '$fontFaceName', Georgia, serif !important;
+              font-weight: $cssWeight !important;
               position: relative !important;
               z-index: 1 !important;
             }
@@ -342,6 +367,10 @@ object WdeWebReaderStyleHelper {
             }
             body :not(i):not(svg):not(path):not(code):not(pre):not(.fa):not(.fas):not(.far):not(.fab):not(.glyphicon):not(.material-icons):not([class*="icon-"]):not([class*="fa-"]) {
               font-family: '$fontFaceName', serif !important;
+              font-weight: $cssWeight !important;
+            }
+            body h1, body h2, body h3, body h4, body h5, body h6, body b, body strong, body th {
+              font-weight: $cssWeight !important;
             }
             img {
               max-width: 100% !important;

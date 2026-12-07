@@ -2662,7 +2662,7 @@ object WdeScraperEngine {
                             // Quảng cáo mềm / lớp phủ tạm -> tự đóng hoặc ẩn rồi thử trích xuất lại
                             evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
                             if (extractAttempt == 1 && turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
-                                performPointTap(wv, 0.90f, 0.50f)
+                                performRightEdgeTap(wv)
                             }
                             delay(if (extractAttempt == 0) 450L else 700L)
                             continue
@@ -2847,7 +2847,7 @@ object WdeScraperEngine {
                             _state.update {
                                 it.copy(statusMessage = "Chạm cạnh phải chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                             }
-                            // Lần chạm 1 (như autoclick)
+                            // Chỉ chạm ĐÚNG 1 điểm cố định bên cạnh phải (0.92, 0.50) như khi chạm lật trang trong giao diện đọc sách
                             performRightEdgeTap(wv)
                             advanced = waitForNavigationOrDomChange(
                                 wv = wv,
@@ -2856,50 +2856,18 @@ object WdeScraperEngine {
                                 prevProbeHash = prevProbeHash,
                                 timeoutMs = 2_800L
                             )
-                            // Nếu chạm 1 bị lớp phủ quảng cáo/popunder vô hình nuốt mất -> dọn overlay & chạm lần 2 giống autoclick!
+                            // Nếu chạm lần 1 bị lớp phủ quảng cáo vô hình nuốt mất -> ẩn lớp phủ rồi chạm lại đúng 1 điểm đó
                             if (!advanced) {
                                 lastMainFrameError = null
                                 evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                                delay(160L)
-                                performPointTap(wv, 0.88f, 0.50f)
+                                delay(180L)
+                                performRightEdgeTap(wv)
                                 advanced = waitForNavigationOrDomChange(
                                     wv = wv,
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
                                     prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_000L
-                                )
-                            }
-                            if (!advanced) {
-                                lastMainFrameError = null
-                                evaluateJsSuspend(wv, WdeDomExtractorJs.tapAtPointJs(0.92f, 0.45f))
-                                performPointTap(wv, 0.92f, 0.45f)
-                                advanced = waitForNavigationOrDomChange(
-                                    wv = wv,
-                                    prevSeq = prevSeq,
-                                    prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_000L
-                                )
-                            }
-                            if (!advanced && lastMainFrameError.isNullOrBlank()) {
-                                evaluateJsSuspend(wv, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
-                                advanced = waitForNavigationOrDomChange(
-                                    wv = wv,
-                                    prevSeq = prevSeq,
-                                    prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash,
-                                    timeoutMs = 2_600L
-                                )
-                            }
-                            if (!advanced && lastMainFrameError.isNullOrBlank()) {
-                                performLeftSwipe(wv)
-                                advanced = waitForNavigationOrDomChange(
-                                    wv = wv,
-                                    prevSeq = prevSeq,
-                                    prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash,
-                                    timeoutMs = 2_800L
+                                    timeoutMs = 3_200L
                                 )
                             }
                         }
@@ -3050,12 +3018,12 @@ object WdeScraperEngine {
                                 }
                             }
 
-                            // 3b. Ở chế độ AUTO: dự phòng chạm cạnh phải (tự động thử 2 nhịp giống autoclick nếu nhịp 1 chạm trúng lớp phủ quảng cáo)
+                            // 3b. Ở chế độ AUTO: dự phòng chạm đúng 1 điểm cố định bên cạnh phải (0.92, 0.50)
                             if (turnMode == WdePageTurnMode.AUTO &&
                                 !advanced && !nextDisabled && !customTargetDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()
                             ) {
                                 _state.update {
-                                    it.copy(statusMessage = "Đang thử chạm cạnh phải màn hình để chuyển trang…")
+                                    it.copy(statusMessage = "Đang chạm cạnh phải màn hình để chuyển trang…")
                                 }
                                 performRightEdgeTap(wv)
                                 advanced = waitForNavigationOrDomChange(
@@ -3068,42 +3036,16 @@ object WdeScraperEngine {
                                 if (!advanced) {
                                     lastMainFrameError = null
                                     evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                                    delay(160L)
-                                    performPointTap(wv, 0.88f, 0.50f)
+                                    delay(180L)
+                                    performRightEdgeTap(wv)
                                     advanced = waitForNavigationOrDomChange(
                                         wv = wv,
                                         prevSeq = prevSeq,
                                         prevUrl = prevUrl,
                                         prevProbeHash = prevProbeHash,
-                                        timeoutMs = 3_000L
+                                        timeoutMs = 3_200L
                                     )
                                 }
-                            }
-
-                            // 3c. Dự phòng phím mũi tên phải (ArrowRight)
-                            if (!advanced && !nextDisabled && !customTargetDisabled && lastMainFrameError.isNullOrBlank()) {
-                                evaluateJsSuspend(wv, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
-                                advanced = waitForNavigationOrDomChange(
-                                    wv = wv,
-                                    prevSeq = prevSeq,
-                                    prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash,
-                                    timeoutMs = 2_800L
-                                )
-                            }
-
-                            // 3d. Ở chế độ AUTO: dự phòng vuốt ngang sang trái
-                            if (turnMode == WdePageTurnMode.AUTO &&
-                                !advanced && !nextDisabled && !customTargetDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()
-                            ) {
-                                performLeftSwipe(wv)
-                                advanced = waitForNavigationOrDomChange(
-                                    wv = wv,
-                                    prevSeq = prevSeq,
-                                    prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash,
-                                    timeoutMs = 3_000L
-                                )
                             }
                         }
                     }

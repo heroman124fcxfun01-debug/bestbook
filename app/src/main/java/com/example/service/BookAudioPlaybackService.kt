@@ -1067,6 +1067,7 @@ class BookAudioPlaybackService : Service() {
                 activePrefs.speechRate
             }).coerceIn(0.70f, 1.80f)
 
+            val narratorVieNeuVoice = activePrefs.activeVieNeuVoiceName
             for (paraIdx in targetIdx until queueUpperBound) {
                 val spokenPara = resolveSpokenParagraph(paraIdx)
                 if (spokenPara.isEmpty()) continue
@@ -1083,22 +1084,64 @@ class BookAudioPlaybackService : Service() {
                     paraIndex = paraIdx,
                     validVieNeuNames = validVieNeuNames
                 )
-                chapterQueue.add(
-                    VieNeuNanoStreamPlayer.ChapterParagraphItem(
-                        paragraphIndex = paraIdx,
-                        sentences = paraSentences,
-                        startSentenceIndex = if (paraIdx == targetIdx) {
-                            safeSentenceStart.coerceIn(0, paraSentences.lastIndex)
-                        } else {
-                            0
-                        },
-                        paragraphCharOffset = paraCharOffset,
-                        voiceName = paraVieNeuVoice,
-                        speakerLabel = paraSpeakerLabel ?: paraVieNeuVoice,
-                        speed = baseVieNeuSpeed,
-                        fullParagraphText = spokenPara
+
+                val segments = if (paraVieNeuVoice != narratorVieNeuVoice) {
+                    StoryCharacterScanner.splitParagraphNarrationAndDialogue(spokenPara)
+                } else {
+                    emptyList()
+                }
+                val hasMixedNarrationAndDialogue = segments.size > 1 &&
+                    segments.any { !it.isDialogue } &&
+                    segments.any { it.isDialogue }
+
+                if (hasMixedNarrationAndDialogue) {
+                    val activeSegments = segments.filter { it.endCharOffset > paraCharOffset }
+                    activeSegments.forEachIndexed { segIdx, seg ->
+                        val segStart = seg.startCharOffset.coerceAtLeast(paraCharOffset)
+                        val segEnd = seg.endCharOffset.coerceAtMost(spokenPara.length)
+                        if (segEnd <= segStart) return@forEachIndexed
+                        val segPlan = VietnameseSemanticPhraser.planParagraph(
+                            fullParagraphText = spokenPara.substring(0, segEnd),
+                            startCharOffset = segStart
+                        )
+                        if (segPlan.sentenceTexts.isEmpty() || segPlan.phrases.isEmpty()) return@forEachIndexed
+                        val segVoice = if (seg.isDialogue) paraVieNeuVoice else narratorVieNeuVoice
+                        val segLabel = if (seg.isDialogue) (paraSpeakerLabel ?: paraVieNeuVoice) else narratorVieNeuVoice
+                        chapterQueue.add(
+                            VieNeuNanoStreamPlayer.ChapterParagraphItem(
+                                paragraphIndex = paraIdx,
+                                sentences = segPlan.sentenceTexts,
+                                startSentenceIndex = 0,
+                                paragraphCharOffset = segStart,
+                                segmentEndCharOffset = segEnd,
+                                isFinalSegmentOfParagraph = (segIdx == activeSegments.lastIndex),
+                                voiceName = segVoice,
+                                speakerLabel = segLabel,
+                                speed = baseVieNeuSpeed,
+                                fullParagraphText = spokenPara
+                            )
+                        )
+                    }
+                } else {
+                    chapterQueue.add(
+                        VieNeuNanoStreamPlayer.ChapterParagraphItem(
+                            paragraphIndex = paraIdx,
+                            sentences = paraSentences,
+                            startSentenceIndex = if (paraIdx == targetIdx) {
+                                safeSentenceStart.coerceIn(0, paraSentences.lastIndex)
+                            } else {
+                                0
+                            },
+                            paragraphCharOffset = paraCharOffset,
+                            segmentEndCharOffset = -1,
+                            isFinalSegmentOfParagraph = true,
+                            voiceName = paraVieNeuVoice,
+                            speakerLabel = paraSpeakerLabel ?: paraVieNeuVoice,
+                            speed = baseVieNeuSpeed,
+                            fullParagraphText = spokenPara
+                        )
                     )
-                )
+                }
             }
 
             if (chapterQueue.isEmpty()) {
@@ -2101,6 +2144,11 @@ class BookAudioPlaybackService : Service() {
             characters = activeScannedCharacters
         )
 
+        // Tuyệt đối giữ giọng dẫn truyện chính cho toàn bộ đoạn kể chuyện không phải thoại nhân vật
+        if (!attribution.isDialogue) {
+            return narratorVoice to null
+        }
+
         val charName = attribution.characterName
         if (charName != null) {
             if (part2Enabled) {
@@ -2119,7 +2167,7 @@ class BookAudioPlaybackService : Service() {
             return narratorVoice to null
         }
 
-        if (attribution.isDialogue && part1Enabled) {
+        if (part1Enabled) {
             return when (attribution.gender) {
                 CharacterGender.MALE -> maleDefault to "Thoại Nam"
                 CharacterGender.FEMALE -> femaleDefault to "Thoại Nữ"
@@ -2161,6 +2209,11 @@ class BookAudioPlaybackService : Service() {
             characters = activeScannedCharacters
         )
 
+        // Tuyệt đối giữ giọng dẫn truyện chính cho toàn bộ đoạn kể chuyện không phải thoại nhân vật
+        if (!attribution.isDialogue) {
+            return activePrefs.voiceProfile to null
+        }
+
         val charName = attribution.characterName
         if (charName != null) {
             if (part2Enabled) {
@@ -2179,7 +2232,7 @@ class BookAudioPlaybackService : Service() {
             return activePrefs.voiceProfile to null
         }
 
-        if (attribution.isDialogue && part1Enabled) {
+        if (part1Enabled) {
             return when (attribution.gender) {
                 CharacterGender.MALE -> maleDefault to "Thoại Nam"
                 CharacterGender.FEMALE -> femaleDefault to "Thoại Nữ"

@@ -388,8 +388,20 @@ fun BookReaderScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val activeFontFamily = remember(readerPrefs.fontId, readerPrefs.fontSizeSp, customFonts) {
-        ReaderFontRegistry.resolveFontFamilyForSize(readerPrefs.fontId, readerPrefs.fontSizeSp, customFonts)
+    val activeFontFamily = remember(
+        context,
+        readerPrefs.fontId,
+        readerPrefs.fontSizeSp,
+        readerPrefs.fontWeight,
+        customFonts
+    ) {
+        ReaderFontRegistry.resolveFontFamilyForSize(
+            context = context,
+            fontId = readerPrefs.fontId,
+            fontSizeSp = readerPrefs.fontSizeSp,
+            weight = readerPrefs.fontWeight,
+            customFonts = customFonts
+        )
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(

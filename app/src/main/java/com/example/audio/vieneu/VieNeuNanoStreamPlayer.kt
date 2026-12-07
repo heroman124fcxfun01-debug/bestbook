@@ -46,6 +46,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         val sentences: List<String>,
         val startSentenceIndex: Int = 0,
         val paragraphCharOffset: Int = 0,
+        val segmentEndCharOffset: Int = -1,
+        val isFinalSegmentOfParagraph: Boolean = true,
         val voiceName: String,
         val speakerLabel: String,
         val speed: Float,
@@ -213,10 +215,19 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                 }
                                 if (sourceFullParagraph.isBlank()) continue
 
+                                val effectiveSegmentSource = if (
+                                    item.segmentEndCharOffset > item.paragraphCharOffset &&
+                                    item.segmentEndCharOffset < sourceFullParagraph.length
+                                ) {
+                                    sourceFullParagraph.substring(0, item.segmentEndCharOffset)
+                                } else {
+                                    sourceFullParagraph
+                                }
+
                                 // Bước 1: Phân tách ngữ nghĩa 3 cấp TRƯỚC KHI chuẩn hóa TTS hay chèn khoảng lặng,
                                 // ánh xạ sẵn chỉ số từ gốc (startWordIndex..endWordIndex) cho từng cụm.
                                 val semanticPlan = VietnameseSemanticPhraser.planParagraph(
-                                    fullParagraphText = sourceFullParagraph,
+                                    fullParagraphText = effectiveSegmentSource,
                                     startCharOffset = item.paragraphCharOffset
                                 )
                                 if (semanticPlan.phrases.isEmpty() || semanticPlan.sentenceTexts.isEmpty()) continue
@@ -300,6 +311,14 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                         if (!isActive || cancelFlag.get()) return@launch
                                         if (pcm.isNotEmpty()) {
                                             applyEdgeFadeInOut(pcm)
+                                            val effectivePauseTier = if (
+                                                !item.isFinalSegmentOfParagraph &&
+                                                phrase.pauseTier == PhrasePauseTier.PARAGRAPH_END
+                                            ) {
+                                                PhrasePauseTier.CLAUSE_PAUSE
+                                            } else {
+                                                phrase.pauseTier
+                                            }
                                             val rendered = RenderedChapterChunk(
                                                 paragraphIndex = item.paragraphIndex,
                                                 paragraphCharOffset = item.paragraphCharOffset,
@@ -312,8 +331,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                                 endWordIndex = phrase.endWordIndex,
                                                 speakerLabel = item.speakerLabel,
                                                 isFirstChunkOfSentence = subIdx == 0,
-                                                isLastChunkOfParagraph = phrase.pauseTier == PhrasePauseTier.PARAGRAPH_END,
-                                                pauseTier = phrase.pauseTier,
+                                                isLastChunkOfParagraph = effectivePauseTier == PhrasePauseTier.PARAGRAPH_END,
+                                                pauseTier = effectivePauseTier,
                                                 pcm16 = pcm
                                             )
                                             channel.send(rendered)

@@ -438,8 +438,6 @@ object WdeDomExtractorJs {
               var parentCls = (el.parentElement && typeof el.parentElement.className === 'string') ? el.parentElement.className.toLowerCase() : '';
               if (/\bdisabled\b/.test(parentCls)) return true;
               if ((el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return true;
-              var st = window.getComputedStyle(el);
-              if (st && (st.pointerEvents === 'none' || parseFloat(st.opacity || '1') <= 0.32)) return true;
               return false;
             }
 
@@ -527,7 +525,7 @@ object WdeDomExtractorJs {
               for (var mn = 0; mn < matchedNodes.length; mn++) {
                 var nEl = matchedNodes[mn];
                 if (isElementDisabled(nEl)) {
-                  nextDisabled = true;
+                  if (isVisible(nEl)) nextDisabled = true;
                   continue;
                 }
                 var nHref = resolveHref(nEl);
@@ -1144,7 +1142,7 @@ object WdeDomExtractorJs {
             var sx = Math.round(window.scrollX || window.pageXOffset || (document.documentElement ? document.documentElement.scrollLeft : 0) || 0);
             var sy = Math.round(window.scrollY || window.pageYOffset || (document.documentElement ? document.documentElement.scrollTop : 0) || 0);
 
-            // Lấy mẫu nội dung & trạng thái dịch chuyển (scrollLeft / CSS transform) ngay tại tâm màn hình
+            // Lấy mẫu nội dung, tọa độ khung nhìn & trạng thái dịch chuyển (scrollLeft / CSS transform của mọi phần tử tổ tiên)
             // để nhận ra ngay các trình đọc web lật trang ngang không đổi URL hay innerText toàn trang
             var vpSig = '';
             try {
@@ -1152,7 +1150,22 @@ object WdeDomExtractorJs {
               for (var k = 0; k < ys.length; k++) {
                 var vpEl = document.elementFromPoint(Math.round(vw * 0.50), Math.round(vh * ys[k]));
                 if (vpEl) {
-                  vpSig += '|' + (vpEl.innerText || vpEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+                  var vr = vpEl.getBoundingClientRect ? vpEl.getBoundingClientRect() : null;
+                  var vLeft = vr ? Math.round(vr.left) : 0;
+                  var vTop = vr ? Math.round(vr.top) : 0;
+                  vpSig += '|' + (vpEl.innerText || vpEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 64) + '@' + vLeft + ',' + vTop;
+                  if (k === 1) {
+                    var anc = vpEl;
+                    for (var depth = 0; depth < 8 && anc && anc !== document.documentElement; depth++) {
+                      var asl = Math.round(anc.scrollLeft || 0);
+                      if (asl !== 0) vpSig += '|asl' + depth + '=' + asl;
+                      var ast = window.getComputedStyle ? window.getComputedStyle(anc) : null;
+                      if (ast && ast.transform && ast.transform !== 'none') {
+                        vpSig += '|at' + depth + '=' + ast.transform;
+                      }
+                      anc = anc.parentElement;
+                    }
+                  }
                 }
               }
               if (mainEl) {

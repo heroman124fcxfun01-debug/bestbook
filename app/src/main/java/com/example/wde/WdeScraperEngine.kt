@@ -2582,11 +2582,14 @@ object WdeScraperEngine {
             val minPageDelayMs = cfg.minPageDelayMs.coerceIn(200L, 3000L)
 
             // Đảm bảo Quét siêu tốc đang được bật đúng cấu hình ngay từ vòng đầu
-            setWebViewTurboMode(wv, turboEnabled)
+            // Riêng chế độ chạm cạnh phải (TAP_RIGHT_EDGE): không ép triệt tiêu CSS transition để tránh kẹt khóa lật trang của trình đọc web!
+            setWebViewTurboMode(wv, turboEnabled && turnMode != WdePageTurnMode.TAP_RIGHT_EDGE)
 
             try {
-                var consecutiveSameContentCount = 0
+                var consecutiveSameContentWithAdvanceCount = 0
+                var consecutiveSameContentStuckCount = 0
                 var consecutiveNoAdvanceCount = 0
+                var lastTurnAdvanced = true
 
                 while (collectedChapters.size < effectiveLimit) {
                     val pageCycleStartMs = SystemClock.elapsedRealtime()
@@ -2594,7 +2597,9 @@ object WdeScraperEngine {
                     // 1. Bắt chữ tức thì ngay khi DOM có đủ chữ (Smart DOM Polling 150ms thay vì ngủ cứng)
                     if (turboEnabled) {
                         waitForTurboDomReady(wv, maxWaitMs = 8_000L)
-                        evaluateJsSuspend(wv, WdeDomExtractorJs.INJECT_TURBO_NO_ANIM_CSS_JS)
+                        if (turnMode != WdePageTurnMode.TAP_RIGHT_EDGE) {
+                            evaluateJsSuspend(wv, WdeDomExtractorJs.INJECT_TURBO_NO_ANIM_CSS_JS)
+                        }
                     } else {
                         waitForPageSettled(maxWaitMs = 12_000L)
                     }
@@ -2748,7 +2753,8 @@ object WdeScraperEngine {
                             return@launch
                         }
 
-                        consecutiveSameContentCount = 0
+                        consecutiveSameContentWithAdvanceCount = 0
+                        consecutiveSameContentStuckCount = 0
                         consecutiveNoAdvanceCount = 0
 
                         seenContentFingerprints.add(fingerprint)
@@ -2813,14 +2819,33 @@ object WdeScraperEngine {
                             )
                         }
                     } else {
-                        consecutiveSameContentCount++
-                        if (consecutiveSameContentCount >= 2) {
-                            // Nếu nhiều lần chạm liên tiếp vẫn đứng yên do quảng cáo mềm che -> dọn quảng cáo rồi thử lại
-                            evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
-                        }
-                        if (consecutiveSameContentCount >= 5) {
-                            // Đã thử lật nhiều lần mà nội dung vẫn không đổi -> coi như đã tới trang cuối truyện
-                            break
+                        if (lastTurnAdvanced) {
+                            // Màn hình/khung nhìn VẪN đang lật tiếp (ví dụ trình đọc ngang chia 1 chương dài thành nhiều trang trong cùng 1 DOM)
+                            // -> không dừng sớm ở 5 trang và không chạy DISMISS_SOFT_ADS_JS phá trình đọc!
+                            consecutiveSameContentWithAdvanceCount++
+                            if (consecutiveSameContentWithAdvanceCount >= 45) {
+                                pauseForObstacle(
+                                    ctx,
+                                    "Đã lật 45 trang liên tiếp trong cùng nội dung mà chưa thấy chương mới. Bạn kiểm tra màn hình web rồi bấm Tiếp tục hoặc Dừng & Lưu."
+                                )
+                                return@launch
+                            }
+                        } else {
+                            consecutiveSameContentStuckCount++
+                            if (turnMode != WdePageTurnMode.TAP_RIGHT_EDGE && consecutiveSameContentStuckCount >= 2) {
+                                evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
+                            }
+                            if (consecutiveSameContentStuckCount >= 5) {
+                                if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
+                                    pauseForObstacle(
+                                        ctx,
+                                        "Nội dung không thay đổi sau 5 lần lật liên tiếp (đã gom ${collectedChapters.size} $unitLabel). Bạn có thể lật tay qua đoạn kẹt rồi bấm Tiếp tục, hoặc bấm Dừng & Lưu."
+                                    )
+                                    return@launch
+                                } else {
+                                    break
+                                }
+                            }
                         }
                     }
 
@@ -2848,13 +2873,50 @@ object WdeScraperEngine {
                             _state.update {
                                 it.copy(statusMessage = "Chạm cạnh phải chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                             }
-                            // Chỉ chạm ĐÚNG 1 điểm cố định bên cạnh phải (0.92, 0.50) — kết hợp chạm thật SOURCE_TOUCHSCREEN & chạm JS dự phòng cùng 1 điểm
-                            advanced = performRightEdgeTapAndWait(
-                                wv = wv,
-                                prevSeq = prevSeq,
-                                prevUrl = prevUrl,
-                                prevProbeHash = prevProbeHash
-                            )
+                            // Chạm đúng 1 điểm cố định ngang từ giữa sang sát mép phải (0.90, 0.50);
+                            // nếu nhịp trước bị khựng, thử thêm phím ArrowRight (lần 3) hoặc vuốt trái nhẹ (lần 4) để vượt điểm kẹt chuyển chương
+                            advanced = when (consecutiveNoAdvanceCount) {
+                                2 -> {
+                                    evaluateJsSuspend(wv, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
+                                    waitForNavigationOrDomChange(
+                                        wv = wv,
+                                        prevSeq = prevSeq,
+                                        prevUrl = prevUrl,
+                                        prevProbeHash = prevProbeHash,
+                                        timeoutMs = 3_200L
+                                    ) || performRightEdgeTapAndWait(
+                                        wv = wv,
+                                        prevSeq = prevSeq,
+                                        prevUrl = prevUrl,
+                                        prevProbeHash = prevProbeHash
+                                    )
+                                }
+                                3 -> {
+                                    performLeftSwipe(wv)
+                                    waitForNavigationOrDomChange(
+                                        wv = wv,
+                                        prevSeq = prevSeq,
+                                        prevUrl = prevUrl,
+                                        prevProbeHash = prevProbeHash,
+                                        timeoutMs = 3_500L
+                                    ) || performRightEdgeTapAndWait(
+                                        wv = wv,
+                                        prevSeq = prevSeq,
+                                        prevUrl = prevUrl,
+                                        prevProbeHash = prevProbeHash
+                                    )
+                                }
+                                else -> performRightEdgeTapAndWait(
+                                    wv = wv,
+                                    prevSeq = prevSeq,
+                                    prevUrl = prevUrl,
+                                    prevProbeHash = prevProbeHash
+                                )
+                            }
+                            if (advanced) {
+                                // Chờ nhẹ cho hiệu ứng lật trang ngang / tải AJAX hoàn tất hẳn trước khi đọc chữ và chạm nhịp tiếp theo
+                                delay(280L)
+                            }
                         }
 
                         WdePageTurnMode.CLICK_NEXT_CHAPTER,
@@ -3049,6 +3111,7 @@ object WdeScraperEngine {
                         }
                     }
 
+                    lastTurnAdvanced = advanced
                     if (!advanced) {
                         if (!lastMainFrameError.isNullOrBlank()) {
                             pauseForObstacle(ctx, lastMainFrameError!!)
@@ -3057,9 +3120,23 @@ object WdeScraperEngine {
                         consecutiveNoAdvanceCount++
                         val hadNoNextAtAll = !hasValidNextHref && !hasNextElement && !hasNextSelect
                         val hasCustomTarget = customNextTargetsByHost[normalizeHost(pageUrl)] != null
-                        val isTapLikeMode = turnMode == WdePageTurnMode.TAP_RIGHT_EDGE || hasCustomTarget
-                        // Trong chế độ chạm màn hình, nếu trang tải chậm hoặc nhịp chạm bị lỡ -> thử lại tới 3 chu kỳ trước khi kết luận hết truyện
-                        if (isTapLikeMode && !nextDisabled && !customTargetDisabled && consecutiveNoAdvanceCount < 3) {
+                        val isTapRightMode = turnMode == WdePageTurnMode.TAP_RIGHT_EDGE
+
+                        if (isTapRightMode) {
+                            // Ở chế độ chạm cạnh phải: KHÔNG dừng sớm vì nextDisabled ẩn hay hadNoNextAtAll!
+                            // Thử tối đa 5 chu kỳ (kèm ArrowRight & vuốt trái dự phòng) trước khi tạm dừng để người dùng chọn Tiếp tục hoặc Lưu
+                            if (consecutiveNoAdvanceCount < 5) {
+                                delay(650L)
+                                continue
+                            }
+                            pauseForObstacle(
+                                ctx,
+                                "Đã thử lật tiếp 5 lần nhưng trang không đổi (đã gom ${collectedChapters.size}/$effectiveLimit $unitLabel). Bạn có thể lật tay qua đoạn bị kẹt rồi bấm Tiếp tục, hoặc bấm Dừng & Lưu."
+                            )
+                            return@launch
+                        }
+
+                        if (hasCustomTarget && !customTargetDisabled && consecutiveNoAdvanceCount < 3) {
                             delay(550L)
                             continue
                         }
@@ -3736,7 +3813,17 @@ object WdeScraperEngine {
     }
 
     private fun buildContentFingerprint(paragraphs: List<String>): Int {
-        val sample = paragraphs.take(4).joinToString("|").take(400)
+        if (paragraphs.isEmpty()) return 0
+        val joined = paragraphs.joinToString("\n")
+        val len = joined.length
+        val sample = if (len > 720) {
+            val mid = len / 2
+            joined.substring(0, 240) + "|" +
+                joined.substring((mid - 120).coerceAtLeast(0), (mid + 120).coerceAtMost(len)) + "|" +
+                joined.substring((len - 240).coerceAtLeast(0)) + "|len=$len"
+        } else {
+            "$joined|len=$len"
+        }
         return sample.hashCode()
     }
 

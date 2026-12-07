@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -7,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +23,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -58,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,9 +79,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -97,8 +106,12 @@ import com.example.ui.theme.LibraryCoralSoft
 import com.example.ui.theme.LibraryCoralText
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoInkLight
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sign
 
 /**
@@ -865,12 +878,13 @@ fun LibraryBookGrid2ColumnView(
 
 /**
  * View Mode 4: Interactive 3D Horizontal Bookshelf Carousel.
- * - Centered book faces forward at 3x the list cover size (150dp x 216dp, scaled adaptively).
- * - Framed behind by a slightly larger square bookshelf cubby recess (~248dp x 248dp) with warm
- *   wood/archival shelf plank and inner depth shadows.
- * - Swiping horizontally smoothly rotates outgoing books in 3D around the Y axis so they tuck
- *   vertically into the bookshelf showing a realistic 3D book spine, while the incoming book
- *   smoothly glides out to face forward.
+ * - Centered book is 1.4x taller vertically (elongated classic hardcover proportions) with subtle
+ *   3D stacked-page rim even when facing straight forward.
+ * - Framed behind by a full-bleed edge-to-edge wooden bookshelf bay stretching across 100% of the
+ *   screen width with recessed wainscoting back wall, top wooden lintel, and thick shelf plank.
+ * - Swiping horizontally rotates each book as a true volumetric 3D cuboid: books on the right reveal
+ *   their thick 3D hardcover spine (vertical title + archival gold bands), while books on the left
+ *   reveal their thick 3D cream stacked-paper page block sandwiched between front & back boards.
  */
 @Composable
 fun LibraryBookshelf3DCarouselView(
@@ -901,159 +915,255 @@ fun LibraryBookshelf3DCarouselView(
     var activeMenuExpanded by remember { mutableStateOf(false) }
     var activeBookOrigin by remember { mutableStateOf(TransformOrigin.Center) }
 
-    // Shelf color palette adapting to Light / Dark theme
-    val shelfOuterWood = if (isDark) Color(0xFF3A2D24) else Color(0xFFD5B48C)
-    val shelfInnerBackTop = if (isDark) Color(0xFF1A1410) else Color(0xFFE7D8C3)
-    val shelfInnerBackBottom = if (isDark) Color(0xFF282019) else Color(0xFFF4ECDF)
-    val shelfPlankTop = if (isDark) Color(0xFF4C3B2E) else Color(0xFFCFA779)
-    val shelfPlankFront = if (isDark) Color(0xFF33261D) else Color(0xFFB58958)
+    // Warm archival wooden bookshelf palette adapting to Light / Dark theme
+    val shelfOuterWoodTop = if (isDark) Color(0xFF47372B) else Color(0xFFDFBE96)
+    val shelfOuterWoodBottom = if (isDark) Color(0xFF30241C) else Color(0xFFC4996A)
+    val shelfInnerBackTop = if (isDark) Color(0xFF18120E) else Color(0xFFE3D2BA)
+    val shelfInnerBackMid = if (isDark) Color(0xFF231B15) else Color(0xFFEFE4D3)
+    val shelfInnerBackBottom = if (isDark) Color(0xFF2D231B) else Color(0xFFF6EFE2)
+    val shelfPlankTop = if (isDark) Color(0xFF534031) else Color(0xFFD9B284)
+    val shelfPlankFront = if (isDark) Color(0xFF33261C) else Color(0xFFB58654)
+    val shelfPlankHighlight = if (isDark) Color(0xFF6B5341) else Color(0xFFEAD0AC)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(top = 12.dp, bottom = 112.dp)
+            .padding(top = 8.dp, bottom = 112.dp)
             .testTag("library_bookshelf_3d_view"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Exact 3x of list cover (50dp x 72dp -> 150dp x 216dp), adaptively capped on narrow viewports
-            val coverW: Dp = (150.dp).coerceAtMost((maxWidth * 0.48f).coerceAtLeast(126.dp))
-            val coverH: Dp = coverW * (72f / 50f) // 216dp when coverW = 150dp
-            // Square bookshelf cubby slightly larger than the 150dp x 216dp cover
-            val shelfSquareSize: Dp = (coverH + 34.dp).coerceAtMost(maxWidth - 28.dp)
-            val horizontalPad = ((maxWidth - coverW) / 2f).coerceAtLeast(24.dp)
+            // Proportional 1.4x larger hardcover book (150dp -> 210dp wide, 216dp -> 302dp tall, exact 50:72 ratio)
+            val coverW: Dp = (210.dp).coerceAtMost((maxWidth * 0.58f).coerceAtLeast(168.dp))
+            val coverH: Dp = coverW * (72f / 50f)
+            // Full-bleed edge-to-edge wooden shelf bay spanning 100% of screen width
+            val shelfHeight: Dp = coverH + 54.dp
+            val horizontalPad = ((maxWidth - coverW) / 2f).coerceAtLeast(16.dp)
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(shelfSquareSize + 24.dp),
+                    .height(shelfHeight + 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // 1) Square Bookshelf Cubby Frame centered behind the active book
-                val shelfShape = RoundedCornerShape(20.dp)
-                val innerShelfShape = RoundedCornerShape(14.dp)
+                // 1) Full-Bleed Edge-to-Edge Wooden Bookshelf Bay (0.dp horizontal margins)
                 Box(
                     modifier = Modifier
-                        .size(shelfSquareSize)
-                        .padding(end = 4.dp, bottom = 4.dp)
-                        .neoHardOffsetShadow(
-                            cornerRadius = 20.dp,
-                            offsetX = 4.dp,
-                            offsetY = 4.dp,
-                            shadowColor = hardShadow
-                        )
-                        .clip(shelfShape)
-                        .background(shelfOuterWood)
-                        .border(2.dp, ink, shelfShape)
-                        .padding(10.dp)
-                ) {
-                    // Recessed wooden cubby interior + bottom wooden shelf ledge
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(innerShelfShape)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(shelfInnerBackTop, shelfInnerBackBottom)
-                                )
+                        .fillMaxWidth()
+                        .height(shelfHeight)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(shelfInnerBackTop, shelfInnerBackMid, shelfInnerBackBottom)
                             )
-                            .border(1.2.dp, ink.copy(alpha = 0.55f), innerShelfShape)
-                            .drawBehind {
-                                // Subtle inner top/side recessed shadow inside the square bookshelf box
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Black.copy(alpha = if (isDark) 0.42f else 0.16f),
-                                            Color.Transparent
-                                        ),
-                                        startY = 0f,
-                                        endY = size.height * 0.22f
-                                    )
-                                )
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.Black.copy(alpha = if (isDark) 0.30f else 0.10f),
-                                            Color.Transparent,
-                                            Color.Transparent,
-                                            Color.Black.copy(alpha = if (isDark) 0.30f else 0.10f)
-                                        )
-                                    )
-                                )
-                                // Warm horizontal bookshelf plank at the bottom of the square bay
-                                val plankTopH = 10.dp.toPx()
-                                val plankFaceH = 10.dp.toPx()
-                                val plankY = size.height - plankTopH - plankFaceH
-                                drawRect(
-                                    color = shelfPlankTop,
-                                    topLeft = Offset(0f, plankY),
-                                    size = Size(size.width, plankTopH)
-                                )
-                                drawRect(
-                                    color = shelfPlankFront,
-                                    topLeft = Offset(0f, plankY + plankTopH),
-                                    size = Size(size.width, plankFaceH)
-                                )
+                        )
+                        .drawBehind {
+                            val topRailH = 12.dp.toPx()
+                            val plankTopH = 14.dp.toPx()
+                            val plankFaceH = 13.dp.toPx()
+                            val plankY = size.height - plankTopH - plankFaceH
+
+                            // Subtle archival vertical wooden backing grooves across full width
+                            val panelCount = 7
+                            val panelStep = size.width / panelCount
+                            val grooveColor = if (isDark) Color.Black.copy(alpha = 0.22f) else Color(0xFF9C7B56).copy(alpha = 0.14f)
+                            for (p in 1 until panelCount) {
+                                val gx = p * panelStep
                                 drawLine(
-                                    color = ink.copy(alpha = 0.4f),
-                                    start = Offset(0f, plankY),
-                                    end = Offset(size.width, plankY),
-                                    strokeWidth = 1.2.dp.toPx()
-                                )
-                                // Soft contact shadow right on the shelf plank under the centered book
-                                drawOval(
-                                    color = Color.Black.copy(alpha = if (isDark) 0.48f else 0.20f),
-                                    topLeft = Offset(size.width * 0.16f, plankY + 2.dp.toPx()),
-                                    size = Size(size.width * 0.68f, 7.dp.toPx())
+                                    color = grooveColor,
+                                    start = Offset(gx, topRailH),
+                                    end = Offset(gx, plankY),
+                                    strokeWidth = 1.dp.toPx()
                                 )
                             }
-                    )
-                }
 
-                // 2) Horizontal 3D Swipe Pager with Real-Time Shelf Rotation Physics
+                            // Soft spotlight glow behind the centered hero book
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        (if (isDark) Color(0xFFFFD8A8) else Color.White).copy(alpha = if (isDark) 0.10f else 0.34f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(size.width * 0.5f, size.height * 0.46f),
+                                    radius = size.width * 0.44f
+                                )
+                            )
+
+                            // Recessed inner depth shadows (top overhang + left/right side vignette)
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = if (isDark) 0.50f else 0.20f),
+                                        Color.Transparent
+                                    ),
+                                    startY = topRailH,
+                                    endY = topRailH + size.height * 0.18f
+                                ),
+                                topLeft = Offset(0f, topRailH),
+                                size = Size(size.width, size.height * 0.18f)
+                            )
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = if (isDark) 0.36f else 0.15f),
+                                        Color.Transparent,
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = if (isDark) 0.36f else 0.15f)
+                                    )
+                                ),
+                                topLeft = Offset(0f, topRailH),
+                                size = Size(size.width, plankY - topRailH)
+                            )
+
+                            // Top full-width wooden lintel rail
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(shelfOuterWoodTop, shelfOuterWoodBottom),
+                                    startY = 0f,
+                                    endY = topRailH
+                                ),
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, topRailH)
+                            )
+                            drawLine(
+                                color = ink.copy(alpha = 0.72f),
+                                start = Offset(0f, 0.8.dp.toPx()),
+                                end = Offset(size.width, 0.8.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx()
+                            )
+                            drawLine(
+                                color = ink.copy(alpha = 0.50f),
+                                start = Offset(0f, topRailH),
+                                end = Offset(size.width, topRailH),
+                                strokeWidth = 1.2.dp.toPx()
+                            )
+
+                            // Bottom full-width thick wooden shelf plank (top deck + solid front face)
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(shelfPlankTop.copy(alpha = 0.92f), shelfPlankHighlight),
+                                    startY = plankY,
+                                    endY = plankY + plankTopH
+                                ),
+                                topLeft = Offset(0f, plankY),
+                                size = Size(size.width, plankTopH)
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(shelfPlankFront, shelfOuterWoodBottom),
+                                    startY = plankY + plankTopH,
+                                    endY = size.height
+                                ),
+                                topLeft = Offset(0f, plankY + plankTopH),
+                                size = Size(size.width, plankFaceH)
+                            )
+                            // Shelf deck rim & bevel highlights
+                            drawLine(
+                                color = ink.copy(alpha = 0.38f),
+                                start = Offset(0f, plankY),
+                                end = Offset(size.width, plankY),
+                                strokeWidth = 1.1.dp.toPx()
+                            )
+                            drawLine(
+                                color = shelfPlankHighlight.copy(alpha = 0.85f),
+                                start = Offset(0f, plankY + plankTopH),
+                                end = Offset(size.width, plankY + plankTopH),
+                                strokeWidth = 1.4.dp.toPx()
+                            )
+                            drawLine(
+                                color = ink.copy(alpha = 0.75f),
+                                start = Offset(0f, size.height - 0.8.dp.toPx()),
+                                end = Offset(size.width, size.height - 0.8.dp.toPx()),
+                                strokeWidth = 1.6.dp.toPx()
+                            )
+
+                            // Grounded contact shadow resting directly on the wooden deck under the books
+                            drawOval(
+                                color = Color.Black.copy(alpha = if (isDark) 0.56f else 0.24f),
+                                topLeft = Offset(size.width * 0.25f, plankY + 2.dp.toPx()),
+                                size = Size(size.width * 0.50f, 9.dp.toPx())
+                            )
+                            // Soft ambient shelf shadow across left/right standing books
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = if (isDark) 0.30f else 0.11f),
+                                        Color.Transparent
+                                    ),
+                                    startY = plankY,
+                                    endY = plankY + plankTopH
+                                ),
+                                topLeft = Offset(0f, plankY),
+                                size = Size(size.width, plankTopH)
+                            )
+                        }
+                )
+
+                // 2) Horizontal 3D Swipe Pager with True Volumetric Book Cuboids (Spine + Pages + Cover)
                 HorizontalPager(
                     state = pagerState,
                     pageSize = PageSize.Fixed(coverW),
                     contentPadding = PaddingValues(horizontal = horizontalPad),
-                    pageSpacing = (-28).dp,
-                    beyondViewportPageCount = 3,
+                    pageSpacing = (-48).dp,
+                    beyondViewportPageCount = 4,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(shelfSquareSize + 18.dp)
+                        .height(shelfHeight + 6.dp)
                         .testTag("library_bookshelf_3d_pager")
                 ) { page ->
                     val book = books[page]
                     val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                    val absOffset = abs(pageOffset).coerceIn(0f, 3f)
+                    val absOffset = abs(pageOffset).coerceIn(0f, 3.5f)
                     val clamped01 = absOffset.coerceIn(0f, 1f)
 
-                    // Smoothly tuck off-center books sideways into the bookshelf like standing spines
-                    val rotY = (pageOffset * 70f).coerceIn(-78f, 78f)
-                    val scale = 1f - (clamped01 * 0.08f) - ((absOffset - 1f).coerceAtLeast(0f) * 0.03f)
-                    val spineReveal = ((absOffset - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                    // Volumetric 3D hardcover thickness (32dp–40dp scaled subtly by book length so books look thick & real)
+                    val bookThickness: Dp = remember(book.chapterCount, book.title) {
+                        val chapFactor = (book.chapterCount.coerceIn(0, 400) / 400f)
+                        val titleJitter = ((book.title.hashCode().and(0x7fffffff)) % 5) * 0.7f
+                        (32f + chapFactor * 6.5f + titleJitter).dp
+                    }
+
+                    // Smooth continuous 3D tilt angle (0° facing front -> 74° tucked standing into shelf)
+                    val tiltDeg = (absOffset * 66f).coerceIn(0f, 74f)
+                    val tiltRad = Math.toRadians(tiltDeg.toDouble())
+                    val cosTilt = cos(tiltRad).toFloat()
+                    val isRightSide = pageOffset < 0f
+                    val isLeftSide = pageOffset > 0f
+
+                    val scale = 1f - (clamped01 * 0.06f) - ((absOffset - 1f).coerceAtLeast(0f) * 0.03f)
                     val coverPullPx = with(density) {
-                        val pull1 = clamped01 * 18.dp.toPx()
-                        val pullExtra = (absOffset - 1f).coerceAtLeast(0f) * 58.dp.toPx()
+                        val pull1 = clamped01 * 22.dp.toPx()
+                        val pullExtra = (absOffset - 1f).coerceAtLeast(0f) * 70.dp.toPx()
                         sign(pageOffset) * (pull1 + pullExtra)
                     }
-                    val shelfDropPx = with(density) { (clamped01 * 4.dp.toPx()) }
+                    // Compensate hinge-edge pivot so the 3D cuboid's geometric center glides seamlessly through 0°
+                    val hingeCenterShiftPx = with(density) {
+                        val halfDelta = coverW.toPx() * (1f - cosTilt) * 0.5f
+                        when {
+                            isRightSide -> halfDelta
+                            isLeftSide -> -halfDelta
+                            else -> 0f
+                        }
+                    }
+                    // Rest books neatly on the wooden shelf plank; slightly lift the active centered book
+                    val shelfDropPx = with(density) { (clamped01 * 5.dp.toPx()) - 4.dp.toPx() }
                     val isSelected = book.id in selectedBookIds
+                    val camDistPx = 28f * density.density
 
-                    // Deterministic spine color matching cover gradient aesthetic
-                    val spineColor = remember(book.title) {
+                    // Deterministic rich cloth/leather hardcover spine palette
+                    val spinePalette = remember(book.title) {
                         val palettes = listOf(
-                            Color(0xFF2B56C5),
-                            Color(0xFFB8543B),
-                            Color(0xFF257157),
-                            Color(0xFF5C43A4),
-                            Color(0xFF3C4959),
-                            Color(0xFF9C6644)
+                            Color(0xFF2B56C5) to Color(0xFF1A378A),
+                            Color(0xFFB8543B) to Color(0xFF7D3120),
+                            Color(0xFF257157) to Color(0xFF154736),
+                            Color(0xFF5C43A4) to Color(0xFF392670),
+                            Color(0xFF3C4959) to Color(0xFF222B36),
+                            Color(0xFF9C6644) to Color(0xFF663F26)
                         )
                         palettes[(book.title.hashCode().and(0x7fffffff)) % palettes.size]
                     }
@@ -1061,8 +1171,8 @@ fun LibraryBookshelf3DCarouselView(
                     Box(
                         modifier = Modifier
                             .width(coverW)
-                            .height(shelfSquareSize + 12.dp)
-                            .zIndex(20f - absOffset)
+                            .height(shelfHeight)
+                            .zIndex(24f - absOffset)
                             .onGloballyPositioned { coords ->
                                 if (page == activeIndex) {
                                     val bounds = coords.boundsInRoot()
@@ -1080,19 +1190,16 @@ fun LibraryBookshelf3DCarouselView(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        // 3D Rotated Book Cover + Attached Spine Edge
+                        // Rigid 3D Book Assembly (translates & scales uniformly; individual faces fold at exact 90° hinges)
                         Box(
                             modifier = Modifier
                                 .size(width = coverW, height = coverH)
                                 .graphicsLayer {
-                                    translationX = coverPullPx
-                                    translationY = shelfDropPx - with(density) { 4.dp.toPx() }
-                                    rotationY = rotY
-                                    scaleX = scale.coerceAtLeast(0.82f)
-                                    scaleY = scale.coerceAtLeast(0.84f)
-                                    cameraDistance = 26f * density.density
-                                    transformOrigin = TransformOrigin(0.5f, 0.52f)
-                                    alpha = (1f - ((absOffset - 1.8f).coerceAtLeast(0f) * 0.45f)).coerceIn(0.25f, 1f)
+                                    translationX = coverPullPx + hingeCenterShiftPx
+                                    translationY = shelfDropPx
+                                    scaleX = scale.coerceAtLeast(0.84f)
+                                    scaleY = scale.coerceAtLeast(0.86f)
+                                    alpha = (1f - ((absOffset - 2.1f).coerceAtLeast(0f) * 0.42f)).coerceIn(0.32f, 1f)
                                 }
                                 .clickable {
                                     if (page == pagerState.currentPage) {
@@ -1103,7 +1210,7 @@ fun LibraryBookshelf3DCarouselView(
                                             pagerState.animateScrollToPage(
                                                 page = page,
                                                 animationSpec = spring(
-                                                    dampingRatio = 0.85f,
+                                                    dampingRatio = 0.84f,
                                                     stiffness = 320f
                                                 )
                                             )
@@ -1113,78 +1220,120 @@ fun LibraryBookshelf3DCarouselView(
                                 .testTag("library_bookshelf_3d_book_${book.id}"),
                             contentAlignment = Alignment.Center
                         ) {
-                            LibraryBookCoverThumbnail(
-                                title = book.title,
-                                coverPath = book.coverPath,
-                                width = coverW,
-                                height = coverH,
-                                cornerRadius = 11.dp
-                            )
-
-                            // Realistic lighting depth shading as book turns sideways into the shelf
-                            if (clamped01 > 0.02f) {
+                            // A) Centered Book Resting 3D Page-Block Rim (so even at 0° straight-on, the book looks thick & physical)
+                            val restingEdgeAlpha = (1f - (absOffset / 0.24f)).coerceIn(0f, 1f)
+                            if (restingEdgeAlpha > 0.01f) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(end = 2.dp, bottom = 2.dp)
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(Color.Black.copy(alpha = (clamped01 * 0.28f).coerceIn(0f, 0.34f)))
-                                )
-                            }
-
-                            // Crisp hardcover book-spine rib accent visible as book stands vertically on shelf
-                            if (spineReveal > 0.05f) {
-                                val spineAlign = if (pageOffset >= 0f) Alignment.CenterEnd else Alignment.CenterStart
-                                Box(
-                                    modifier = Modifier
-                                        .align(spineAlign)
-                                        .width(24.dp)
-                                        .fillMaxHeight()
-                                        .padding(vertical = 2.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                colors = listOf(
-                                                    spineColor.copy(alpha = 0.96f * spineReveal),
-                                                    spineColor.copy(alpha = 0.78f * spineReveal),
-                                                    Color.Black.copy(alpha = 0.45f * spineReveal)
-                                                )
-                                            )
-                                        )
-                                        .border(
-                                            1.dp,
-                                            ink.copy(alpha = 0.65f * spineReveal),
-                                            RoundedCornerShape(6.dp)
-                                        )
+                                        .align(Alignment.CenterEnd)
+                                        .offset(x = 7.dp)
+                                        .size(width = 11.dp, height = coverH - 4.dp)
+                                        .graphicsLayer { alpha = restingEdgeAlpha }
                                         .drawBehind {
-                                            // Gold/ivory archival book-spine horizontal bands
-                                            val bandColor = Color(0xFFFFF4D9).copy(alpha = 0.42f * spineReveal)
+                                            // Back hardcover board lip
                                             drawRoundRect(
-                                                color = bandColor,
-                                                topLeft = Offset(3.dp.toPx(), 18.dp.toPx()),
-                                                size = Size(size.width - 6.dp.toPx(), 2.5.dp.toPx()),
-                                                cornerRadius = CornerRadius(2f, 2f)
+                                                color = spinePalette.second,
+                                                topLeft = Offset(size.width - 3.dp.toPx(), 0f),
+                                                size = Size(3.dp.toPx(), size.height),
+                                                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                                             )
-                                            drawRoundRect(
-                                                color = bandColor,
-                                                topLeft = Offset(3.dp.toPx(), size.height - 22.dp.toPx()),
-                                                size = Size(size.width - 6.dp.toPx(), 2.5.dp.toPx()),
-                                                cornerRadius = CornerRadius(2f, 2f)
+                                            // Stacked cream pages between front & back boards
+                                            val pagesW = size.width - 2.5.dp.toPx()
+                                            drawRect(
+                                                brush = Brush.horizontalGradient(
+                                                    colors = listOf(Color(0xFFE7DBC2), Color(0xFFF8F2E4), Color(0xFFDCCEB0))
+                                                ),
+                                                topLeft = Offset(0f, 2.dp.toPx()),
+                                                size = Size(pagesW, size.height - 4.dp.toPx())
                                             )
+                                            // Crisp vertical sheet lines
+                                            val lines = 4
+                                            for (i in 1..lines) {
+                                                val lx = pagesW * (i / (lines + 1f))
+                                                drawLine(
+                                                    color = Color(0xFF8C7A60).copy(alpha = 0.38f),
+                                                    start = Offset(lx, 3.dp.toPx()),
+                                                    end = Offset(lx, size.height - 3.dp.toPx()),
+                                                    strokeWidth = 0.8.dp.toPx()
+                                                )
+                                            }
                                         }
                                 )
                             }
 
-                            // Multi-select check indicator
-                            if (isMultiSelectMode) {
-                                Checkbox(
-                                    checked = isSelected,
-                                    onCheckedChange = { onToggleSelect(book.id) },
-                                    colors = CheckboxDefaults.colors(checkedColor = LibraryCoralRed),
+                            // B) TRUE 3D HARDCOVER SPINE (Unfolds seamlessly at exact 90° from LEFT cover hinge for books on RIGHT)
+                            if (isRightSide && tiltDeg > 0.6f) {
+                                Bookshelf3DSpineFace(
+                                    title = book.title,
+                                    spineLight = spinePalette.first,
+                                    spineDark = spinePalette.second,
+                                    ink = ink,
+                                    thickness = bookThickness,
+                                    height = coverH,
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(6.dp)
+                                        .align(Alignment.CenterStart)
+                                        .offset(x = -bookThickness)
+                                        .graphicsLayer {
+                                            transformOrigin = TransformOrigin(1f, 0.5f)
+                                            rotationY = -(90f - tiltDeg)
+                                            cameraDistance = camDistPx
+                                        }
                                 )
+                            }
+
+                            // C) TRUE 3D CREAM PAPER PAGE-BLOCK (Unfolds seamlessly at exact 90° from RIGHT cover hinge for books on LEFT)
+                            if (isLeftSide && tiltDeg > 0.6f) {
+                                Bookshelf3DPageBlockFace(
+                                    boardColor = spinePalette.second,
+                                    ink = ink,
+                                    thickness = bookThickness,
+                                    height = coverH,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .offset(x = bookThickness)
+                                        .graphicsLayer {
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                            rotationY = 90f - tiltDeg
+                                            cameraDistance = camDistPx
+                                        }
+                                )
+                            }
+
+                            // D) FRONT HARDCOVER FACE (1.4x tall, hinged cleanly on LEFT for right-side books & RIGHT for left-side books)
+                            Box(
+                                modifier = Modifier
+                                    .size(width = coverW, height = coverH)
+                                    .graphicsLayer {
+                                        transformOrigin = if (isRightSide) {
+                                            TransformOrigin(0f, 0.5f)
+                                        } else {
+                                            TransformOrigin(1f, 0.5f)
+                                        }
+                                        rotationY = if (isRightSide) tiltDeg else -tiltDeg
+                                        cameraDistance = camDistPx
+                                    }
+                            ) {
+                                Bookshelf3DCoverFace(
+                                    title = book.title,
+                                    coverPath = book.coverPath,
+                                    fallbackTop = spinePalette.first,
+                                    fallbackBottom = spinePalette.second,
+                                    ink = ink,
+                                    shadeAlpha = (clamped01 * 0.24f).coerceIn(0f, 0.30f),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                // Multi-select check indicator
+                                if (isMultiSelectMode) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { onToggleSelect(book.id) },
+                                        colors = CheckboxDefaults.colors(checkedColor = LibraryCoralRed),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1388,4 +1537,315 @@ fun LibraryBookshelf3DCarouselView(
             }
         }
     }
+}
+
+/**
+ * Flush zero-margin hardcover front face for the 3D Bookshelf cuboid so its left & right edges
+ * join the 3D Spine and 3D Stacked Paper Page-Block with zero visual seam.
+ */
+@Composable
+private fun Bookshelf3DCoverFace(
+    title: String,
+    coverPath: String?,
+    fallbackTop: Color,
+    fallbackBottom: Color,
+    ink: Color,
+    shadeAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    var bitmap by remember(coverPath) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(coverPath) {
+        bitmap = if (!coverPath.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(coverPath)
+                    if (file.exists()) {
+                        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
+
+    val coverShape = RoundedCornerShape(
+        topStart = 2.dp,
+        bottomStart = 2.dp,
+        topEnd = 8.dp,
+        bottomEnd = 8.dp
+    )
+
+    Box(
+        modifier = modifier
+            .clip(coverShape)
+            .background(Brush.verticalGradient(listOf(fallbackTop, fallbackBottom)))
+            .border(1.4.dp, ink, coverShape)
+    ) {
+        val img = bitmap
+        if (img != null) {
+            Image(
+                bitmap = img,
+                contentDescription = "Bìa sách $title",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Authentic hardcover left spine groove crease + subtle paper gloss sheen
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val grooveX = 9.dp.toPx()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.22f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.24f),
+                                Color.White.copy(alpha = 0.16f),
+                                Color.Transparent
+                            ),
+                            startX = 0f,
+                            endX = grooveX + 4.dp.toPx()
+                        ),
+                        topLeft = Offset.Zero,
+                        size = Size(grooveX + 4.dp.toPx(), size.height)
+                    )
+                    // Subtle top-left studio light sheen
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.12f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.10f)
+                            ),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height)
+                        )
+                    )
+                }
+        )
+
+        if (shadeAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = shadeAlpha))
+            )
+        }
+    }
+}
+
+/**
+ * True 3D Hardcover Spine face rendered perpendicular to the front cover's left edge,
+ * featuring cylindrical binding curvature, archival gold head/tail bands, and rotated vertical title.
+ */
+@Composable
+private fun Bookshelf3DSpineFace(
+    title: String,
+    spineLight: Color,
+    spineDark: Color,
+    ink: Color,
+    thickness: Dp,
+    height: Dp,
+    modifier: Modifier = Modifier
+) {
+    val spineShape = RoundedCornerShape(
+        topStart = 4.dp,
+        bottomStart = 4.dp,
+        topEnd = 1.dp,
+        bottomEnd = 1.dp
+    )
+    Box(
+        modifier = modifier
+            .size(width = thickness, height = height)
+            .clip(spineShape)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        spineDark,
+                        spineLight,
+                        spineLight.copy(alpha = 0.94f),
+                        spineDark
+                    )
+                )
+            )
+            .border(1.3.dp, ink, spineShape)
+            .drawBehind {
+                // Cylindrical spine specular ridge + embossed gold archival bands
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.26f),
+                            Color.White.copy(alpha = 0.22f),
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.30f)
+                        )
+                    )
+                )
+                val bandColor = Color(0xFFFFF1CE).copy(alpha = 0.56f)
+                val bandPad = 4.dp.toPx()
+                val bandW = (size.width - bandPad * 2f).coerceAtLeast(4f)
+                drawRoundRect(
+                    color = bandColor,
+                    topLeft = Offset(bandPad, 16.dp.toPx()),
+                    size = Size(bandW, 2.6.dp.toPx()),
+                    cornerRadius = CornerRadius(2f, 2f)
+                )
+                drawRoundRect(
+                    color = bandColor,
+                    topLeft = Offset(bandPad, 22.dp.toPx()),
+                    size = Size(bandW, 1.4.dp.toPx()),
+                    cornerRadius = CornerRadius(1f, 1f)
+                )
+                drawRoundRect(
+                    color = bandColor,
+                    topLeft = Offset(bandPad, size.height - 24.dp.toPx()),
+                    size = Size(bandW, 1.4.dp.toPx()),
+                    cornerRadius = CornerRadius(1f, 1f)
+                )
+                drawRoundRect(
+                    color = bandColor,
+                    topLeft = Offset(bandPad, size.height - 18.dp.toPx()),
+                    size = Size(bandW, 2.6.dp.toPx()),
+                    cornerRadius = CornerRadius(2f, 2f)
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        // Vertical rotated spine title readable along the standing book spine
+        Box(
+            modifier = Modifier
+                .requiredWidth(height - 64.dp)
+                .requiredHeight(thickness - 6.dp)
+                .graphicsLayer { rotationZ = -90f },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = title,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.4.sp,
+                color = Color(0xFFFFF8E8),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+/**
+ * True 3D Stacked Cream Paper Page-Block face rendered perpendicular to the front cover's right edge,
+ * framed by front/back hardcover board overhangs, crisp vertical paper leaf striations, and ribbon tail.
+ */
+@Composable
+private fun Bookshelf3DPageBlockFace(
+    boardColor: Color,
+    ink: Color,
+    thickness: Dp,
+    height: Dp,
+    modifier: Modifier = Modifier
+) {
+    val blockShape = RoundedCornerShape(
+        topStart = 1.dp,
+        bottomStart = 1.dp,
+        topEnd = 4.dp,
+        bottomEnd = 4.dp
+    )
+    Box(
+        modifier = modifier
+            .size(width = thickness, height = height)
+            .clip(blockShape)
+            .background(boardColor)
+            .border(1.3.dp, ink, blockShape)
+            .drawBehind {
+                val boardLip = 3.2.dp.toPx()
+                val insetV = 4.dp.toPx()
+                val pagesLeft = 1.5.dp.toPx()
+                val pagesW = (size.width - pagesLeft - boardLip).coerceAtLeast(6f)
+                val pagesH = (size.height - insetV * 2f).coerceAtLeast(10f)
+
+                // Warm stacked archival paper block recessed inside front & back hardcover boards
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color(0xFFDED1B7),
+                            Color(0xFFF8F1E2),
+                            Color(0xFFF3E8D2),
+                            Color(0xFFD5C5A7)
+                        ),
+                        startX = pagesLeft,
+                        endX = pagesLeft + pagesW
+                    ),
+                    topLeft = Offset(pagesLeft, insetV),
+                    size = Size(pagesW, pagesH)
+                )
+
+                // Top & bottom recessed inner cover shadow on the paper edges
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Black.copy(alpha = 0.24f), Color.Transparent),
+                        startY = insetV,
+                        endY = insetV + 12.dp.toPx()
+                    ),
+                    topLeft = Offset(pagesLeft, insetV),
+                    size = Size(pagesW, 12.dp.toPx())
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f)),
+                        startY = insetV + pagesH - 12.dp.toPx(),
+                        endY = insetV + pagesH
+                    ),
+                    topLeft = Offset(pagesLeft, insetV + pagesH - 12.dp.toPx()),
+                    size = Size(pagesW, 12.dp.toPx())
+                )
+
+                // Fine vertical paper-sheet striations so the book looks genuinely thick & multi-paged
+                val sheetCount = 11
+                for (i in 1..sheetCount) {
+                    val sx = pagesLeft + pagesW * (i / (sheetCount + 1f))
+                    val alpha = if (i % 3 == 0) 0.34f else 0.17f
+                    drawLine(
+                        color = Color(0xFF7D6B52).copy(alpha = alpha),
+                        start = Offset(sx, insetV + 1.dp.toPx()),
+                        end = Offset(sx, insetV + pagesH - 1.dp.toPx()),
+                        strokeWidth = 0.85.dp.toPx()
+                    )
+                }
+
+                // Back hardcover board vertical bevel highlight on far right edge
+                drawLine(
+                    color = Color.White.copy(alpha = 0.18f),
+                    start = Offset(pagesLeft + pagesW + 0.8.dp.toPx(), 2.dp.toPx()),
+                    end = Offset(pagesLeft + pagesW + 0.8.dp.toPx(), size.height - 2.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+    )
 }

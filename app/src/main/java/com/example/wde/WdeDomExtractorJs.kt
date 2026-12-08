@@ -1090,15 +1090,134 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
-     * Dự phòng gửi phím mũi tên phải (ArrowRight) — rất nhiều trang truyện hỗ trợ phím tắt `→` để sang chương sau.
+     * Quét toàn bộ thẻ <iframe> trên trang, tự động chọn và gắn lại tham chiếu (`window.__wdeActiveIframe`)
+     * tới thẻ <iframe> đang hiển thị lớn nhất/mới nhất (rất phổ biến ở EPUB.js, Readium, Google Books, Waka...).
+     * Đồng thời gắn MutationObserver nhẹ để tự cập nhật tham chiếu khi DOM thay đổi lớn sau mỗi lần chuyển chương.
+     */
+    val REBIND_ACTIVE_IFRAME_JS: String = """
+        (function() {
+          try {
+            function findVisibleActiveIframe() {
+              var vw = window.innerWidth || 360;
+              var vh = window.innerHeight || 640;
+              var frames = document.querySelectorAll('iframe');
+              var best = null;
+              var bestScore = 0;
+              for (var i = 0; i < frames.length; i++) {
+                var f = frames[i];
+                if (!f || !f.isConnected) continue;
+                try {
+                  var st = window.getComputedStyle(f);
+                  if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) continue;
+                } catch (eSt) {}
+                var r = f.getBoundingClientRect ? f.getBoundingClientRect() : null;
+                if (!r || r.width < 120 || r.height < 150) continue;
+                var visW = Math.max(0, Math.min(vw, r.right) - Math.max(0, r.left));
+                var visH = Math.max(0, Math.min(vh, r.bottom) - Math.max(0, r.top));
+                var visibleArea = visW * visH;
+                if (visibleArea < 16000) continue;
+                // Ưu tiên iframe hiển thị lớn nhất và xuất hiện mới hơn trong DOM nếu diện tích gần tương đương
+                var score = visibleArea + (i * 120);
+                if (score >= bestScore) {
+                  bestScore = score;
+                  best = f;
+                }
+              }
+              return { frame: best, count: frames.length, vw: vw, vh: vh };
+            }
+
+            if (!window.__wdeRebindIframeFn) {
+              window.__wdeRebindIframeFn = function() {
+                var res = findVisibleActiveIframe();
+                window.__wdeActiveIframe = res.frame || null;
+                window.__wdeActiveDoc = null;
+                window.__wdeActiveWin = null;
+                if (res.frame) {
+                  try {
+                    window.__wdeActiveWin = res.frame.contentWindow || null;
+                    window.__wdeActiveDoc = res.frame.contentDocument || (res.frame.contentWindow && res.frame.contentWindow.document) || null;
+                  } catch (eCross) {}
+                }
+                return res;
+              };
+            }
+
+            if (!window.__wdeIframeObserver && typeof MutationObserver !== 'undefined' && document.body) {
+              try {
+                var obs = new MutationObserver(function(mutations) {
+                  for (var m = 0; m < mutations.length; m++) {
+                    if (mutations[m].addedNodes && mutations[m].addedNodes.length > 0) {
+                      if (!window.__wdeActiveIframe || !window.__wdeActiveIframe.isConnected) {
+                        window.__wdeRebindIframeFn();
+                      }
+                      break;
+                    }
+                  }
+                });
+                obs.observe(document.body, { childList: true, subtree: true });
+                window.__wdeIframeObserver = obs;
+              } catch (eObs) {}
+            }
+
+            var bound = window.__wdeRebindIframeFn();
+            var f = bound.frame;
+            if (!f) {
+              return JSON.stringify({ found: false, iframeCount: bound.count, sameOrigin: false, textLen: 0 });
+            }
+            var r = f.getBoundingClientRect();
+            var vw = Math.max(1, bound.vw);
+            var vh = Math.max(1, bound.vh);
+            var relLeft = Math.max(0, Math.min(1, r.left / vw));
+            var relTop = Math.max(0, Math.min(1, r.top / vh));
+            var relRight = Math.max(0, Math.min(1, r.right / vw));
+            var relBottom = Math.max(0, Math.min(1, r.bottom / vh));
+            var sameOrigin = false;
+            var textLen = 0;
+            try {
+              var iDoc = window.__wdeActiveDoc;
+              if (iDoc && iDoc.body) {
+                sameOrigin = true;
+                textLen = (iDoc.body.innerText || '').trim().length;
+              }
+            } catch (eRead) {}
+            return JSON.stringify({
+              found: true,
+              iframeCount: bound.count,
+              sameOrigin: sameOrigin,
+              textLen: textLen,
+              relLeft: relLeft,
+              relTop: relTop,
+              relRight: relRight,
+              relBottom: relBottom,
+              relCenterX: (relLeft + relRight) / 2,
+              relCenterY: (relTop + relBottom) / 2
+            });
+          } catch (e) {
+            return JSON.stringify({ found: false, error: String(e) });
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Dự phòng gửi phím mũi tên phải (ArrowRight) tới cả trang chính lẫn thẻ <iframe> đang hiển thị mới nhất.
      */
     val PRESS_ARROW_RIGHT_JS: String = """
         (function() {
           try {
+            if (window.__wdeRebindIframeFn) {
+              try { window.__wdeRebindIframeFn(); } catch (e0) {}
+            }
             var evInit = { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: true, cancelable: true };
             document.dispatchEvent(new KeyboardEvent('keydown', evInit));
             window.dispatchEvent(new KeyboardEvent('keydown', evInit));
             document.dispatchEvent(new KeyboardEvent('keyup', evInit));
+            if (window.__wdeActiveDoc && window.__wdeActiveWin) {
+              try {
+                window.__wdeActiveDoc.dispatchEvent(new window.__wdeActiveWin.KeyboardEvent('keydown', evInit));
+                window.__wdeActiveWin.dispatchEvent(new window.__wdeActiveWin.KeyboardEvent('keydown', evInit));
+                window.__wdeActiveDoc.dispatchEvent(new window.__wdeActiveWin.KeyboardEvent('keyup', evInit));
+              } catch (eIf) {}
+            }
             return 'KEY_SENT';
           } catch (e) {
             return 'ERROR';
@@ -1109,8 +1228,21 @@ object WdeDomExtractorJs {
     val CONTENT_HASH_PROBE_JS: String = """
         (function() {
           try {
+            if (window.__wdeRebindIframeFn) {
+              try { window.__wdeRebindIframeFn(); } catch (e0) {}
+            }
             var loc = window.location.href || '';
             var title = (document.title || '').trim();
+            var iframeDoc = (window.__wdeActiveIframe && window.__wdeActiveIframe.isConnected) ? window.__wdeActiveDoc : null;
+            if (iframeDoc && iframeDoc.body) {
+              try {
+                var ifText = (iframeDoc.body.innerText || '').trim();
+                var ifHref = (window.__wdeActiveWin && window.__wdeActiveWin.location) ? (window.__wdeActiveWin.location.href || '') : '';
+                if (ifText.length > 40) {
+                  return loc + '::IF::' + ifHref + '###' + title + '###' + ifText.slice(0, 180) + '|' + ifText.slice(-120) + '|' + ifText.length;
+                }
+              } catch (eIf) {}
+            }
             var selectors = ['#chapter-c', '#chapter-content', '.chapter-c', '.chapter-content', '#vung_doc', '.reading-content', '.nh-read__content', 'article', 'main'];
             for (var i = 0; i < selectors.length; i++) {
               var el = document.querySelector(selectors[i]);
@@ -1910,20 +2042,34 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
-     * Dự phòng trích xuất văn bản đang hiển thị trong khung nhìn (viewport) nếu trang là DOM thuần
-     * và OCR ảnh trả về rỗng.
+     * Dự phòng trích xuất văn bản đang hiển thị trong khung nhìn (viewport) — ưu tiên thẻ <iframe> đang hiển thị
+     * mới nhất (nếu cùng nguồn) rồi mới tới DOM trang chính.
      */
     val EXTRACT_VISIBLE_VIEWPORT_TEXT_JS: String = """
         (function() {
           try {
-            var vh = window.innerHeight || 640;
+            if (window.__wdeRebindIframeFn) {
+              try { window.__wdeRebindIframeFn(); } catch (e0) {}
+            }
+            var targetDoc = document;
+            var targetWin = window;
+            if (window.__wdeActiveIframe && window.__wdeActiveIframe.isConnected && window.__wdeActiveDoc && window.__wdeActiveWin) {
+              try {
+                var testBody = window.__wdeActiveDoc.body;
+                if (testBody && (testBody.innerText || '').trim().length >= 20) {
+                  targetDoc = window.__wdeActiveDoc;
+                  targetWin = window.__wdeActiveWin;
+                }
+              } catch (eIf) {}
+            }
+            var vh = targetWin.innerHeight || window.innerHeight || 640;
             var topCut = vh * 0.08;
             var botCut = vh * 0.92;
             var selectors = ['#chapter-c p', '#chapter-content p', '.chapter-c p', '.chapter-content p', '.reading-content p', 'article p', 'main p', 'p'];
             var lines = [];
             var seen = {};
             for (var s = 0; s < selectors.length; s++) {
-              var nodes = document.querySelectorAll(selectors[s]);
+              var nodes = targetDoc.querySelectorAll(selectors[s]);
               for (var i = 0; i < nodes.length; i++) {
                 var n = nodes[i];
                 var r = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
@@ -1936,8 +2082,8 @@ object WdeDomExtractorJs {
               }
               if (lines.length >= 2) break;
             }
-            if (!lines.length && document.body) {
-              var raw = (document.body.innerText || '').replace(/\s+/g, ' ').trim();
+            if (!lines.length && targetDoc.body) {
+              var raw = (targetDoc.body.innerText || '').replace(/\s+/g, ' ').trim();
               if (raw.length > 0) lines.push(raw.slice(0, 1200));
             }
             return lines.join('\n');

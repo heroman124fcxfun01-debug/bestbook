@@ -19,6 +19,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -572,6 +573,7 @@ object WdeScraperEngine {
                                 null
                             )
                         }
+                        view.evaluateJavascript(WdeDomExtractorJs.REBIND_ACTIVE_IFRAME_JS, null)
                         if (!isTurboScanActive) {
                             injectRealtimeObserverAndAutoNext(view)
                         }
@@ -656,6 +658,34 @@ object WdeScraperEngine {
                         callback?.backToSafety(true)
                     }
                     lastMainFrameError = "Đã chặn trang web không an toàn bởi Google Safe Browsing."
+                }
+
+                // Khôi phục an toàn nếu tiến trình render đồ họa (GPU/rendernode) của WebView gặp sự cố
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        detail?.didCrash() == true
+                    } else {
+                        true
+                    }
+                    Log.w(TAG, "WebView render process gone (didCrash=$crashed); recovering cleanly.")
+                    val host = (view?.parent as? FrameLayout)
+                    val lastUrl = _state.value.currentUrl
+                    runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
+                    runCatching { view?.destroy() }
+                    if (webView === view) {
+                        webView = null
+                    }
+                    if (host != null && host.isAttachedToWindow) {
+                        val recreated = obtainWebView(host.context)
+                        attachWebView(host.context, host)
+                        if (lastUrl.startsWith("http://") || lastUrl.startsWith("https://")) {
+                            recreated.loadUrl(lastUrl)
+                        }
+                    }
+                    return true
                 }
             }
 
@@ -2834,17 +2864,76 @@ object WdeScraperEngine {
                             }
                         } else {
                             consecutiveSameContentStuckCount++
-                            if (turnMode != WdePageTurnMode.TAP_RIGHT_EDGE && consecutiveSameContentStuckCount >= 2) {
+                            // Cơ chế chờ thông minh (Smart Retry) khi tải chương mới chậm:
+                            // Lần 1: đợi thêm 1.5s rồi quét lại; Lần 2: vuốt/lật lại & đợi 3s;
+                            // Lần 3: vuốt/lật lại + ArrowRight & đợi 4.5s; Lần 4: vuốt/lật lại & đợi 2s (tổng > 10s).
+                            // Chỉ kết luận "Đã đến cuối sách" và dừng sau 4 lần thử liên tiếp (>10s) mà nội dung không đổi!
+                            if (turnMode != WdePageTurnMode.TAP_RIGHT_EDGE && consecutiveSameContentStuckCount == 2) {
                                 evaluateJsSuspend(wv, WdeDomExtractorJs.DISMISS_SOFT_ADS_JS)
                             }
-                            if (consecutiveSameContentStuckCount >= 5) {
-                                if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
-                                    pauseForObstacle(
-                                        ctx,
-                                        "Nội dung không thay đổi sau 5 lần lật liên tiếp (đã gom ${collectedChapters.size} $unitLabel). Bạn có thể lật tay qua đoạn kẹt rồi bấm Tiếp tục, hoặc bấm Dừng & Lưu."
-                                    )
-                                    return@launch
-                                } else {
+                            when (consecutiveSameContentStuckCount) {
+                                1 -> {
+                                    _state.update {
+                                        it.copy(statusMessage = "Nội dung trùng — chờ tải chương mới (thử lại 1/4 • 1.5s)…")
+                                    }
+                                    delay(1_500L)
+                                    WdePageTurnController.rebindActiveIframe(wv)
+                                    continue
+                                }
+                                2 -> {
+                                    _state.update {
+                                        it.copy(statusMessage = "Thử lật lại & chờ tải chương mới (thử lại 2/4 • 3s)…")
+                                    }
+                                    if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
+                                        performLeftSwipe(wv)
+                                    } else {
+                                        WdePageTurnController.performVerticalScrollNextChapter(
+                                            wv,
+                                            customNextTargetsByHost[normalizeHost(pageUrl)]
+                                        )
+                                    }
+                                    delay(3_000L)
+                                    WdePageTurnController.rebindActiveIframe(wv)
+                                    continue
+                                }
+                                3 -> {
+                                    _state.update {
+                                        it.copy(statusMessage = "Thử lật lại & chờ tải chương mới (thử lại 3/4 • 4.5s)…")
+                                    }
+                                    if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
+                                        performLeftSwipe(wv)
+                                        WdePageTurnController.dispatchArrowRightFallback(wv)
+                                    } else {
+                                        WdePageTurnController.performVerticalScrollNextChapter(
+                                            wv,
+                                            customNextTargetsByHost[normalizeHost(pageUrl)]
+                                        )
+                                    }
+                                    delay(4_500L)
+                                    WdePageTurnController.rebindActiveIframe(wv)
+                                    continue
+                                }
+                                4 -> {
+                                    _state.update {
+                                        it.copy(statusMessage = "Kiểm tra lần cuối trước khi kết thúc (thử lại 4/4 • 2s)…")
+                                    }
+                                    if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
+                                        performLeftSwipe(wv)
+                                        WdePageTurnController.dispatchArrowRightFallback(wv)
+                                    } else {
+                                        WdePageTurnController.performVerticalScrollNextChapter(
+                                            wv,
+                                            customNextTargetsByHost[normalizeHost(pageUrl)]
+                                        )
+                                    }
+                                    delay(2_000L)
+                                    WdePageTurnController.rebindActiveIframe(wv)
+                                    continue
+                                }
+                                else -> {
+                                    _state.update {
+                                        it.copy(statusMessage = "Đã đến cuối sách (đã gom ${collectedChapters.size} $unitLabel).")
+                                    }
                                     break
                                 }
                             }
@@ -2873,13 +2962,12 @@ object WdeScraperEngine {
                     when (turnMode) {
                         WdePageTurnMode.TAP_RIGHT_EDGE -> {
                             _state.update {
-                                it.copy(statusMessage = "Lướt phải → trái chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
+                                it.copy(statusMessage = "Vuốt cảm ứng gốc phải → trái chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                             }
-                            // Ưu tiên cử chỉ lướt mượt từ phải qua trái màn hình (hạn chế chạm nhầm quảng cáo/nút lạ);
-                            // nếu nhịp trước bị khựng, thử thêm phím ArrowRight (lần 2) hoặc chạm cạnh phải dự phòng (lần 3)
+                            // Ưu tiên vuốt cảm ứng gốc Android (MotionEvent isTrusted=true), dự phòng phím ArrowRight gốc & gắn lại iframe
                             advanced = when (consecutiveNoAdvanceCount) {
                                 2 -> {
-                                    evaluateJsSuspend(wv, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
+                                    WdePageTurnController.dispatchArrowRightFallback(wv)
                                     waitForNavigationOrDomChange(
                                         wv = wv,
                                         prevSeq = prevSeq,
@@ -2914,7 +3002,8 @@ object WdeScraperEngine {
                                 )
                             }
                             if (advanced) {
-                                // Chờ nhẹ cho hiệu ứng lật trang ngang / tải AJAX hoàn tất hẳn trước khi đọc chữ và lướt nhịp tiếp theo
+                                // Gắn lại tham chiếu <iframe> hiển thị mới nhất sau mỗi lần chuyển chương/DOM thay đổi lớn
+                                WdePageTurnController.rebindActiveIframe(wv)
                                 delay(280L)
                             }
                         }
@@ -3630,8 +3719,8 @@ object WdeScraperEngine {
     }
 
     /**
-     * Thực hiện cử chỉ lướt mượt từ phải qua trái màn hình (86% -> 14% chiều rộng, 50% chiều cao)
-     * kèm dự phòng JS TouchEvent/PointerEvent khi WebView đang chạy ẩn dưới nền.
+     * Thực hiện cử chỉ vuốt cảm ứng gốc Android (`MotionEvent` `isTrusted = true`, kéo ngang 85% → 15% trong 250ms)
+     * trực tiếp trên WebView / `<iframe>` đang hiển thị, giữ phím `ArrowRight` gốc làm dự phòng và tự gắn lại `<iframe>`.
      */
     private suspend fun performRightToLeftSwipeAndWait(
         wv: WebView,
@@ -3648,23 +3737,31 @@ object WdeScraperEngine {
                 timeoutMs = 3_200L
             )
         ) {
+            WdePageTurnController.rebindActiveIframe(wv)
             return true
         }
 
-        // Dự phòng khi WebView đang chạy ẩn hoặc trang bắt sự kiện DOM TouchEvent/PointerEvent thuần
+        // Dự phòng phím ArrowRight gốc Android (KeyEvent) + JS tới cả iframe đang hiển thị
         lastMainFrameError = null
-        evaluateJsSuspend(wv, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)
-        return waitForNavigationOrDomChange(
+        WdePageTurnController.dispatchArrowRightFallback(wv)
+        val changed = waitForNavigationOrDomChange(
             wv = wv,
             prevSeq = prevSeq,
             prevUrl = prevUrl,
             prevProbeHash = prevProbeHash,
             timeoutMs = 3_200L
         )
+        WdePageTurnController.rebindActiveIframe(wv)
+        return changed
     }
 
     private suspend fun performLeftSwipe(wv: WebView) {
-        WdePageTurnController.dispatchSmoothHorizontalSwipe(wv, alsoDispatchJsTouch = false)
+        val activeIframe = WdePageTurnController.rebindActiveIframe(wv)
+        WdePageTurnController.dispatchSmoothHorizontalSwipe(
+            webView = wv,
+            alsoDispatchJsTouch = false,
+            iframeBounds = activeIframe
+        )
     }
 
     private data class SmartDomProbe(

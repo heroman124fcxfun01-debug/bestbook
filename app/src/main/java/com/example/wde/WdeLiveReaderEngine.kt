@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.webkit.WebView
@@ -59,7 +60,7 @@ import kotlin.math.roundToInt
 data class WdeLiveReaderState(
     val isLiveReaderActive: Boolean = false,
     val areControlsVisible: Boolean = true,
-    val pageTurnMode: WdePageTurnMode = WdePageTurnMode.HORIZONTAL_SWIPE,
+    val pageTurnMode: WdeLivePageTurnMode = WdeLivePageTurnMode.HORIZONTAL_SWIPE,
     val isPickingNextButton: Boolean = false,
     val autoTurnTimerEnabled: Boolean = false,
     val autoTurnIntervalSec: Int = 15,
@@ -132,7 +133,7 @@ object WdeLiveReaderEngine {
         val normalizedFingerprint: String,
         val sentences: List<PreparedSentence>,
         val isDuplicate: Boolean,
-        val consecutiveDuplicates: Int,
+        val reachedEndOfBook: Boolean,
         val isEmpty: Boolean
     )
 
@@ -158,11 +159,11 @@ object WdeLiveReaderEngine {
         _state.update { it.copy(areControlsVisible = visible) }
     }
 
-    fun setPageTurnMode(mode: WdePageTurnMode) {
+    fun setPageTurnMode(mode: WdeLivePageTurnMode) {
         _state.update {
             it.copy(
                 pageTurnMode = mode,
-                isPickingNextButton = if (mode == WdePageTurnMode.HORIZONTAL_SWIPE) false else it.isPickingNextButton
+                isPickingNextButton = if (mode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) false else it.isPickingNextButton
             )
         }
     }
@@ -171,7 +172,7 @@ object WdeLiveReaderEngine {
         _state.update {
             it.copy(
                 isPickingNextButton = picking,
-                pageTurnMode = if (picking) WdePageTurnMode.VERTICAL_SCROLL_NEXT else it.pageTurnMode
+                pageTurnMode = if (picking) WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT else it.pageTurnMode
             )
         }
     }
@@ -369,6 +370,8 @@ object WdeLiveReaderEngine {
                 // =============================================================
                 // BƯỚC 1: Chụp + OCR Trang 1 -> Tách câu -> Phát ngay Trang 1
                 // =============================================================
+                // Quét và gắn tham chiếu iframe đang hiển thị mới nhất trước khi OCR Trang 1
+                WdePageTurnController.rebindActiveIframe(wv)
                 val page1Raw = captureAndOcrCurrentWebViewPage(wv)
                 if (stopFlag.get() || !isActive) return@launch
 
@@ -389,7 +392,6 @@ object WdeLiveReaderEngine {
                 var currentFingerprint = normalizeFingerprint(page1Raw)
                 var currentPreparedSentences: List<PreparedSentence> =
                     page1Sentences.map { PreparedSentence(text = it, audio = null) }
-                var consecutiveDuplicates = 0
 
                 _state.update {
                     it.copy(
@@ -403,13 +405,12 @@ object WdeLiveReaderEngine {
                     val activePageNum = currentPageNum
                     val nextPageNum = activePageNum + 1
                     val prevFingerprintForNext = currentFingerprint
-                    val prevDupCount = consecutiveDuplicates
 
                     // =========================================================
                     // BƯỚC 2: Gối đầu trước 1 trang (2-Page Lookahead) SONG SONG
                     // Ngay sau khi OCR xong Trang N (trong lúc Trang N đang phát tiếng):
-                    // -> Chuyển WebView sang Trang N+1 (Chế độ 1 hoặc 2)
-                    // -> Đợi 500ms cho trang ổn định -> Chụp & OCR Trang N+1
+                    // -> Chuyển WebView sang Trang N+1 (Native Touch Swipe / Mode 2)
+                    // -> Quét gắn lại <iframe> hiển thị mới nhất + Smart Retry (>10s, 4 lần thử)
                     // -> Tổng hợp trước âm thanh cho 2 câu đầu của Trang N+1!
                     // =========================================================
                     val lookaheadJob: Deferred<LookaheadPageResult> = async(Dispatchers.Default) {
@@ -417,7 +418,6 @@ object WdeLiveReaderEngine {
                             webView = wv,
                             nextPageNumber = nextPageNum,
                             prevFingerprint = prevFingerprintForNext,
-                            prevConsecutiveDuplicates = prevDupCount,
                             prefs = prefs,
                             useVieNeu = effectiveVieNeu,
                             vieNeuVoice = vieNeuVoice,
@@ -447,7 +447,7 @@ object WdeLiveReaderEngine {
                     val nextResult = lookaheadJob.await()
                     if (stopFlag.get() || !isActive) break
 
-                    if (nextResult.consecutiveDuplicates >= 2) {
+                    if (nextResult.reachedEndOfBook) {
                         _state.update {
                             it.copy(
                                 isSpeaking = false,
@@ -455,7 +455,7 @@ object WdeLiveReaderEngine {
                                 isOcrBusy = false,
                                 currentSubtitle = "",
                                 bufferedPageNumber = 0,
-                                statusMessage = "Đã tự dừng: trang mới trùng nội dung 2 lần liên tiếp."
+                                statusMessage = "Đã đến cuối sách."
                             )
                         }
                         ambientEngine.stop()
@@ -463,22 +463,7 @@ object WdeLiveReaderEngine {
                     }
 
                     if (nextResult.isEmpty || nextResult.sentences.isEmpty()) {
-                        consecutiveDuplicates += 1
-                        if (consecutiveDuplicates >= 2) {
-                            _state.update {
-                                it.copy(
-                                    isSpeaking = false,
-                                    isPaused = false,
-                                    isOcrBusy = false,
-                                    currentSubtitle = "",
-                                    bufferedPageNumber = 0,
-                                    statusMessage = "Đã đến cuối nội dung có thể nhận diện."
-                                )
-                            }
-                            ambientEngine.stop()
-                            break
-                        }
-                        // Thử lật tiếp 1 trang nữa nếu trang vừa rồi là ảnh minh họa / trang trắng
+                        // Trang minh họa/trắng ngắn: thử lật tiếp sang trang sau
                         currentPageNum = nextPageNum
                         currentPreparedSentences = emptyList()
                         continue
@@ -487,7 +472,6 @@ object WdeLiveReaderEngine {
                     currentPageNum = nextResult.pageNumber
                     currentFingerprint = nextResult.normalizedFingerprint
                     currentPreparedSentences = nextResult.sentences
-                    consecutiveDuplicates = nextResult.consecutiveDuplicates
 
                     _state.update {
                         it.copy(
@@ -516,14 +500,19 @@ object WdeLiveReaderEngine {
     }
 
     /**
-     * Bước 2 (Lookahead): Chuyển WebView sang trang tiếp theo trong lúc trang hiện tại vẫn đang đọc,
-     * đợi 500ms cho ổn định, chụp + OCR (giải phóng Bitmap ngay), và tổng hợp sẵn 2 câu đầu!
+     * Bước 2 (Lookahead + Smart Retry tăng dần >10 giây qua 4 lần thử liên tiếp):
+     * - Lật trang đầu tiên bằng Native Android Touch (hoặc Chế độ 2) -> chờ 500ms -> gắn lại `<iframe>` -> OCR.
+     * - Nếu nội dung trùng trang trước (chương mới đang tải chậm):
+     *   + Thử lại 1/4: đợi thêm 1.5s -> quét lại (không vuốt vội).
+     *   + Thử lại 2/4: vuốt/chuyển trang lại -> đợi 3.0s -> quét lại.
+     *   + Thử lại 3/4: vuốt/chuyển trang lại + dự phòng ArrowRight -> đợi 4.5s -> quét lại.
+     *   + Thử lại 4/4: vuốt/chuyển trang lại + dự phòng ArrowRight -> đợi tối thiểu 2.0s (tổng > 10s) -> quét lại.
+     * - Chỉ báo "Đã đến cuối sách" khi cả 4 lần thử liên tiếp (>10s) nội dung vẫn không đổi.
      */
     private suspend fun prepareNextPageLookahead(
         webView: WebView,
         nextPageNumber: Int,
         prevFingerprint: String,
-        prevConsecutiveDuplicates: Int,
         prefs: ReaderPreferences,
         useVieNeu: Boolean,
         vieNeuVoice: VieNeuTurboVoiceData?,
@@ -532,35 +521,106 @@ object WdeLiveReaderEngine {
         // Nhường một nhịp siêu ngắn để câu 1 của Trang hiện tại kịp bắt đầu phát ngay lập tức
         delay(220L)
         if (stopFlag.get()) {
-            return LookaheadPageResult(nextPageNumber, prevFingerprint, emptyList(), false, prevConsecutiveDuplicates, true)
+            return LookaheadPageResult(nextPageNumber, prevFingerprint, emptyList(), false, false, true)
         }
 
         _state.update { it.copy(isOcrBusy = true) }
 
         val mode = _state.value.pageTurnMode
         val customTarget = WdeScraperEngine.state.value.savedNextTargetForHost
-        WdePageTurnController.performPageTurn(webView, mode, customTarget)
+        val waitStartMs = SystemClock.elapsedRealtime()
 
-        // Đợi 500ms cho trang mới ổn định rồi chụp & chạy OCR
+        WdePageTurnController.performPageTurn(webView, mode, customTarget)
         delay(PAGE_SETTLE_DELAY_MS)
         if (stopFlag.get()) {
             _state.update { it.copy(isOcrBusy = false) }
-            return LookaheadPageResult(nextPageNumber, prevFingerprint, emptyList(), false, prevConsecutiveDuplicates, true)
+            return LookaheadPageResult(nextPageNumber, prevFingerprint, emptyList(), false, false, true)
         }
 
-        val ocrText = captureAndOcrCurrentWebViewPage(webView)
-        val fp = normalizeFingerprint(ocrText)
-        val isDup = isDuplicatePageContent(prevFingerprint, fp)
-        val dupCount = if (isDup) prevConsecutiveDuplicates + 1 else 0
+        WdePageTurnController.rebindActiveIframe(webView)
+        var ocrText = captureAndOcrCurrentWebViewPage(webView)
+        var fp = normalizeFingerprint(ocrText)
+        var isDup = ocrText.isBlank() || isDuplicatePageContent(prevFingerprint, fp)
 
-        if (dupCount >= 2 || ocrText.isBlank()) {
+        // Cơ chế chờ thông minh (Smart Retry): 4 lần thử tăng dần thời gian chờ (1.5s -> 3s -> 4.5s -> 2s, tổng >10s)
+        if (isDup) {
+            data class RetryStep(
+                val attemptIndex: Int,
+                val shouldReTurn: Boolean,
+                val forceArrowRightFallback: Boolean,
+                val waitMs: Long,
+                val label: String
+            )
+            val retryPlan = listOf(
+                RetryStep(1, shouldReTurn = false, forceArrowRightFallback = false, waitMs = 1_500L, label = "1.5s"),
+                RetryStep(2, shouldReTurn = true, forceArrowRightFallback = false, waitMs = 3_000L, label = "3s"),
+                RetryStep(3, shouldReTurn = true, forceArrowRightFallback = true, waitMs = 4_500L, label = "4.5s"),
+                RetryStep(4, shouldReTurn = true, forceArrowRightFallback = true, waitMs = 2_000L, label = "2s")
+            )
+
+            for (step in retryPlan) {
+                if (stopFlag.get()) {
+                    _state.update { it.copy(isOcrBusy = false) }
+                    return LookaheadPageResult(nextPageNumber, prevFingerprint, emptyList(), false, false, true)
+                }
+
+                _state.update {
+                    it.copy(
+                        statusMessage = if (step.shouldReTurn) {
+                            "Đang thử lật lại & chờ chương mới (${step.attemptIndex}/4 • ${step.label})..."
+                        } else {
+                            "Đang chờ tải chương mới (${step.attemptIndex}/4 • ${step.label})..."
+                        }
+                    )
+                }
+
+                if (step.shouldReTurn) {
+                    val activeMode = _state.value.pageTurnMode
+                    val latestTarget = WdeScraperEngine.state.value.savedNextTargetForHost
+                    WdePageTurnController.performPageTurn(webView, activeMode, latestTarget)
+                    if (step.forceArrowRightFallback && activeMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) {
+                        WdePageTurnController.dispatchArrowRightFallback(webView)
+                    }
+                }
+
+                // Ở lần thử thứ 4, đảm bảo tổng thời gian chờ luôn vượt 10 giây trước khi kết luận cuối sách
+                val effectiveWaitMs = if (step.attemptIndex == 4) {
+                    val elapsed = SystemClock.elapsedRealtime() - waitStartMs
+                    maxOf(step.waitMs, (10_500L - elapsed).coerceAtLeast(1_500L))
+                } else {
+                    step.waitMs
+                }
+
+                // Chia nhỏ sleep để phản hồi ngay lập tức nếu người dùng bấm Dừng
+                var remaining = effectiveWaitMs
+                while (remaining > 0L && !stopFlag.get()) {
+                    val chunk = min(250L, remaining)
+                    delay(chunk)
+                    remaining -= chunk
+                }
+                if (stopFlag.get()) {
+                    _state.update { it.copy(isOcrBusy = false) }
+                    return LookaheadPageResult(nextPageNumber, prevFingerprint, emptyList(), false, false, true)
+                }
+
+                WdePageTurnController.rebindActiveIframe(webView)
+                ocrText = captureAndOcrCurrentWebViewPage(webView)
+                fp = normalizeFingerprint(ocrText)
+                isDup = ocrText.isBlank() || isDuplicatePageContent(prevFingerprint, fp)
+                if (!isDup) {
+                    break
+                }
+            }
+        }
+
+        if (isDup) {
             _state.update { it.copy(isOcrBusy = false) }
             return LookaheadPageResult(
                 pageNumber = nextPageNumber,
                 normalizedFingerprint = fp.ifBlank { prevFingerprint },
                 sentences = emptyList(),
-                isDuplicate = isDup,
-                consecutiveDuplicates = dupCount,
+                isDuplicate = true,
+                reachedEndOfBook = true,
                 isEmpty = ocrText.isBlank()
             )
         }
@@ -597,8 +657,8 @@ object WdeLiveReaderEngine {
             pageNumber = nextPageNumber,
             normalizedFingerprint = fp,
             sentences = prepared,
-            isDuplicate = isDup,
-            consecutiveDuplicates = dupCount,
+            isDuplicate = false,
+            reachedEndOfBook = false,
             isEmpty = prepared.isEmpty()
         )
     }
@@ -709,44 +769,48 @@ object WdeLiveReaderEngine {
         val outH = (cropHeight * scale).roundToInt().coerceAtLeast(64)
 
         runCatching {
-            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             canvas.drawColor(Color.WHITE)
             canvas.scale(scale, scale)
-            canvas.translate(0f, -cropTop)
+            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat() - cropTop)
             webView.draw(canvas)
             bmp
         }.getOrNull()
     }
 
     private suspend fun runMlKitOcr(bitmap: Bitmap): String = withContext(Dispatchers.Default) {
-        val recognizer = textRecognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
-            textRecognizer = it
-        }
-        val image = InputImage.fromBitmap(bitmap, 0)
-        suspendCancellableCoroutine { cont ->
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val sortedBlocks = visionText.textBlocks
-                        .sortedWith(
-                            compareBy<com.google.mlkit.vision.text.Text.TextBlock> { it.boundingBox?.top ?: 0 }
-                                .thenBy { it.boundingBox?.left ?: 0 }
-                        )
-                    val cleanedParagraphs = sortedBlocks.mapNotNull { block ->
-                        val merged = block.lines
-                            .map { it.text.trim() }
-                            .filter { it.isNotEmpty() }
-                            .joinToString(" ")
-                            .replace(Regex("-\\s+"), "")
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-                        if (isNoiseOcrLine(merged)) null else merged
+        try {
+            val recognizer = textRecognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
+                textRecognizer = it
+            }
+            val image = InputImage.fromBitmap(bitmap, 0)
+            suspendCancellableCoroutine { cont ->
+                recognizer.process(image)
+                    .addOnSuccessListener { visionText ->
+                        val sortedBlocks = visionText.textBlocks
+                            .sortedWith(
+                                compareBy<com.google.mlkit.vision.text.Text.TextBlock> { it.boundingBox?.top ?: 0 }
+                                    .thenBy { it.boundingBox?.left ?: 0 }
+                            )
+                        val cleanedParagraphs = sortedBlocks.mapNotNull { block ->
+                            val merged = block.lines
+                                .map { it.text.trim() }
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" ")
+                                .replace(Regex("-\\s+"), "")
+                                .replace(Regex("\\s+"), " ")
+                                .trim()
+                            if (isNoiseOcrLine(merged)) null else merged
+                        }
+                        if (cont.isActive) cont.resume(cleanedParagraphs.joinToString("\n"))
                     }
-                    if (cont.isActive) cont.resume(cleanedParagraphs.joinToString("\n"))
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume("")
-                }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume("")
+                    }
+            }
+        } catch (_: Throwable) {
+            ""
         }
     }
 
@@ -852,7 +916,7 @@ object WdeLiveReaderEngine {
             }
         }
         val rate = if (prefs.advancedCustomEnabled) prefs.customSpeechRate else prefs.speechRate
-        val pitch = if (prefs.advancedCustomEnabled) prefs.customPitch else prefs.pitch
+        val pitch = if (prefs.advancedCustomEnabled) prefs.customPitch else prefs.effectivePitchFor(prefs.voiceProfile)
         runCatching { tts.setSpeechRate(rate.coerceIn(0.5f, 2.5f)) }
         runCatching { tts.setPitch(pitch.coerceIn(0.6f, 1.6f)) }
     }

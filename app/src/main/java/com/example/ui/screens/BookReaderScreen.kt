@@ -4525,17 +4525,18 @@ private fun ReaderPillVoicePickerSheetContent(
                     shadowColor = shadowCol,
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
-                        .wrapContentWidth(Alignment.Start)
+                        .fillMaxWidth()
                         .testTag("pill_voice_option_${profile.storageKey}")
                 ) {
                     Row(
                         modifier = Modifier
+                            .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Column(
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(

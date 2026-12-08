@@ -8,10 +8,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -83,14 +86,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -893,6 +900,7 @@ fun LibraryBookGrid2ColumnView(
  *   their thick 3D hardcover spine (vertical title + archival gold bands), while books on the left
  *   reveal their thick 3D cream stacked-paper page block sandwiched between front & back boards.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryBookshelf3DCarouselView(
     books: List<LibraryBook>,
@@ -906,20 +914,23 @@ fun LibraryBookshelf3DCarouselView(
     onCleanBook: (LibraryBook) -> Unit,
     onExportBook: (LibraryBook) -> Unit,
     onAddToCollection: (LibraryBook) -> Unit,
-    onDeleteBook: (String) -> Unit
+    onDeleteBook: (String) -> Unit,
+    showWarmBookshelfLamp: Boolean = false,
+    warmLampHeight: Dp = 152.dp
 ) {
     if (books.isEmpty()) return
 
     val isDark = LocalIsDarkTheme.current
     val ink = neoInkBorderColor()
-    val hardShadow = neoHardShadowColor()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { books.size })
     val activeIndex = pagerState.currentPage.coerceIn(0, books.lastIndex)
     val activeBook = books[activeIndex]
     var activeMenuExpanded by remember { mutableStateOf(false) }
+    var menuTargetBook by remember { mutableStateOf<LibraryBook?>(null) }
     var activeBookOrigin by remember { mutableStateOf(TransformOrigin.Center) }
 
     // Warm archival wooden bookshelf palette adapting to Light / Dark theme
@@ -936,14 +947,26 @@ fun LibraryBookshelf3DCarouselView(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(top = 8.dp, bottom = 112.dp)
+            .padding(top = if (showWarmBookshelfLamp) 0.dp else 8.dp, bottom = 112.dp)
             .testTag("library_bookshelf_3d_view"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Đèn kệ sách nằm ngang rọi ánh sáng vàng ấm xuống kệ 3D trong các cửa sổ Tác giả / Bộ sưu tập / Định dạng
+        // để giữ chiều cao kệ 3D ngang bằng với màn hình xem Tất cả sách và tạo không gian trưng bày ấm áp.
+        if (showWarmBookshelfLamp) {
+            BookshelfWarmHorizontalLamp(
+                isDark = isDark,
+                ink = ink,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(warmLampHeight)
+            )
+        }
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp),
+                .padding(top = if (showWarmBookshelfLamp) 0.dp else 2.dp, bottom = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             // Proportional 1.4x larger hardcover book (150dp -> 210dp wide, 216dp -> 302dp tall, exact 50:72 ratio)
@@ -993,13 +1016,30 @@ fun LibraryBookshelf3DCarouselView(
                             drawRect(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        (if (isDark) Color(0xFFFFD8A8) else Color.White).copy(alpha = if (isDark) 0.10f else 0.34f),
+                                        (if (showWarmBookshelfLamp) Color(0xFFFFDC73) else if (isDark) Color(0xFFFFD8A8) else Color.White)
+                                            .copy(alpha = if (showWarmBookshelfLamp) (if (isDark) 0.24f else 0.34f) else if (isDark) 0.10f else 0.34f),
                                         Color.Transparent
                                     ),
-                                    center = Offset(size.width * 0.5f, size.height * 0.46f),
-                                    radius = size.width * 0.44f
+                                    center = Offset(size.width * 0.5f, if (showWarmBookshelfLamp) size.height * 0.30f else size.height * 0.46f),
+                                    radius = size.width * (if (showWarmBookshelfLamp) 0.52f else 0.44f)
                                 )
                             )
+                            if (showWarmBookshelfLamp) {
+                                // Ánh đèn vàng ấm đổ nhẹ từ trên thanh gỗ xuống lòng kệ sách
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color(0xFFFFD666).copy(alpha = if (isDark) 0.22f else 0.20f),
+                                            Color(0xFFFFC23D).copy(alpha = if (isDark) 0.08f else 0.07f),
+                                            Color.Transparent
+                                        ),
+                                        startY = topRailH,
+                                        endY = plankY * 0.85f
+                                    ),
+                                    topLeft = Offset(0f, topRailH),
+                                    size = Size(size.width, plankY - topRailH)
+                                )
+                            }
 
                             // Recessed inner depth shadows (top overhang + left/right side vignette)
                             drawRect(
@@ -1241,22 +1281,40 @@ fun LibraryBookshelf3DCarouselView(
                                     scaleY = scale.coerceAtLeast(0.88f)
                                     alpha = (1f - ((absOffset - 3.6f).coerceAtLeast(0f) * 0.28f)).coerceIn(0.28f, 1f)
                                 }
-                                .clickable {
-                                    if (page == pagerState.currentPage) {
-                                        if (isMultiSelectMode) onToggleSelect(book.id)
-                                        else onOpenBook(book, activeBookOrigin)
-                                    } else {
-                                        scope.launch {
-                                            pagerState.animateScrollToPage(
-                                                page = page,
-                                                animationSpec = spring(
-                                                    dampingRatio = 0.86f,
-                                                    stiffness = 300f
+                                .combinedClickable(
+                                    onClick = {
+                                        if (page == pagerState.currentPage) {
+                                            if (isMultiSelectMode) onToggleSelect(book.id)
+                                            else onOpenBook(book, activeBookOrigin)
+                                        } else {
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(
+                                                    page = page,
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.86f,
+                                                        stiffness = 300f
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (page != pagerState.currentPage) {
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(
+                                                    page = page,
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.86f,
+                                                        stiffness = 300f
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        menuTargetBook = book
+                                        activeMenuExpanded = true
                                     }
-                                }
+                                )
                                 .testTag("library_bookshelf_3d_book_${book.id}"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1358,6 +1416,25 @@ fun LibraryBookshelf3DCarouselView(
                             }
                         }
                     }
+                }
+                // 3) Menu cài đặt sách mở trực tiếp ngay trên cuốn sách khi người dùng nhấn giữ (thay nút dấu 3 chấm cũ)
+                Box(
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    val targetBookForMenu = menuTargetBook ?: activeBook
+                    LibraryBookActionMenu(
+                        book = targetBookForMenu,
+                        expanded = activeMenuExpanded,
+                        deleteLabel = deleteLabel,
+                        onDismiss = { activeMenuExpanded = false },
+                        onReadClick = { onOpenBook(targetBookForMenu, activeBookOrigin) },
+                        onEditClick = { onEditBook(targetBookForMenu) },
+                        onPreTranslateClick = { onPreTranslateBook(targetBookForMenu) },
+                        onCleanClick = { onCleanBook(targetBookForMenu) },
+                        onExportClick = { onExportBook(targetBookForMenu) },
+                        onAddToCollectionClick = { onAddToCollection(targetBookForMenu) },
+                        onDeleteClick = { onDeleteBook(targetBookForMenu.id) }
+                    )
                 }
             }
         }
@@ -1474,92 +1551,182 @@ fun LibraryBookshelf3DCarouselView(
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    NeoBrutalistPressBox(
-                        onClick = {
-                            if (isMultiSelectMode) onToggleSelect(book.id)
-                            else onOpenBook(book, activeBookOrigin)
-                        },
-                        isPill = true,
-                        shadowOffset = 2.5.dp,
-                        pressDepth = 1.6.dp,
-                        borderWidth = 1.5.dp,
-                        containerColor = IosOrange,
-                        borderColor = ink,
-                        shadowColor = hardShadow,
-                        modifier = Modifier
-                            .height(42.dp)
-                            .testTag("library_bookshelf_open_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                                contentDescription = null,
-                                tint = NeoInkLight,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                text = if (isMultiSelectMode) {
-                                    if (book.id in selectedBookIds) "Bỏ chọn" else "Chọn sách"
-                                } else {
-                                    "Đọc sách"
-                                },
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = NeoInkLight
-                            )
-                        }
-                    }
-
-                    Box {
-                        NeoBrutalistPressBox(
-                            onClick = { activeMenuExpanded = true },
-                            isPill = true,
-                            shadowOffset = 2.5.dp,
-                            pressDepth = 1.6.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = neoPaperSurfaceColor(),
-                            borderColor = ink,
-                            shadowColor = hardShadow,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .testTag("library_bookshelf_more_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Tùy chọn sách",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-
-                        LibraryBookActionMenu(
-                            book = book,
-                            expanded = activeMenuExpanded,
-                            deleteLabel = deleteLabel,
-                            onDismiss = { activeMenuExpanded = false },
-                            onReadClick = { onOpenBook(book, activeBookOrigin) },
-                            onEditClick = { onEditBook(book) },
-                            onPreTranslateClick = { onPreTranslateBook(book) },
-                            onCleanClick = { onCleanBook(book) },
-                            onExportClick = { onExportBook(book) },
-                            onAddToCollectionClick = { onAddToCollection(book) },
-                            onDeleteClick = { onDeleteBook(book.id) }
-                        )
-                    }
-                }
             }
         }
+    }
+}
+
+/**
+ * Chiếc đèn gắn tường nằm ngang kiểu đèn rọi kệ sách cổ điển, tỏa chùm ánh sáng vàng ấm xuống
+ * kệ sách 3D bên dưới (hiển thị trong cửa sổ Tác giả, Bộ sưu tập, Định dạng để bù khoảng trống phía trên
+ * và giữ chiều cao kệ 3D ngang bằng với màn hình xem tất cả sách).
+ */
+@Composable
+private fun BookshelfWarmHorizontalLamp(
+    isDark: Boolean,
+    ink: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier.testTag("library_bookshelf_warm_lamp")
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        val centerX = w * 0.5f
+        val barW = (w * 0.58f).coerceIn(170.dp.toPx(), 270.dp.toPx())
+        val barH = 11.dp.toPx()
+        val barLeft = centerX - barW * 0.5f
+        val barRight = centerX + barW * 0.5f
+        val barY = (h * 0.23f).coerceIn(18.dp.toPx(), 38.dp.toPx())
+        val barBottom = barY + barH
+
+        // 1) Chùm sáng vàng ấm tỏa rộng xuống toàn bộ mặt trên kệ sách 3D
+        val outerCone = Path().apply {
+            moveTo(barLeft + 6.dp.toPx(), barBottom - 1.dp.toPx())
+            lineTo(barRight - 6.dp.toPx(), barBottom - 1.dp.toPx())
+            lineTo((centerX + w * 0.49f).coerceAtMost(w), h)
+            lineTo((centerX - w * 0.49f).coerceAtLeast(0f), h)
+            close()
+        }
+        drawPath(
+            path = outerCone,
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFFFFE47A).copy(alpha = if (isDark) 0.58f else 0.54f),
+                    0.28f to Color(0xFFFFCC4D).copy(alpha = if (isDark) 0.36f else 0.34f),
+                    0.68f to Color(0xFFFFB933).copy(alpha = if (isDark) 0.18f else 0.16f),
+                    1.00f to Color(0xFFFFD35C).copy(alpha = if (isDark) 0.08f else 0.07f)
+                ),
+                startY = barBottom,
+                endY = h
+            )
+        )
+
+        // 2) Lõi ánh sáng vàng rực tập trung ở giữa chùm đèn
+        val innerCone = Path().apply {
+            moveTo(barLeft + 22.dp.toPx(), barBottom)
+            lineTo(barRight - 22.dp.toPx(), barBottom)
+            lineTo(centerX + w * 0.31f, h)
+            lineTo(centerX - w * 0.31f, h)
+            close()
+        }
+        drawPath(
+            path = innerCone,
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFFFFF4BD).copy(alpha = if (isDark) 0.62f else 0.56f),
+                    0.35f to Color(0xFFFFD863).copy(alpha = if (isDark) 0.26f else 0.24f),
+                    1.00f to Color.Transparent
+                ),
+                startY = barBottom,
+                endY = h
+            )
+        )
+
+        // 3) Quầng sáng tròn dịu tỏa ngay sát dưới bóng đèn
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFFF6C7).copy(alpha = if (isDark) 0.72f else 0.65f),
+                    Color(0xFFFFD354).copy(alpha = if (isDark) 0.32f else 0.26f),
+                    Color.Transparent
+                ),
+                center = Offset(centerX, barBottom + 8.dp.toPx()),
+                radius = barW * 0.54f
+            ),
+            topLeft = Offset(barLeft - 14.dp.toPx(), barBottom - 6.dp.toPx()),
+            size = Size(barW + 28.dp.toPx(), (h - barBottom).coerceAtLeast(36.dp.toPx()) * 0.72f)
+        )
+
+        // 4) Hai tay đỡ gắn tường phía trên thanh đèn (chất liệu đồng thau tối)
+        val mountTopY = (barY - 14.dp.toPx()).coerceAtLeast(4.dp.toPx())
+        val leftArmX = centerX - barW * 0.28f
+        val rightArmX = centerX + barW * 0.28f
+        val brassArmColor = if (isDark) Color(0xFF9C7B46) else Color(0xFF6B512B)
+        val armStrokeW = 3.2.dp.toPx()
+
+        listOf(leftArmX, rightArmX).forEach { ax ->
+            drawLine(
+                color = brassArmColor,
+                start = Offset(ax, mountTopY),
+                end = Offset(ax, barY + 2.dp.toPx()),
+                strokeWidth = armStrokeW,
+                cap = StrokeCap.Round
+            )
+            // Đế ốp tường tròn nhỏ
+            drawRoundRect(
+                color = if (isDark) Color(0xFFB59254) else Color(0xFF7D5F33),
+                topLeft = Offset(ax - 7.dp.toPx(), mountTopY - 2.dp.toPx()),
+                size = Size(14.dp.toPx(), 4.5.dp.toPx()),
+                cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+            )
+        }
+
+        // 5) Thân đèn ống ngang đồng thau cổ điển + dải bóng phát sáng vàng ấm ở cạnh dưới
+        val barCorner = CornerRadius(barH * 0.5f, barH * 0.5f)
+        // Bóng đổ nhẹ sau thân đèn
+        drawRoundRect(
+            color = Color.Black.copy(alpha = if (isDark) 0.42f else 0.20f),
+            topLeft = Offset(barLeft + 1.dp.toPx(), barY + 2.5.dp.toPx()),
+            size = Size(barW, barH),
+            cornerRadius = barCorner
+        )
+        // Thân kim loại đồng thau có ánh phản chiếu mượt
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFF6A4E24),
+                    0.28f to Color(0xFFE7C780),
+                    0.56f to Color(0xFFB58A42),
+                    1.00f to Color(0xFF4B3517)
+                ),
+                startY = barY,
+                endY = barBottom
+            ),
+            topLeft = Offset(barLeft, barY),
+            size = Size(barW, barH),
+            cornerRadius = barCorner
+        )
+        // Nắp bo kim loại hai đầu đèn
+        val capW = 8.dp.toPx()
+        drawRoundRect(
+            color = Color(0xFF3E2C14),
+            topLeft = Offset(barLeft, barY),
+            size = Size(capW, barH),
+            cornerRadius = barCorner
+        )
+        drawRoundRect(
+            color = Color(0xFF3E2C14),
+            topLeft = Offset(barRight - capW, barY),
+            size = Size(capW, barH),
+            cornerRadius = barCorner
+        )
+        // Viền mảnh sắc nét quanh thân đèn
+        drawRoundRect(
+            color = ink.copy(alpha = if (isDark) 0.55f else 0.42f),
+            topLeft = Offset(barLeft, barY),
+            size = Size(barW, barH),
+            cornerRadius = barCorner,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+        )
+        // Dải đèn LED/sợi đốt phát sáng vàng rực ngay mặt dưới thân đèn
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    Color(0xFFFFD863),
+                    Color(0xFFFFFCE0),
+                    Color(0xFFFFF8C9),
+                    Color(0xFFFFD863)
+                ),
+                startX = barLeft + capW + 3.dp.toPx(),
+                endX = barRight - capW - 3.dp.toPx()
+            ),
+            topLeft = Offset(barLeft + capW + 3.dp.toPx(), barBottom - 2.6.dp.toPx()),
+            size = Size((barW - 2f * capW - 6.dp.toPx()).coerceAtLeast(24.dp.toPx()), 3.4.dp.toPx()),
+            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        )
     }
 }
 

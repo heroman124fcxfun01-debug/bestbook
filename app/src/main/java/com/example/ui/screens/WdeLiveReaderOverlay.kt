@@ -68,8 +68,8 @@ import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 import com.example.wde.WdeCustomNextTarget
+import com.example.wde.WdeLivePageTurnMode
 import com.example.wde.WdeLiveReaderState
-import com.example.wde.WdePageTurnMode
 import kotlin.math.roundToInt
 
 /**
@@ -87,7 +87,7 @@ fun WdeLiveReaderOverlay(
     onTogglePlayPause: () -> Unit,
     onStopSpeaking: () -> Unit,
     onManualNextPage: () -> Unit,
-    onSelectPageTurnMode: (WdePageTurnMode) -> Unit,
+    onSelectPageTurnMode: (WdeLivePageTurnMode) -> Unit,
     onStartPickNextButton: () -> Unit,
     onCancelPickNextButton: () -> Unit,
     onPickNextButtonCoordinate: (relX: Float, relY: Float) -> Unit,
@@ -343,7 +343,7 @@ fun WdeLiveReaderOverlay(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val isSwipeMode = liveState.pageTurnMode == WdePageTurnMode.HORIZONTAL_SWIPE
+                    val isSwipeMode = liveState.pageTurnMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE
                     LiveReaderModeChip(
                         icon = Icons.Rounded.SwipeLeft,
                         label = "Vuốt ngang",
@@ -352,7 +352,7 @@ fun WdeLiveReaderOverlay(
                         primaryText = primaryText,
                         chipBg = chipBg,
                         testTagName = "wde_live_mode_swipe_button",
-                        onClick = { onSelectPageTurnMode(WdePageTurnMode.HORIZONTAL_SWIPE) },
+                        onClick = { onSelectPageTurnMode(WdeLivePageTurnMode.HORIZONTAL_SWIPE) },
                         modifier = Modifier.weight(1f)
                     )
                     LiveReaderModeChip(
@@ -363,13 +363,13 @@ fun WdeLiveReaderOverlay(
                         primaryText = primaryText,
                         chipBg = chipBg,
                         testTagName = "wde_live_mode_scroll_next_button",
-                        onClick = { onSelectPageTurnMode(WdePageTurnMode.VERTICAL_SCROLL_NEXT) },
+                        onClick = { onSelectPageTurnMode(WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) },
                         modifier = Modifier.weight(1f)
                     )
                 }
 
                 // Hàng 3b (khi chọn Chế độ 2): Nút "Chọn nút chuyển chương" thủ công + trạng thái nút đã khóa
-                AnimatedVisibility(visible = liveState.pageTurnMode == WdePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                AnimatedVisibility(visible = liveState.pageTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

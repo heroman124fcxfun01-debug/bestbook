@@ -122,6 +122,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -1215,7 +1216,9 @@ fun BookLibraryScreen(
                                     onDeleteBook = { bookId ->
                                         val remaining = currentActiveCollection.bookIds.filterNot { it == bookId }.toSet()
                                         onSetCollectionBooks(currentActiveCollection.id, remaining)
-                                    }
+                                    },
+                                    showWarmBookshelfLamp = true,
+                                    warmLampHeight = if (isCollectionSearchOpen) 106.dp else 152.dp
                                 )
                             }
                         }
@@ -1244,7 +1247,9 @@ fun BookLibraryScreen(
                                 onCleanBook = onCleanBookInPlace,
                                 onExportBook = onExportBook,
                                 onAddToCollection = { assignCollectionBooks = listOf(it) },
-                                onDeleteBook = onDeleteBook
+                                onDeleteBook = onDeleteBook,
+                                showWarmBookshelfLamp = true,
+                                warmLampHeight = 152.dp
                             )
                         }
 
@@ -2201,7 +2206,9 @@ private fun LibraryBooksDisplaySwitch(
     onCleanBook: (LibraryBook) -> Unit,
     onExportBook: (LibraryBook) -> Unit,
     onAddToCollection: (LibraryBook) -> Unit,
-    onDeleteBook: (String) -> Unit
+    onDeleteBook: (String) -> Unit,
+    showWarmBookshelfLamp: Boolean = false,
+    warmLampHeight: Dp = 152.dp
 ) {
     AnimatedContent(
         targetState = viewMode,
@@ -2270,7 +2277,9 @@ private fun LibraryBooksDisplaySwitch(
                 onCleanBook = onCleanBook,
                 onExportBook = onExportBook,
                 onAddToCollection = onAddToCollection,
-                onDeleteBook = onDeleteBook
+                onDeleteBook = onDeleteBook,
+                showWarmBookshelfLamp = showWarmBookshelfLamp,
+                warmLampHeight = warmLampHeight
             )
         }
     }

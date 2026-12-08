@@ -562,17 +562,18 @@ fun VieNeuVoiceLibraryContent(
                         shadowColor = shadowCol,
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
-                            .wrapContentWidth(Alignment.Start)
+                            .fillMaxWidth()
                             .testTag("vieneu_library_voice_item_${voice.name}")
                     ) {
                         Row(
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Column(
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Row(

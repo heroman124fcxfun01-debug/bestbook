@@ -2,6 +2,7 @@ package com.example.wde
 
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.webkit.WebView
 import kotlinx.coroutines.Dispatchers
@@ -14,10 +15,10 @@ import kotlin.coroutines.resume
 import kotlin.math.sin
 
 /**
- * Hai chế độ chuyển trang tự động dùng chung cho cả Đọc trực tiếp WebView (Live Reader)
- * và Chế độ Quét truyện WDE — không dùng chạm mép phải để tránh bấm nhầm link/quảng cáo.
+ * Hai chế độ chuyển trang tự động dành riêng cho chế độ Đọc trực tiếp WebView (Live Reader)
+ * — dùng chung lõi điều khiển Native Android Touch với bộ máy quét WDE để không lặp code.
  */
-enum class WdePageTurnMode(
+enum class WdeLivePageTurnMode(
     val key: String,
     val label: String,
     val shortLabel: String,
@@ -25,14 +26,14 @@ enum class WdePageTurnMode(
 ) {
     /**
      * Chế độ 1 (mặc định cho sách lật trang):
-     * Vuốt ngang mượt 6 bước từ 85% -> 15% chiều rộng ở 50% chiều cao trong 250ms,
-     * kèm dự phòng phím ArrowRight.
+     * Vuốt cảm ứng gốc Android Native (MotionEvent `isTrusted = true`) kéo ngang 85% → 15%
+     * chiều rộng màn hình trong 250ms, kèm dự phòng phím ArrowRight gốc & tự gắn lại iframe.
      */
     HORIZONTAL_SWIPE(
         key = "horizontal_swipe",
         label = "Vuốt ngang sang trang",
         shortLabel = "Vuốt ngang",
-        description = "Vuốt mượt 85% → 15% trong 250ms + dự phòng ArrowRight"
+        description = "Vuốt cảm ứng Android gốc 85% → 15% trong 250ms + dự phòng ArrowRight"
     ),
 
     /**
@@ -49,65 +50,165 @@ enum class WdePageTurnMode(
 }
 
 /**
- * Bộ điều khiển chuyển trang WebView dùng chung cho cả WdeScraperEngine và WdeLiveReaderEngine.
+ * Vùng hiển thị tương đối (0..1) của thẻ `<iframe>` đang hoạt động mới nhất trên trang đọc.
+ */
+data class ActiveIframeBounds(
+    val relLeft: Float,
+    val relTop: Float,
+    val relRight: Float,
+    val relBottom: Float,
+    val sameOrigin: Boolean,
+    val iframeCount: Int
+)
+
+/**
+ * Bộ điều khiển chuyển trang WebView dùng chung cho cả WdeScraperEngine và WdeLiveReaderEngine:
+ * - Ưu tiên thao tác vuốt cảm ứng gốc của Android (`MotionEvent` `TOOL_TYPE_FINGER` + `SOURCE_TOUCHSCREEN`)
+ *   trực tiếp lên `WebView` để tạo sự kiện chạm tin cậy (`isTrusted = true`), chống web chặn vuốt JS.
+ * - Giữ phím `ArrowRight` gốc (`KeyEvent.KEYCODE_DPAD_RIGHT` + JS `ArrowRight`) làm dự phòng.
+ * - Tự động quét và gắn lại tham chiếu tới thẻ `<iframe>` đang hiển thị mới nhất sau mỗi lần chuyển chương/trang.
  */
 object WdePageTurnController {
 
     /**
-     * Chế độ 1: Mô phỏng thao tác vuốt cảm ứng mượt 6 bước từ 85% -> 15% chiều rộng
-     * ở giữa màn hình (50% chiều cao) trong 250ms.
-     * - Khi WebView đang hiển thị: gửi chuỗi MotionEvent chuẩn SOURCE_TOUCHSCREEN (6 bước move trong 250ms)
-     *   + dự phòng JS TouchEvent/PointerEvent nếu cần.
-     * - Khi WebView đang chạy ẩn hoặc cần sự kiện DOM trực tiếp: chạy `SWIPE_RIGHT_TO_LEFT_JS` (6 bước trong 250ms).
+     * Quét và gắn lại tham chiếu tới thẻ `<iframe>` đang hiển thị lớn nhất/mới nhất trên trang web
+     * (sau mỗi lần chuyển chương hoặc khi DOM thay đổi lớn).
+     */
+    suspend fun rebindActiveIframe(webView: WebView): ActiveIframeBounds? = withContext(Dispatchers.Main) {
+        val raw = evaluateJsSuspend(webView, WdeDomExtractorJs.REBIND_ACTIVE_IFRAME_JS)
+        val obj = parseJsonObject(raw) ?: return@withContext null
+        if (!obj.optBoolean("found", false)) return@withContext null
+        val left = obj.optDouble("relLeft", 0.0).toFloat().coerceIn(0f, 0.9f)
+        val top = obj.optDouble("relTop", 0.0).toFloat().coerceIn(0f, 0.9f)
+        val right = obj.optDouble("relRight", 1.0).toFloat().coerceIn(left + 0.1f, 1f)
+        val bottom = obj.optDouble("relBottom", 1.0).toFloat().coerceIn(top + 0.1f, 1f)
+        ActiveIframeBounds(
+            relLeft = left,
+            relTop = top,
+            relRight = right,
+            relBottom = bottom,
+            sameOrigin = obj.optBoolean("sameOrigin", false),
+            iframeCount = obj.optInt("iframeCount", 1)
+        )
+    }
+
+    /**
+     * Chế độ 1 (Ưu tiên Native Android Touch):
+     * Bắn trực tiếp chuỗi `MotionEvent` chuẩn cảm ứng ngón tay (`TOOL_TYPE_FINGER`, `SOURCE_TOUCHSCREEN`)
+     * kéo ngang từ 85% sang 15% chiều rộng màn hình (hoặc khung `<iframe>` đang hiển thị) trong đúng 250ms.
+     * Tạo sự kiện cảm ứng thật (`isTrusted = true`) trên Chromium WebView, chống web chặn vuốt JS!
      */
     suspend fun dispatchSmoothHorizontalSwipe(
         webView: WebView,
-        alsoDispatchJsTouch: Boolean = false
+        alsoDispatchJsTouch: Boolean = false,
+        iframeBounds: ActiveIframeBounds? = null
     ) = withContext(Dispatchers.Main) {
         val w = webView.width
         val h = webView.height
         if (w < 80 || h < 80 || !webView.isAttachedToWindow) {
+            // Chỉ dùng JS dự phòng khi WebView chưa gắn vào cửa sổ hiển thị
             evaluateJsSuspend(webView, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)
             delay(270L)
             return@withContext
         }
 
-        val startX = w * 0.85f
-        val endX = w * 0.15f
-        val baseY = h * 0.50f
-        val steps = 6
-        val stepDelayMs = 36L // 6 bước * 36ms + 34ms đầu/cuối ≈ 250ms
+        val leftPx = if (iframeBounds != null) w * iframeBounds.relLeft else 0f
+        val rightPx = if (iframeBounds != null) w * iframeBounds.relRight else w.toFloat()
+        val topPx = if (iframeBounds != null) h * iframeBounds.relTop else 0f
+        val bottomPx = if (iframeBounds != null) h * iframeBounds.relBottom else h.toFloat()
+
+        val activeW = (rightPx - leftPx).coerceAtLeast(w * 0.5f)
+        val activeH = (bottomPx - topPx).coerceAtLeast(h * 0.5f)
+
+        val startX = (leftPx + activeW * 0.85f).coerceIn(w * 0.10f, w * 0.94f)
+        val endX = (leftPx + activeW * 0.15f).coerceIn(w * 0.06f, w * 0.90f)
+        val baseY = (topPx + activeH * 0.50f).coerceIn(h * 0.18f, h * 0.82f)
+
+        val steps = 8
+        val stepDelayMs = 28L // 8 bước * 28ms + 26ms thả tay = 250ms
+
+        val pointerProps = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        )
+        val pointerCoords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                x = startX
+                y = baseY
+                pressure = 0.8f
+                size = 0.2f
+            }
+        )
 
         val downTime = SystemClock.uptimeMillis()
-        val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, baseY, 0).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
+        val downEv = MotionEvent.obtain(
+            downTime,
+            downTime,
+            MotionEvent.ACTION_DOWN,
+            1,
+            pointerProps,
+            pointerCoords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0
+        )
         webView.dispatchTouchEvent(downEv)
         downEv.recycle()
 
         for (s in 1..steps) {
             delay(stepDelayMs)
             val t = s / steps.toFloat()
-            val eased = 1f - (1f - t) * (1f - t)
-            val curX = startX + (endX - startX) * eased
-            val curY = baseY + sin(t * Math.PI).toFloat() * 3f
+            val eased = 1f - (1f - t) * (1f - t) * (1f - t) // Cubic ease-out tự nhiên như ngón tay thật
+            pointerCoords[0].x = startX + (endX - startX) * eased
+            pointerCoords[0].y = baseY + sin(t * Math.PI).toFloat() * 3.5f
+            pointerCoords[0].pressure = 0.75f
             val moveEv = MotionEvent.obtain(
                 downTime,
                 SystemClock.uptimeMillis(),
                 MotionEvent.ACTION_MOVE,
-                curX,
-                curY,
+                1,
+                pointerProps,
+                pointerCoords,
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
                 0
-            ).apply {
-                source = InputDevice.SOURCE_TOUCHSCREEN
-            }
+            )
             webView.dispatchTouchEvent(moveEv)
             moveEv.recycle()
         }
-        delay(34L)
-        val upEv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, endX, baseY, 0).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
+
+        delay(26L)
+        pointerCoords[0].x = endX
+        pointerCoords[0].y = baseY
+        pointerCoords[0].pressure = 0f
+        val upEv = MotionEvent.obtain(
+            downTime,
+            SystemClock.uptimeMillis(),
+            MotionEvent.ACTION_UP,
+            1,
+            pointerProps,
+            pointerCoords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0
+        )
         webView.dispatchTouchEvent(upEv)
         upEv.recycle()
 
@@ -117,33 +218,55 @@ object WdePageTurnController {
     }
 
     /**
-     * Dự phòng phím mũi tên phải (ArrowRight) cho Chế độ 1 nếu thao tác vuốt chưa đổi trang.
+     * Dự phòng phím mũi tên phải (ArrowRight):
+     * Bắn phím gốc Android `KeyEvent.KEYCODE_DPAD_RIGHT` (`isTrusted = true`) trực tiếp vào WebView,
+     * đồng thời gửi dự phòng JS `ArrowRight` tới cả trang chính và thẻ `<iframe>` đang hoạt động.
      */
     suspend fun dispatchArrowRightFallback(webView: WebView) = withContext(Dispatchers.Main) {
+        runCatching {
+            val now = SystemClock.uptimeMillis()
+            val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
+            val up = KeyEvent(now, now + 35L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
+            webView.dispatchKeyEvent(down)
+            delay(35L)
+            webView.dispatchKeyEvent(up)
+        }
         evaluateJsSuspend(webView, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
     }
 
     /**
-     * Thực hiện chuyển trang đầy đủ cho Chế độ 1 (Vuốt ngang 250ms, nếu URL/DOM chưa đổi thì gửi dự phòng ArrowRight).
+     * Thực hiện chuyển trang đầy đủ cho Chế độ 1:
+     * 1. Quét & gắn tham chiếu `<iframe>` đang hiển thị mới nhất.
+     * 2. Vuốt cảm ứng gốc Android (`MotionEvent` 85% -> 15% trong 250ms, `isTrusted = true`).
+     * 3. Quét lại `<iframe>` (phòng trường hợp đổi chương thay thế thẻ `<iframe>`).
+     * 4. Nếu trang/DOM chưa đổi và cho phép dự phòng -> bắn phím `ArrowRight` gốc + JS rồi gắn lại `<iframe>`.
      */
     suspend fun performHorizontalSwipePageTurn(
         webView: WebView,
         withArrowRightFallback: Boolean = true
     ): String = withContext(Dispatchers.Main) {
+        val activeIframe = rebindActiveIframe(webView)
         val beforeProbe = evaluateJsSuspend(webView, WdeDomExtractorJs.CONTENT_HASH_PROBE_JS)
-        dispatchSmoothHorizontalSwipe(webView, alsoDispatchJsTouch = false)
-        delay(220L)
+
+        dispatchSmoothHorizontalSwipe(
+            webView = webView,
+            alsoDispatchJsTouch = false,
+            iframeBounds = activeIframe
+        )
+        delay(240L)
+        rebindActiveIframe(webView)
+
         if (withArrowRightFallback) {
             val afterProbe = evaluateJsSuspend(webView, WdeDomExtractorJs.CONTENT_HASH_PROBE_JS)
             if (afterProbe.isNotBlank() && afterProbe == beforeProbe) {
-                // Thử JS TouchEvent/PointerEvent 6 bước + phím ArrowRight cho sách Canvas/SPA bắt sự kiện JS
-                evaluateJsSuspend(webView, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)
-                delay(280L)
+                // Dự phòng phím ArrowRight gốc Android + JS (không gửi JS touch giả gây xung đột)
                 dispatchArrowRightFallback(webView)
-                return@withContext "SWIPE_AND_ARROW_RIGHT"
+                delay(220L)
+                rebindActiveIframe(webView)
+                return@withContext "NATIVE_SWIPE_AND_ARROW_RIGHT"
             }
         }
-        "SWIPED_85_15"
+        "NATIVE_SWIPE_85_15"
     }
 
     /**
@@ -151,11 +274,13 @@ object WdePageTurnController {
      * (a) nút người dùng khóa thủ công (`customTarget`),
      * (b) link có số chương kế tiếp `Chương N + 1` hoặc số chương lớn nhất ở cuối trang,
      * (c) từ khóa chuyển chương ("Chương sau", "Chương tiếp", "Tiếp theo", "Next", "»", "→") gần đáy trang nhất.
+     * Sau khi bấm chuyển chương sẽ tự quét và gắn lại tham chiếu `<iframe>` mới nhất.
      */
     suspend fun performVerticalScrollNextChapter(
         webView: WebView,
         customTarget: WdeCustomNextTarget?
     ): String = withContext(Dispatchers.Main) {
+        rebindActiveIframe(webView)
         // Bước 1: Cuộn mượt xuống đáy khung đọc thực tế (window hoặc div overflow-y: auto/scroll)
         evaluateJsSuspend(webView, WdeDomExtractorJs.SMOOTH_SCROLL_TO_BOTTOM_JS)
         delay(420L)
@@ -166,13 +291,8 @@ object WdePageTurnController {
             val customObj = parseJsonObject(customRaw)
             val status = customObj?.optString("status").orEmpty()
             if (status == "CLICKED") {
-                val href = customObj?.optString("href").orEmpty()
-                if (href.startsWith("http://") || href.startsWith("https://")) {
-                    delay(260L)
-                    if (webView.url == customTarget.hrefSample || webView.progress == 100) {
-                        // Nếu click JS không tự điều hướng, đảm bảo URL vẫn mở được nếu cần
-                    }
-                }
+                delay(260L)
+                rebindActiveIframe(webView)
                 return@withContext "CUSTOM_TARGET_CLICKED"
             }
         }
@@ -182,6 +302,8 @@ object WdePageTurnController {
         val autoObj = parseJsonObject(autoRaw)
         val autoStatus = autoObj?.optString("status").orEmpty()
         if (autoStatus == "CLICKED") {
+            delay(240L)
+            rebindActiveIframe(webView)
             return@withContext autoObj?.optString("strategy").orEmpty().ifBlank { "AUTO_BOTTOM_CLICKED" }
         }
 
@@ -190,6 +312,8 @@ object WdePageTurnController {
         val legacyObj = parseJsonObject(legacyRaw)
         val legacyStatus = legacyObj?.optString("status").orEmpty()
         if (legacyStatus == "CLICKED_EL" || legacyStatus == "CHANGED_SELECT") {
+            delay(240L)
+            rebindActiveIframe(webView)
             return@withContext legacyStatus
         }
 
@@ -198,12 +322,12 @@ object WdePageTurnController {
 
     suspend fun performPageTurn(
         webView: WebView,
-        mode: WdePageTurnMode,
+        mode: WdeLivePageTurnMode,
         customTarget: WdeCustomNextTarget?
     ): String {
         return when (mode) {
-            WdePageTurnMode.HORIZONTAL_SWIPE -> performHorizontalSwipePageTurn(webView)
-            WdePageTurnMode.VERTICAL_SCROLL_NEXT -> performVerticalScrollNextChapter(webView, customTarget)
+            WdeLivePageTurnMode.HORIZONTAL_SWIPE -> performHorizontalSwipePageTurn(webView)
+            WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT -> performVerticalScrollNextChapter(webView, customTarget)
         }
     }
 

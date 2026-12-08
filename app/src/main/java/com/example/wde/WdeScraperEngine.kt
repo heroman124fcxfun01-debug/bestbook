@@ -2871,10 +2871,10 @@ object WdeScraperEngine {
                     when (turnMode) {
                         WdePageTurnMode.TAP_RIGHT_EDGE -> {
                             _state.update {
-                                it.copy(statusMessage = "Chạm cạnh phải chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
+                                it.copy(statusMessage = "Lướt phải → trái chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
                             }
-                            // Chạm đúng 1 điểm cố định ngang từ giữa sang sát mép phải (0.90, 0.50);
-                            // nếu nhịp trước bị khựng, thử thêm phím ArrowRight (lần 3) hoặc vuốt trái nhẹ (lần 4) để vượt điểm kẹt chuyển chương
+                            // Ưu tiên cử chỉ lướt mượt từ phải qua trái màn hình (hạn chế chạm nhầm quảng cáo/nút lạ);
+                            // nếu nhịp trước bị khựng, thử thêm phím ArrowRight (lần 2) hoặc chạm cạnh phải dự phòng (lần 3)
                             advanced = when (consecutiveNoAdvanceCount) {
                                 2 -> {
                                     evaluateJsSuspend(wv, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
@@ -2884,7 +2884,7 @@ object WdeScraperEngine {
                                         prevUrl = prevUrl,
                                         prevProbeHash = prevProbeHash,
                                         timeoutMs = 3_200L
-                                    ) || performRightEdgeTapAndWait(
+                                    ) || performRightToLeftSwipeAndWait(
                                         wv = wv,
                                         prevSeq = prevSeq,
                                         prevUrl = prevUrl,
@@ -2892,21 +2892,19 @@ object WdeScraperEngine {
                                     )
                                 }
                                 3 -> {
-                                    performLeftSwipe(wv)
-                                    waitForNavigationOrDomChange(
+                                    performRightEdgeTapAndWait(
                                         wv = wv,
                                         prevSeq = prevSeq,
                                         prevUrl = prevUrl,
-                                        prevProbeHash = prevProbeHash,
-                                        timeoutMs = 3_500L
-                                    ) || performRightEdgeTapAndWait(
+                                        prevProbeHash = prevProbeHash
+                                    ) || performRightToLeftSwipeAndWait(
                                         wv = wv,
                                         prevSeq = prevSeq,
                                         prevUrl = prevUrl,
                                         prevProbeHash = prevProbeHash
                                     )
                                 }
-                                else -> performRightEdgeTapAndWait(
+                                else -> performRightToLeftSwipeAndWait(
                                     wv = wv,
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
@@ -2914,7 +2912,7 @@ object WdeScraperEngine {
                                 )
                             }
                             if (advanced) {
-                                // Chờ nhẹ cho hiệu ứng lật trang ngang / tải AJAX hoàn tất hẳn trước khi đọc chữ và chạm nhịp tiếp theo
+                                // Chờ nhẹ cho hiệu ứng lật trang ngang / tải AJAX hoàn tất hẳn trước khi đọc chữ và lướt nhịp tiếp theo
                                 delay(280L)
                             }
                         }
@@ -3094,14 +3092,14 @@ object WdeScraperEngine {
                                 }
                             }
 
-                            // 3b. Ở chế độ AUTO: dự phòng chạm đúng 1 điểm cố định ngang từ tâm sang sát mép phải (0.90, 0.50)
+                            // 3b. Ở chế độ AUTO: dự phòng lướt từ phải qua trái màn hình để hạn chế bấm nhầm liên kết/quảng cáo
                             if (turnMode == WdePageTurnMode.AUTO &&
                                 !advanced && !nextDisabled && !customTargetDisabled && rightEdgeSafe && lastMainFrameError.isNullOrBlank()
                             ) {
                                 _state.update {
-                                    it.copy(statusMessage = "Đang chạm cạnh phải màn hình để chuyển trang…")
+                                    it.copy(statusMessage = "Đang lướt phải → trái để chuyển trang…")
                                 }
-                                advanced = performRightEdgeTapAndWait(
+                                advanced = performRightToLeftSwipeAndWait(
                                     wv = wv,
                                     prevSeq = prevSeq,
                                     prevUrl = prevUrl,
@@ -3629,29 +3627,82 @@ object WdeScraperEngine {
         }
     }
 
+    /**
+     * Thực hiện cử chỉ lướt mượt từ phải qua trái màn hình (86% -> 14% chiều rộng, 50% chiều cao)
+     * kèm dự phòng JS TouchEvent/PointerEvent khi WebView đang chạy ẩn dưới nền.
+     */
+    private suspend fun performRightToLeftSwipeAndWait(
+        wv: WebView,
+        prevSeq: Long,
+        prevUrl: String,
+        prevProbeHash: Int
+    ): Boolean {
+        performLeftSwipe(wv)
+        if (waitForNavigationOrDomChange(
+                wv = wv,
+                prevSeq = prevSeq,
+                prevUrl = prevUrl,
+                prevProbeHash = prevProbeHash,
+                timeoutMs = 3_200L
+            )
+        ) {
+            return true
+        }
+
+        // Dự phòng khi WebView đang chạy ẩn hoặc trang bắt sự kiện DOM TouchEvent/PointerEvent thuần
+        lastMainFrameError = null
+        evaluateJsSuspend(wv, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)
+        return waitForNavigationOrDomChange(
+            wv = wv,
+            prevSeq = prevSeq,
+            prevUrl = prevUrl,
+            prevProbeHash = prevProbeHash,
+            timeoutMs = 3_200L
+        )
+    }
+
     private suspend fun performLeftSwipe(wv: WebView) {
         val w = wv.width
         val h = wv.height
-        if (w < 80 || h < 80) return
-        val startX = w * 0.85f
-        val endX = w * 0.18f
-        val y = h * 0.50f
+        if (w < 80 || h < 80 || !wv.isAttachedToWindow) {
+            evaluateJsSuspend(wv, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)
+            return
+        }
+        val startX = w * 0.86f
+        val endX = w * 0.14f
+        val baseY = h * 0.50f
         val downTime = SystemClock.uptimeMillis()
-        val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, y, 0)
+        val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, baseY, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
         wv.dispatchTouchEvent(downEv)
         downEv.recycle()
 
-        val steps = 6
+        val steps = 12
         for (s in 1..steps) {
-            delay(28L)
-            val frac = s / steps.toFloat()
-            val curX = startX + (endX - startX) * frac
-            val moveEv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, curX, y, 0)
+            delay(16L)
+            val t = s / steps.toFloat()
+            // Nội suy ease-out tự nhiên giống ngón tay người thật lướt sang trang
+            val eased = 1f - (1f - t) * (1f - t)
+            val curX = startX + (endX - startX) * eased
+            val curY = baseY + kotlin.math.sin(t * Math.PI).toFloat() * 4f
+            val moveEv = MotionEvent.obtain(
+                downTime,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_MOVE,
+                curX,
+                curY,
+                0
+            ).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
             wv.dispatchTouchEvent(moveEv)
             moveEv.recycle()
         }
-        delay(20L)
-        val upEv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, endX, y, 0)
+        delay(18L)
+        val upEv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, endX, baseY, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
         wv.dispatchTouchEvent(upEv)
         upEv.recycle()
     }

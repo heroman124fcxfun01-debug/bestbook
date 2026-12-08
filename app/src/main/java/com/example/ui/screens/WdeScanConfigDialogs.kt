@@ -53,8 +53,8 @@ import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.SwipeLeft
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -1473,7 +1473,7 @@ private fun WdeScanConfigPanelContent(
                         testTag = "wde_turn_mode_auto"
                     )
                     WdeTurnModeCard(
-                        icon = Icons.Rounded.TouchApp,
+                        icon = Icons.Rounded.SwipeLeft,
                         mode = WdePageTurnMode.TAP_RIGHT_EDGE,
                         selected = selectedTurnMode == WdePageTurnMode.TAP_RIGHT_EDGE,
                         onClick = {

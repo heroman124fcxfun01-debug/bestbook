@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -206,7 +207,6 @@ import com.example.translation.ReaderTranslationStatus
 import com.example.ui.ActiveBookReaderState
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.components.AnimatedAudioPlayingBars
-import com.example.ui.components.AssistiveFloatingButton
 import com.example.ui.components.ComicImageReaderView
 import com.example.ui.components.DepthAntiquePaperSwatchBackdrop
 import com.example.ui.components.FakeBoldNativeParagraphText
@@ -649,8 +649,9 @@ fun BookReaderScreen(
             isTtsReadingModeActive = true
             playFromParagraph(paraIdx, charOffset = charOffsetInParagraph.coerceAtLeast(0))
         } else {
-            // Chạm ra vùng đọc sách bên ngoài khi các icon đang mở -> tự động ẩn các icon, giữ nguyên AssistiveTouch
-            hideControlsIfOpen()
+            if (!hideControlsIfOpen()) {
+                isControlsVisible = true
+            }
         }
     }
 
@@ -895,7 +896,9 @@ fun BookReaderScreen(
                         val verticalScrollStepPx = (verticalViewportHeightPx * 0.84f).coerceAtLeast(160f)
 
                         fun toggleVerticalChrome() {
-                            hideControlsIfOpen()
+                            if (!hideControlsIfOpen()) {
+                                isControlsVisible = true
+                            }
                         }
 
                         fun turnVerticalPrevPage() {
@@ -1569,7 +1572,9 @@ fun BookReaderScreen(
                         }
 
                         fun toggleCenterChrome() {
-                            hideControlsIfOpen()
+                            if (!hideControlsIfOpen()) {
+                                isControlsVisible = true
+                            }
                         }
 
                         val latestTurnPrev by rememberUpdatedState(::turnToPreviousPage)
@@ -2580,17 +2585,17 @@ fun BookReaderScreen(
             )
         }
 
-        // 4. Floating 3D Paper Popover for "+" (mở gọn ngay cạnh cột nút dọc bên phải, trên thanh phát nhạc)
+        // 4. Full-Width Half-Height Slide-Up Bottom Sheet for "+" (rộng toàn màn hình như cài đặt nghe, cao bằng 1/2 để thấy rõ chữ phía sau)
         AnimatedVisibility(
             visible = showAppearancePopover,
-            enter = fadeIn(tween(180)),
+            enter = fadeIn(tween(170)),
             exit = fadeOut(tween(140)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x38000000))
+                    .background(Color(0x14000000))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2600,61 +2605,69 @@ fun BookReaderScreen(
         }
         AnimatedVisibility(
             visible = showAppearancePopover,
-            enter = scaleIn(
-                initialScale = 0.86f,
-                transformOrigin = TransformOrigin(1f, 0.90f),
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f)
             ) + fadeIn(tween(160)),
-            exit = scaleOut(
-                targetScale = 0.90f,
-                transformOrigin = TransformOrigin(1f, 0.90f),
-                animationSpec = tween(140)
-            ) + fadeOut(tween(120)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(170)
+            ) + fadeOut(tween(130)),
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 90.dp, bottom = sideControlsBottomPadding, start = 16.dp)
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.42f)
+                .heightIn(min = 240.dp, max = 380.dp)
         ) {
-            IosReaderAppearancePopover(
-                prefs = readerPrefs,
-                customFonts = customFonts,
-                translationStatus = readerState.translationStatus,
-                detectedSourceLanguageName = readerState.detectedSourceLanguageName,
-                onSelectTranslationMode = onSelectTranslationMode,
-                onSelectFont = onSelectFont,
-                onSelectFontWeight = onSelectFontWeight,
-                onSetFontSize = onSetFontSize,
-                onDecreaseFont = { onAdjustFontSize(-1f) },
-                onIncreaseFont = { onAdjustFontSize(1f) },
-                onSelectScrollDirection = onSelectScrollDirection,
-                onSelectHorizontalPageEffect = onSelectHorizontalPageEffect,
-                onSetPageTurnSpeed = onSetPageTurnSpeed,
-                onResetPageTurnSpeed = onResetPageTurnSpeed,
-                onDecreaseMargin = { onAdjustPageMargin(-4f) },
-                onIncreaseMargin = { onAdjustPageMargin(4f) },
-                onSetTopMargin = onSetTopMargin,
-                onDecreaseTopMargin = { onAdjustTopMargin(-LibraryManager.STEP_TOP_MARGIN_DP) },
-                onIncreaseTopMargin = { onAdjustTopMargin(LibraryManager.STEP_TOP_MARGIN_DP) },
-                onSetBottomMargin = onSetBottomMargin,
-                onDecreaseBottomMargin = { onAdjustBottomMargin(-LibraryManager.STEP_BOTTOM_MARGIN_DP) },
-                onIncreaseBottomMargin = { onAdjustBottomMargin(LibraryManager.STEP_BOTTOM_MARGIN_DP) },
-                onDecreaseLineHeight = { onAdjustLineHeight(-0.1f) },
-                onIncreaseLineHeight = { onAdjustLineHeight(0.1f) },
-                onSetParagraphSpacing = onSetParagraphSpacing,
-                onDecreaseParagraphSpacing = { onAdjustParagraphSpacing(-LibraryManager.STEP_PARAGRAPH_SPACING_DP) },
-                onIncreaseParagraphSpacing = { onAdjustParagraphSpacing(LibraryManager.STEP_PARAGRAPH_SPACING_DP) },
-                onDecreaseLetterSpacing = { onAdjustLetterSpacing(-0.25f) },
-                onIncreaseLetterSpacing = { onAdjustLetterSpacing(0.25f) },
-                onSelectTheme = onSelectPaperTheme,
-                onImportCustomPaperBgClick = {
-                    customReaderBgPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                onClearCustomPaperBg = onClearCustomPaperBg,
-                onSetCustomPaperBgOverlayAlpha = onSetCustomPaperBgOverlayAlpha,
-                onSetCustomPaperBgOverlayDark = onSetCustomPaperBgOverlayDark
-            )
+            val currentDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = currentDensity.density,
+                    fontScale = currentDensity.fontScale.coerceAtMost(1.0f)
+                )
+            ) {
+                IosReaderAppearancePopover(
+                    prefs = readerPrefs,
+                    customFonts = customFonts,
+                    translationStatus = readerState.translationStatus,
+                    detectedSourceLanguageName = readerState.detectedSourceLanguageName,
+                    onSelectTranslationMode = onSelectTranslationMode,
+                    onSelectFont = onSelectFont,
+                    onSelectFontWeight = onSelectFontWeight,
+                    onSetFontSize = onSetFontSize,
+                    onDecreaseFont = { onAdjustFontSize(-1f) },
+                    onIncreaseFont = { onAdjustFontSize(1f) },
+                    onSelectScrollDirection = onSelectScrollDirection,
+                    onSelectHorizontalPageEffect = onSelectHorizontalPageEffect,
+                    onSetPageTurnSpeed = onSetPageTurnSpeed,
+                    onResetPageTurnSpeed = onResetPageTurnSpeed,
+                    onDecreaseMargin = { onAdjustPageMargin(-4f) },
+                    onIncreaseMargin = { onAdjustPageMargin(4f) },
+                    onSetTopMargin = onSetTopMargin,
+                    onDecreaseTopMargin = { onAdjustTopMargin(-LibraryManager.STEP_TOP_MARGIN_DP) },
+                    onIncreaseTopMargin = { onAdjustTopMargin(LibraryManager.STEP_TOP_MARGIN_DP) },
+                    onSetBottomMargin = onSetBottomMargin,
+                    onDecreaseBottomMargin = { onAdjustBottomMargin(-LibraryManager.STEP_BOTTOM_MARGIN_DP) },
+                    onIncreaseBottomMargin = { onAdjustBottomMargin(LibraryManager.STEP_BOTTOM_MARGIN_DP) },
+                    onDecreaseLineHeight = { onAdjustLineHeight(-0.1f) },
+                    onIncreaseLineHeight = { onAdjustLineHeight(0.1f) },
+                    onSetParagraphSpacing = onSetParagraphSpacing,
+                    onDecreaseParagraphSpacing = { onAdjustParagraphSpacing(-LibraryManager.STEP_PARAGRAPH_SPACING_DP) },
+                    onIncreaseParagraphSpacing = { onAdjustParagraphSpacing(LibraryManager.STEP_PARAGRAPH_SPACING_DP) },
+                    onDecreaseLetterSpacing = { onAdjustLetterSpacing(-0.25f) },
+                    onIncreaseLetterSpacing = { onAdjustLetterSpacing(0.25f) },
+                    onSelectTheme = onSelectPaperTheme,
+                    onImportCustomPaperBgClick = {
+                        customReaderBgPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onClearCustomPaperBg = onClearCustomPaperBg,
+                    onSetCustomPaperBgOverlayAlpha = onSetCustomPaperBgOverlayAlpha,
+                    onSetCustomPaperBgOverlayDark = onSetCustomPaperBgOverlayDark,
+                    onClose = { showAppearancePopover = false }
+                )
+            }
         }
 
         // 5. Expanded 4-Tab Navigation Sheet (Mục lục · Dấu trang · Ghi chú · Hình ảnh)
@@ -2751,26 +2764,6 @@ fun BookReaderScreen(
                     onClose = { showTocSheet = false }
                 )
             }
-        }
-
-        // 5b. Nút nổi điều khiển AssistiveTouch (Liquid Glass — Kính lỏng mờ) ở lớp trên cùng (zIndex cao nhất)
-        if (!showTocSheet) {
-            AssistiveFloatingButton(
-                isControlsVisible = isControlsVisible,
-                onClick = {
-                    val nextVisible = !isControlsVisible
-                    isControlsVisible = nextVisible
-                    if (!nextVisible) {
-                        isRightSettingsMenuExpanded = false
-                        showAppearancePopover = false
-                        showTopTranslatePopover = false
-                        showReaderSearchOverlay = false
-                    }
-                },
-                isDarkSurface = isDarkReaderPaper,
-                initialVerticalFraction = 0.62f,
-                testTagName = "reader_assistive_floating_button"
-            )
         }
     }
 
@@ -4434,7 +4427,9 @@ private fun ReaderPillVoicePickerSheetContent(
     }
 
     val itemBg = if (isDarkReaderPaper) Color(0xFF28282E) else neoSecondaryPaperColor()
-    val selectedBg = if (isDarkReaderPaper) IosBlue.copy(alpha = 0.24f) else IosBlue.copy(alpha = 0.14f)
+    val selectedBg = if (isDarkReaderPaper) Color(0xFF1F3354) else Color(0xFFE7F0FF)
+    val selectedTitleColor = if (isDarkReaderPaper) Color(0xFF93C5FD) else IosBlue
+    val selectedDescColor = if (isDarkReaderPaper) Color(0xFFD5E3FA) else Color(0xFF334155)
     val borderCol = if (isDarkReaderPaper) NeoInkDark else neoInkBorderColor()
     val shadowCol = if (isDarkReaderPaper) NeoShadowDark else neoHardShadowColor()
     val primaryInk = if (isDarkReaderPaper) Color(0xFFF4F1EA) else NeoInkLight
@@ -4443,9 +4438,9 @@ private fun ReaderPillVoicePickerSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("reader_pill_voice_picker_sheet"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -4454,122 +4449,109 @@ private fun ReaderPillVoicePickerSheetContent(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(IosBlue.copy(alpha = 0.16f))
-                        .border(1.dp, borderCol, CircleShape),
+                        .border(1.2.dp, borderCol, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RecordVoiceOver,
                         contentDescription = null,
                         tint = IosBlue,
-                        modifier = Modifier.size(10.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-                Column(
+                Text(
+                    text = "Thư viện giọng",
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 4.dp)
-                ) {
-                    Text(
-                        text = "Cài đặt giọng đọc",
-                        fontSize = 11.5.sp,
-                        lineHeight = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = primaryInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${ReaderVoiceProfile.entries.size} giọng • Hệ thống Offline",
-                        fontSize = 9.5.sp,
-                        lineHeight = 11.5.sp,
-                        color = secondaryInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                        .padding(end = 6.dp)
+                )
             }
             NeoBrutalistPressBox(
                 onClick = onClose,
                 isCircle = true,
-                shadowOffset = 1.2.dp,
+                shadowOffset = 1.5.dp,
                 pressDepth = 1.dp,
-                borderWidth = 1.dp,
+                borderWidth = 1.3.dp,
                 containerColor = itemBg,
                 borderColor = borderCol,
                 shadowColor = shadowCol,
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(32.dp)
                     .testTag("reader_pill_voice_picker_close")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Đóng cửa sổ chọn giọng",
                     tint = primaryInk,
-                    modifier = Modifier.size(11.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
 
-        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.20f))
+        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.22f))
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 360.dp)
+                .heightIn(max = 380.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ReaderVoiceProfile.entries.forEach { profile ->
                 val selected = profile == readerPrefs.voiceProfile
                 NeoBrutalistPressBox(
                     onClick = { onSelectNarratorVoice(profile) },
-                    cornerRadius = 9.dp,
-                    shadowOffset = if (selected) 2.dp else 1.4.dp,
+                    cornerRadius = 18.dp,
+                    shadowOffset = if (selected) 2.dp else 1.5.dp,
                     pressDepth = 1.dp,
-                    borderWidth = if (selected) 1.3.dp else 1.dp,
+                    borderWidth = if (selected) 1.6.dp else 1.2.dp,
                     containerColor = if (selected) selectedBg else itemBg,
                     borderColor = if (selected) IosBlue else borderCol,
                     shadowColor = shadowCol,
+                    contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 38.dp)
+                        .wrapContentWidth(Alignment.Start)
                         .testTag("pill_voice_option_${profile.storageKey}")
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(1.5.dp)
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 text = profile.displayName,
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (selected) IosBlue else primaryInk,
+                                color = if (selected) selectedTitleColor else primaryInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = if (profile.isMale) "Giọng Nam • TTS Offline" else "Giọng Nữ • TTS Offline",
-                                fontSize = 9.5.sp,
-                                lineHeight = 12.sp,
-                                color = secondaryInk,
+                                fontSize = 12.sp,
+                                lineHeight = 15.5.sp,
+                                color = if (selected) selectedDescColor else secondaryInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -4577,16 +4559,16 @@ private fun ReaderPillVoicePickerSheetContent(
                         if (selected) {
                             Box(
                                 modifier = Modifier
-                                    .size(18.dp)
+                                    .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(IosBlue.copy(alpha = 0.14f)),
+                                    .background(IosBlue),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Đang chọn",
-                                    tint = IosBlue,
-                                    modifier = Modifier.size(11.dp)
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -4644,9 +4626,10 @@ private fun IosReaderAppearancePopover(
     onImportCustomPaperBgClick: () -> Unit = {},
     onClearCustomPaperBg: () -> Unit = {},
     onSetCustomPaperBgOverlayAlpha: (Float) -> Unit = {},
-    onSetCustomPaperBgOverlayDark: (Boolean) -> Unit = {}
+    onSetCustomPaperBgOverlayDark: (Boolean) -> Unit = {},
+    onClose: () -> Unit = {}
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     val cardBg = neoPaperSurfaceColor()
     val trayBg = neoSecondaryPaperColor()
     val inkBorder = neoInkBorderColor()
@@ -4654,32 +4637,80 @@ private fun IosReaderAppearancePopover(
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Box(
+    Column(
         modifier = Modifier
-            .widthIn(max = 280.dp)
-            .fillMaxWidth()
-            .heightIn(max = 520.dp)
-            .padding(end = 4.dp, bottom = 4.dp)
-            .neoHardOffsetShadow(
-                cornerRadius = 16.dp,
-                offsetX = 4.dp,
-                offsetY = 4.dp,
-                shadowColor = hardShadow
-            )
-            .clip(shape)
+            .fillMaxSize()
+            .clip(sheetShape)
             .background(cardBg)
-            .border(1.5.dp, inkBorder, shape)
+            .border(1.5.dp, inkBorder, sheetShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {}
             )
+            .navigationBarsPadding()
             .testTag("reader_appearance_popover")
     ) {
+        // Thanh kéo (Drag handle) + tiêu đề gọn đồng bộ với Cài đặt nghe sách
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(38.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(inkBorder.copy(alpha = 0.35f))
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Cài đặt hiển thị",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = primaryInk,
+                maxLines = 1,
+                softWrap = true,
+                modifier = Modifier.weight(1f)
+            )
+            NeoBrutalistPressBox(
+                onClick = onClose,
+                isPill = true,
+                shadowOffset = 2.dp,
+                pressDepth = 1.4.dp,
+                borderWidth = 1.3.dp,
+                containerColor = trayBg,
+                borderColor = inkBorder,
+                shadowColor = hardShadow,
+                modifier = Modifier
+                    .size(30.dp)
+                    .testTag("reader_appearance_sheet_close")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Đóng cài đặt hiển thị",
+                    tint = primaryInk,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+        HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
+
         Column(
             modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // 0. Chọn Font chữ (Mở khung danh sách cuộn dọc độc lập mượt mà qua toàn bộ font)

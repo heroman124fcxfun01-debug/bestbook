@@ -146,6 +146,7 @@ class BookAudioPlaybackService : Service() {
     private var isPlaying = false
     private var isForegroundActive = false
     private var isPreviewingAmbient = false
+    private var isSessionPausedWithAmbient = false
 
     // Trạng thái nghe thử dạng công tắc (bấm 1 lần nghe, bấm lần 2 tắt ngay)
     private var isPreviewingVoice = false
@@ -281,7 +282,7 @@ class BookAudioPlaybackService : Service() {
 
                 ACTION_TOGGLE_PLAY_PAUSE -> {
                     if (isPlaying) {
-                        pausePlayback()
+                        pausePlayback(keepAmbientOnPause = true)
                     } else {
                         val bookId = intent.getStringExtra(EXTRA_BOOK_ID) ?: activeBookId
                         if (bookId != null) {
@@ -313,7 +314,7 @@ class BookAudioPlaybackService : Service() {
                     }
                 }
 
-                ACTION_PAUSE -> pausePlayback()
+                ACTION_PAUSE -> pausePlayback(keepAmbientOnPause = true)
                 ACTION_PREV_PARAGRAPH -> stepParagraph(-1)
                 ACTION_NEXT_PARAGRAPH -> stepParagraph(+1)
                 ACTION_SYNC_SETTINGS -> reloadSettingsAndRefreshActiveAudio()
@@ -1844,7 +1845,7 @@ class BookAudioPlaybackService : Service() {
         }
     }
 
-    private fun pausePlayback() {
+    private fun pausePlayback(keepAmbientOnPause: Boolean = false) {
         mainHandler.removeCallbacksAndMessages(null)
         translationPrepareJob?.cancel()
         translationPrefetchJob?.cancel()
@@ -1852,6 +1853,10 @@ class BookAudioPlaybackService : Service() {
         activeParagraphGeneration += 1L
         isPlaying = false
         isSynthesizingAi = false
+        isSessionPausedWithAmbient = keepAmbientOnPause &&
+            activeBookId != null &&
+            activePrefs.autoPlayAmbientWithAudio &&
+            activePrefs.isAnyAmbientActive
         paragraphFinalUtteranceId = ""
         runCatching { ttsEngine?.stop() }
         if (::vieNeuPlayer.isInitialized) {
@@ -1989,6 +1994,7 @@ class BookAudioPlaybackService : Service() {
                     vieNeuPlayer.stop()
                 }
             }
+            ambientEngine.setVoiceDucking(isPlaying || isPreviewingVoice)
             if (publish) publishState()
         }
     }
@@ -2239,20 +2245,30 @@ class BookAudioPlaybackService : Service() {
         }
         val track = activePrefs.ambientSound
         val volume = activePrefs.ambientVolume
-        val shouldPlayForBook = isPlaying && activePrefs.autoPlayAmbientWithAudio
+        if (isPlaying) {
+            isSessionPausedWithAmbient = false
+        }
+        val voiceSpeaking = isPlaying || isPreviewingVoice
+        val shouldPlayForBook = (isPlaying || isSessionPausedWithAmbient) && activePrefs.autoPlayAmbientWithAudio
         if (shouldPlayForBook || isPreviewingAmbient) {
             when {
                 !customPath.isNullOrBlank() -> {
-                    ambientEngine.startCustomFile(customPath, volume)
+                    ambientEngine.startCustomFile(customPath, volume, voiceSpeaking = voiceSpeaking)
                     ambientEngine.updateVolume(volume)
+                    ambientEngine.setVoiceDucking(voiceSpeaking)
                 }
                 track != AmbientSoundTrack.NONE -> {
-                    ambientEngine.start(track, volume)
+                    ambientEngine.start(track, volume, voiceSpeaking = voiceSpeaking)
                     ambientEngine.updateVolume(volume)
+                    ambientEngine.setVoiceDucking(voiceSpeaking)
                 }
-                else -> ambientEngine.stop()
+                else -> {
+                    isSessionPausedWithAmbient = false
+                    ambientEngine.stop()
+                }
             }
         } else {
+            isSessionPausedWithAmbient = false
             ambientEngine.stop()
         }
     }
@@ -2537,6 +2553,7 @@ class BookAudioPlaybackService : Service() {
     }
 
     private fun publishState() {
+        ambientEngine.setVoiceDucking(isPlaying || isPreviewingVoice)
         val activeRate = if (activePrefs.advancedCustomEnabled) {
             activePrefs.customSpeechRate
         } else {
@@ -2600,6 +2617,7 @@ class BookAudioPlaybackService : Service() {
         activeParagraphGeneration += 1L
         isPlaying = false
         isPreviewingAmbient = false
+        isSessionPausedWithAmbient = false
         paragraphFinalUtteranceId = ""
         speakingSentenceIndex = -1
         speakingSentenceText = ""
@@ -2674,7 +2692,7 @@ class BookAudioPlaybackService : Service() {
 
                         override fun onPause() {
                             if (isPlaying) {
-                                pausePlayback()
+                                pausePlayback(keepAmbientOnPause = true)
                             }
                         }
 

@@ -1024,14 +1024,15 @@ private fun EpubCleanNavHost(
                                 )
                             },
                             onClearPickedEditCoverUri = { pickedLibraryEditCoverUri = null },
-                            onSaveBookEdit = { bookId, title, author, genre, template, customCoverUri ->
+                            onSaveBookEdit = { bookId, title, author, genre, template, customCoverUri, coverAccentColor ->
                                 libraryViewModel.updateBookMetadataAndCover(
                                     bookId = bookId,
                                     newTitle = title,
                                     newAuthor = author,
                                     newGenre = genre,
                                     selectedTemplate = template,
-                                    customCoverUri = customCoverUri
+                                    customCoverUri = customCoverUri,
+                                    coverAccentColor = coverAccentColor
                                 )
                                 pickedLibraryEditCoverUri = null
                             },

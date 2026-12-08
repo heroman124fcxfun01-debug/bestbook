@@ -995,6 +995,93 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
+     * Mô phỏng cử chỉ lướt ngón tay mượt từ phải qua trái (86% -> 14% chiều rộng, 50% chiều cao)
+     * bằng TouchEvent + PointerEvent DOM cho các web đọc sách lật trang kể cả khi chạy ẩn.
+     */
+    val SWIPE_RIGHT_TO_LEFT_JS: String = """
+        (function() {
+          try {
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
+            var startX = Math.round(vw * 0.86);
+            var endX = Math.round(vw * 0.14);
+            var y = Math.round(vh * 0.50);
+            var target = document.elementFromPoint(Math.round(vw * 0.50), y) || document.body;
+            if (!target) return 'NO_TARGET';
+            function makeTouch(x) {
+              try {
+                if (typeof Touch === 'function') {
+                  return new Touch({
+                    identifier: 1,
+                    target: target,
+                    clientX: x,
+                    clientY: y,
+                    pageX: x,
+                    pageY: y,
+                    screenX: x,
+                    screenY: y,
+                    radiusX: 10,
+                    radiusY: 10,
+                    force: 0.6
+                  });
+                }
+              } catch (e) {}
+              return null;
+            }
+            var steps = 6;
+            var startTouch = makeTouch(startX);
+            try {
+              target.dispatchEvent(new PointerEvent('pointerdown', {
+                bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
+                clientX: startX, clientY: y, screenX: startX, screenY: y, buttons: 1
+              }));
+            } catch (e) {}
+            if (startTouch) {
+              try {
+                target.dispatchEvent(new TouchEvent('touchstart', {
+                  bubbles: true, cancelable: true, touches: [startTouch], targetTouches: [startTouch], changedTouches: [startTouch]
+                }));
+              } catch (e) {}
+            }
+            for (var i = 1; i <= steps; i++) {
+              var curX = Math.round(startX + (endX - startX) * (i / steps));
+              try {
+                target.dispatchEvent(new PointerEvent('pointermove', {
+                  bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
+                  clientX: curX, clientY: y, screenX: curX, screenY: y, buttons: 1
+                }));
+              } catch (e) {}
+              var moveTouch = makeTouch(curX);
+              if (moveTouch) {
+                try {
+                  target.dispatchEvent(new TouchEvent('touchmove', {
+                    bubbles: true, cancelable: true, touches: [moveTouch], targetTouches: [moveTouch], changedTouches: [moveTouch]
+                  }));
+                } catch (e) {}
+              }
+            }
+            var endTouch = makeTouch(endX);
+            if (endTouch) {
+              try {
+                target.dispatchEvent(new TouchEvent('touchend', {
+                  bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [endTouch]
+                }));
+              } catch (e) {}
+            }
+            try {
+              target.dispatchEvent(new PointerEvent('pointerup', {
+                bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
+                clientX: endX, clientY: y, screenX: endX, screenY: y, buttons: 0
+              }));
+            } catch (e) {}
+            return 'SWIPED_RTL_JS';
+          } catch (e) {
+            return 'ERROR';
+          }
+        })();
+    """.trimIndent()
+
+    /**
      * Dự phòng gửi phím mũi tên phải (ArrowRight) — rất nhiều trang truyện hỗ trợ phím tắt `→` để sang chương sau.
      */
     val PRESS_ARROW_RIGHT_JS: String = """

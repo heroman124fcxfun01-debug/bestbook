@@ -1547,7 +1547,7 @@ class LibraryManager(
             generatedCoverBitmap != null -> {
                 runCatching {
                     FileOutputStream(newCoverFile).use { out ->
-                        generatedCoverBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                        generatedCoverBitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
                     }
                     newCoverFile.takeIf { it.isFile && it.length() > 0L }?.absolutePath
                 }.getOrNull()
@@ -3201,23 +3201,123 @@ class LibraryManager(
             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+            // Chỉ giảm tỷ lệ lũy thừa 2 khi vẫn lớn hơn gấp đôi kích thước mục tiêu để không bao giờ làm mờ bìa
             var sample = 1
-            while (bounds.outWidth / sample > COVER_THUMB_MAX_PX ||
-                bounds.outHeight / sample > COVER_THUMB_MAX_PX
+            while (bounds.outWidth / (sample * 2) >= COVER_THUMB_MAX_PX &&
+                bounds.outHeight / (sample * 2) >= COVER_THUMB_MAX_PX
             ) {
                 sample *= 2
             }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inScaled = false
+            }
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
                 ?: return null
+            val longest = maxOf(decoded.width, decoded.height)
+            val finalBmp = if (longest > COVER_THUMB_MAX_PX) {
+                val scale = COVER_THUMB_MAX_PX.toFloat() / longest.toFloat()
+                val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
             try {
                 destFile.parentFile?.mkdirs()
                 FileOutputStream(destFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
                 }
                 destFile.absolutePath
             } finally {
-                bmp.recycle()
+                finalBmp.recycle()
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Tự động nâng cấp sắc nét một lần cho các bìa sách cũ trước đây từng bị nén nhỏ (<= 340px)
+     * bằng cách trích xuất lại ảnh bìa độ phân giải cao từ tệp `source.epub` hoặc `source.pdf` gốc.
+     */
+    @Synchronized
+    fun upgradeLegacyLowResCovers(): List<LibraryBook>? {
+        val (books, collections) = loadLibraryIndex()
+        var anyUpgraded = false
+        val upgradedBooks = books.map { book ->
+            val currentPath = book.coverPath ?: return@map book
+            val currentFile = File(currentPath)
+            if (!currentFile.isFile || currentFile.name != COVER_FILE_NAME) return@map book
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(currentFile.absolutePath, bounds)
+            val maxEdge = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxEdge <= 0 || maxEdge > 360) return@map book
+
+            val bookDir = File(booksRootDir, book.id)
+            val newCoverFile = File(bookDir, "cover_hd_${System.currentTimeMillis()}.jpg")
+            val sourceEpub = File(bookDir, SOURCE_EPUB_FILE_NAME)
+            val sourcePdf = File(bookDir, SOURCE_PDF_FILE_NAME)
+
+            val savedHdPath: String? = when {
+                sourceEpub.isFile -> {
+                    extractCoverBytesFromEpubArchive(sourceEpub)?.let { raw ->
+                        saveCompressedCoverBytes(raw, newCoverFile)
+                    }
+                }
+                sourcePdf.isFile -> {
+                    renderPdfFirstPageCover(sourcePdf, newCoverFile)
+                }
+                else -> null
+            }
+
+            if (!savedHdPath.isNullOrBlank()) {
+                val newBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(savedHdPath, newBounds)
+                val newMaxEdge = maxOf(newBounds.outWidth, newBounds.outHeight)
+                if (newMaxEdge > maxEdge + 40) {
+                    runCatching { currentFile.delete() }
+                    anyUpgraded = true
+                    book.copy(coverPath = savedHdPath)
+                } else {
+                    runCatching { File(savedHdPath).delete() }
+                    book
+                }
+            } else {
+                book
+            }
+        }
+        if (anyUpgraded) {
+            saveLibraryIndex(upgradedBooks, collections)
+            return sortAllBooks(upgradedBooks)
+        }
+        return null
+    }
+
+    private fun extractCoverBytesFromEpubArchive(epubFile: File): ByteArray? {
+        return runCatching {
+            java.util.zip.ZipFile(epubFile).use { zip ->
+                val entries = zip.entries().toList().filter { !it.isDirectory }
+                val imageEntries = entries.filter { entry ->
+                    val lower = entry.name.lowercase()
+                    lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                        lower.endsWith(".png") || lower.endsWith(".webp")
+                }
+                if (imageEntries.isEmpty()) return@use null
+
+                // Ưu tiên ảnh có tên chứa "cover", nếu không lấy ảnh lớn nhất trong thư mục đầu sách
+                val preferred = imageEntries
+                    .filter { it.name.substringAfterLast('/').lowercase().contains("cover") }
+                    .maxByOrNull { it.size }
+                    ?: imageEntries.firstOrNull { entry ->
+                        entry.name.lowercase().contains("cover")
+                    }
+                    ?: imageEntries.maxByOrNull { it.size }
+                    ?: return@use null
+
+                zip.getInputStream(preferred).use { it.readBytes() }
             }
         }.getOrNull()
     }
@@ -3228,16 +3328,16 @@ class LibraryManager(
                 PdfRenderer(pfd).use { renderer ->
                     if (renderer.pageCount <= 0) return null
                     renderer.openPage(0).use { page ->
-                        val targetW = 200
+                        val targetW = 840
                         val aspect = if (page.width > 0) page.height.toFloat() / page.width.toFloat() else 1.45f
-                        val targetH = (targetW * aspect).toInt().coerceIn(220, 340)
+                        val targetH = (targetW * aspect).toInt().coerceIn(880, 1280)
                         val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         try {
                             Canvas(bmp).drawColor(Color.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             destFile.parentFile?.mkdirs()
                             FileOutputStream(destFile).use { out ->
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
                             }
                             destFile.absolutePath
                         } finally {
@@ -3298,7 +3398,7 @@ class LibraryManager(
         private const val CUSTOM_FONTS_INDEX_FILE = "fonts_index.json"
         private const val CUSTOM_AMBIENT_SUBDIR = "custom_ambient"
         private const val CUSTOM_AMBIENT_INDEX_FILE = "ambient_index.json"
-        private const val COVER_THUMB_MAX_PX = 240
+        private const val COVER_THUMB_MAX_PX = 1080
 
         private const val PREFS_NAME = "epub_clean_book_reader_prefs"
         private const val KEY_FONT_SIZE = "reader_font_size_sp"

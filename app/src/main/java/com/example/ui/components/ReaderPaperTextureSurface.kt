@@ -26,8 +26,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -357,12 +355,59 @@ object ReaderPaperTextureCache {
     }
 
     /**
-     * Vẽ mẫu gạch vân giấy khô 256×256 liền mạch trực tiếp trên `IntArray` theo đúng loại giấy vật lý.
-     * Thời gian tạo < 12ms/mẫu trên `Dispatchers.Default`, hoàn toàn khô ráo không có đốm tròn hay vệt mưa.
+     * Vẽ mẫu gạch vân giấy khô liền mạch trực tiếp trên `IntArray` theo đúng loại giấy vật lý.
+     * Sử dụng ô 320×320 cho 3 nền giấy cũ / sách tuổi / sách cổ để tránh lặp vân nhân tạo trên màn hình độ phân giải cao.
      */
+    private fun blendOrganicMicroFibers(
+        pixels: IntArray,
+        size: Int,
+        fiberCount: Int,
+        seedBase: Int,
+        minLen: Float,
+        maxLen: Float,
+        lightShift: Float,
+        darkShift: Float,
+        horizontalBias: Boolean = false
+    ) {
+        val twoPi = (2.0 * PI).toFloat()
+        for (i in 0 until fiberCount) {
+            val startX = hash2i(i, 1, seedBase) * size
+            val startY = hash2i(i, 2, seedBase + 13) * size
+            val angle = if (horizontalBias) {
+                (hash2i(i, 3, seedBase + 29) - 0.5f) * 0.72f + if (i % 2 == 0) 0f else PI.toFloat()
+            } else {
+                hash2i(i, 3, seedBase + 29) * twoPi
+            }
+            val length = minLen + hash2i(i, 4, seedBase + 47) * (maxLen - minLen)
+            val curve = (hash2i(i, 5, seedBase + 61) - 0.5f) * 1.15f
+            val isLightFiber = (i % 3) != 0
+            val steps = (length * 1.5f).roundToInt().coerceAtLeast(10)
+            val invSteps = 1f / steps.toFloat()
+            for (s in 0..steps) {
+                val t = s * invSteps
+                val curAng = angle + sin(t * PI.toFloat()) * curve
+                val px = ((startX + cos(curAng) * length * t).roundToInt() % size + size) % size
+                val py = ((startY + sin(curAng) * length * t).roundToInt() % size + size) % size
+                val edgeFade = sin(t * PI.toFloat())
+                val idx = py * size + px
+                val c = pixels[idx]
+                val cr = (c ushr 16) and 0xFF
+                val cg = (c ushr 8) and 0xFF
+                val cb = c and 0xFF
+                val shift = if (isLightFiber) lightShift * edgeFade else -darkShift * edgeFade
+                pixels[idx] = packPaperRgb(cr, cg, cb, shift * 0.94f, shift * 0.98f, shift * 1.10f)
+            }
+        }
+    }
+
     private fun renderSeamlessDryPaperTile(theme: ReaderPaperTheme): ImageBitmap {
         val palette = resolvePalette(theme)
-        val size = 256
+        val size = when (palette.textureKind) {
+            ReaderPaperTextureKind.OLD_NOVEL_LAID,
+            ReaderPaperTextureKind.AGED_COTTON_RAG,
+            ReaderPaperTextureKind.MARBLED_VELLUM -> 320
+            else -> 256
+        }
         val pixels = IntArray(size * size)
         val baseR = (palette.bgColor.red * 255f).roundToInt()
         val baseG = (palette.bgColor.green * 255f).roundToInt()
@@ -391,28 +436,39 @@ object ReaderPaperTextureCache {
             }
 
             ReaderPaperTextureKind.OLD_NOVEL_LAID -> {
-                // Giấy cũ ngoài đời thật: khuôn lưới giấy laid-paper sọc ngang rất tinh + vết ố khô đều + chấm bột gỗ 1px
-                val twoPi = (2.0 * PI).toFloat()
+                // Giấy cũ ngoài đời thật: bột giấy tiểu thuyết tự nhiên ngả ấm dịu, thớ giấy ngang rất khẽ, hạt bột gỗ siêu mịn không che chữ
                 for (y in 0 until size) {
                     val v = y * invSize
                     val rowOff = y * size
-                    val laidWire = sin(v * 32f * twoPi) * 0.55f + sin(v * 64f * twoPi + 0.7f) * 0.25f
-                    val rowFiber = (periodicValueNoise(0.25f, v, 48, 307) - 0.5f)
+                    val subtlePulpBand = (periodicValueNoise(0.15f, v, 32, 307) - 0.5f) * 2.4f
                     for (x in 0 until size) {
                         val u = x * invSize
-                        val ageCloud = periodicFbm(u, v, basePeriod = 3, octaves = 4, seed = 313) - 0.5f
-                        val chainPos = (u * 4f) % 1f
-                        val chainLine = if (chainPos < 0.014f || chainPos > 0.986f) -0.8f else 0f
-                        val dryGrain = (hash2i(x, y, 353) - 0.5f) * 0.7f +
-                            (periodicValueNoise(u, v, 48, 389) - 0.5f) * 0.5f
-                        val pulpHash = hash2i(x, y, 401)
-                        val woodPulpFleck = if (pulpHash > 0.992f) -15f * ((pulpHash - 0.992f) / 0.008f) else 0f
-
-                        val lum = ageCloud * 20f + laidWire * 2.8f + rowFiber * 4.0f + chainLine * 3.0f +
-                            dryGrain * 8.5f + woodPulpFleck
-                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.92f, lum * 0.98f, lum * 1.16f)
+                        val warmCloud = (periodicFbm(u, v, basePeriod = 3, octaves = 4, seed = 313) - 0.5f) * 9.5f
+                        val finePulp = (periodicFbm(u, v, basePeriod = 12, octaves = 3, seed = 337) - 0.5f) * 4.2f
+                        val horizontalGrain = (periodicValueNoise(u * 0.25f, v, 40, 349) - 0.5f) * 2.2f
+                        val paperTooth = (periodicValueNoise(u, v, 72, 389) - 0.5f) * 3.0f +
+                            (hash2i(x, y, 353) - 0.5f) * 3.2f
+                        val speckHash = hash2i(x, y, 401)
+                        val organicFleck = when {
+                            speckHash > 0.9965f -> -5.8f * ((speckHash - 0.9965f) / 0.0035f)
+                            speckHash < 0.0040f -> +3.2f
+                            else -> 0f
+                        }
+                        val lum = warmCloud + finePulp + subtlePulpBand + horizontalGrain + paperTooth + organicFleck
+                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.95f, lum * 0.99f, lum * 1.11f)
                     }
                 }
+                blendOrganicMicroFibers(
+                    pixels = pixels,
+                    size = size,
+                    fiberCount = 34,
+                    seedBase = 419,
+                    minLen = 9f,
+                    maxLen = 22f,
+                    lightShift = 3.2f,
+                    darkShift = 4.2f,
+                    horizontalBias = true
+                )
             }
 
             ReaderPaperTextureKind.STONE_PEBBLE_MATTE -> {
@@ -442,44 +498,76 @@ object ReaderPaperTextureCache {
             }
 
             ReaderPaperTextureKind.AGED_COTTON_RAG -> {
-                // Sách tuổi: giấy bông dệt thô cổ + vân ố vàng đất sâu mềm mại theo tuổi giấy
-                val twoPi = (2.0 * PI).toFloat()
+                // Sách tuổi thật tự nhiên: giấy sợi bông ngả vàng ấm êm dịu theo thời gian, loang màu rất khẽ & xơ bông mảnh mềm, tuyệt đối không chấm đậm gây rối chữ
                 for (y in 0 until size) {
                     val v = y * invSize
                     val rowOff = y * size
-                    val weft = sin(v * 64f * twoPi) * 0.45f
                     for (x in 0 until size) {
                         val u = x * invSize
-                        val warp = sin(u * 64f * twoPi + 0.5f) * 0.45f
-                        val ragWeave = (warp + weft) * 2.6f
-                        val patina = periodicFbm(u, v, basePeriod = 3, octaves = 4, seed = 701) - 0.5f
-                        val foxNoise = periodicFbm(u, v, basePeriod = 7, octaves = 3, seed = 733)
-                        val dryFoxing = if (foxNoise > 0.64f) -(foxNoise - 0.64f) * 28f else 0f
-                        val micro = (hash2i(x, y, 757) - 0.5f) * 7.5f
-                        val lum = patina * 21f + dryFoxing + ragWeave + micro
-                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.90f, lum * 1.00f, lum * 1.22f)
+                        val macroPatina = (periodicFbm(u, v, basePeriod = 2, octaves = 4, seed = 701) - 0.5f) * 10.5f
+                        val midTone = (periodicFbm(u, v, basePeriod = 7, octaves = 3, seed = 733) - 0.5f) * 5.2f
+                        // Vết ố thời gian siêu nhẹ, chuyển biên mượt như giấy lưu trữ thật
+                        val ageRaw = periodicFbm(u, v, basePeriod = 5, octaves = 3, seed = 743)
+                        val gentleAging = if (ageRaw > 0.62f) {
+                            val t = ((ageRaw - 0.62f) / 0.38f).coerceIn(0f, 1f)
+                            -(t * t) * 7.2f
+                        } else {
+                            0f
+                        }
+                        val cottonTooth = (periodicValueNoise(u, v, 64, 751) - 0.5f) * 3.4f +
+                            (hash2i(x, y, 757) - 0.5f) * 3.4f
+                        val speckHash = hash2i(x, y, 769)
+                        val softFleck = if (speckHash > 0.997f) -5.0f else 0f
+
+                        val lum = macroPatina + midTone + gentleAging + cottonTooth + softFleck
+                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.93f, lum * 0.99f, lum * 1.15f)
                     }
                 }
+                blendOrganicMicroFibers(
+                    pixels = pixels,
+                    size = size,
+                    fiberCount = 44,
+                    seedBase = 787,
+                    minLen = 10f,
+                    maxLen = 24f,
+                    lightShift = 3.0f,
+                    darkShift = 4.0f,
+                    horizontalBias = false
+                )
             }
 
             ReaderPaperTextureKind.MARBLED_VELLUM -> {
-                // Giấy sách cổ (vellum khô): mây loang hữu cơ uốn lượn mềm mượt + bề mặt da lì mịn màng
+                // Giấy sách cổ (giấy da vellum tự nhiên): vân mây hữu cơ mềm mượt rất dịu, bề mặt lì nhung khô ráo, giữ độ tương phản chữ sắc nét
                 for (y in 0 until size) {
                     val v = y * invSize
                     val rowOff = y * size
                     for (x in 0 until size) {
                         val u = x * invSize
-                        val warpX = (periodicFbm(u, v, 3, 3, 809) - 0.5f) * 0.22f
-                        val warpY = (periodicFbm(u, v, 3, 3, 827) - 0.5f) * 0.22f
+                        val warpX = (periodicFbm(u, v, 2, 3, 809) - 0.5f) * 0.14f
+                        val warpY = (periodicFbm(u, v, 2, 3, 827) - 0.5f) * 0.14f
                         val wu = ((u + warpX) % 1f + 1f) % 1f
                         val wv = ((v + warpY) % 1f + 1f) % 1f
-                        val marble = periodicFbm(wu, wv, basePeriod = 4, octaves = 4, seed = 853) - 0.5f
-                        val suede = (periodicValueNoise(u, v, 56, 877) - 0.5f) * 6.5f +
-                            (hash2i(x, y, 887) - 0.5f) * 4.5f
-                        val lum = marble * 24f + suede
-                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.92f, lum * 0.98f, lum * 1.15f)
+                        val vellumCloud = (periodicFbm(wu, wv, basePeriod = 3, octaves = 4, seed = 853) - 0.5f) * 11.0f
+                        // Gân giấy cổ siêu mờ hòa quyện vào thớ giấy
+                        val ridge = abs(periodicValueNoise(wu, wv, 10, 863) - 0.5f) * 2f
+                        val whisperCrease = ((1f - ridge) * (1f - ridge) * (1f - ridge) - 0.10f) * -3.4f
+                        val suedeTooth = (periodicValueNoise(u, v, 64, 877) - 0.5f) * 3.0f +
+                            (hash2i(x, y, 887) - 0.5f) * 2.8f
+                        val lum = vellumCloud + whisperCrease + suedeTooth
+                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.94f, lum * 0.99f, lum * 1.13f)
                     }
                 }
+                blendOrganicMicroFibers(
+                    pixels = pixels,
+                    size = size,
+                    fiberCount = 26,
+                    seedBase = 893,
+                    minLen = 11f,
+                    maxLen = 26f,
+                    lightShift = 2.8f,
+                    darkShift = 3.5f,
+                    horizontalBias = false
+                )
             }
 
             ReaderPaperTextureKind.MULBERRY_DO_PAPER -> {
@@ -700,18 +788,18 @@ object ReaderPaperTextureCache {
             edgeShadeAlpha = 0.085f
         )
         ReaderPaperTheme.OLD_BOOK_PAPER -> ReaderPaperPalette(
-            bgColor = Color(0xFFE4D5B7),         // Sách giấy cũ (giấy khuôn lưới laid-paper ngoài đời thật)
+            bgColor = Color(0xFFE7DAC0),         // Sách giấy cũ (bột giấy tiểu thuyết tự nhiên ngả ấm dịu)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x2EAE9368),
+            vignetteColor = Color(0x24AE9368),
             isDark = false,
             hasProceduralGrain = true,
-            midColor = Color(0xFFDECDAC),
-            edgeColor = Color(0xFFD0BA94),
-            cornerColor = Color(0xFFC0A67C),
+            midColor = Color(0xFFE1D2B4),
+            edgeColor = Color(0xFFD5C29F),
+            cornerColor = Color(0xFFC6B089),
             textureKind = ReaderPaperTextureKind.OLD_NOVEL_LAID,
             pageTextureAlpha = 1f,
             swatchTextureAlpha = 1f,
-            edgeShadeAlpha = 0.11f
+            edgeShadeAlpha = 0.085f
         )
         ReaderPaperTheme.YELLOWED_BOOK_PAPER -> ReaderPaperPalette(
             bgColor = Color(0xFFECE2CA),         // Sách ngả vàng (giấy in tiểu thuyết không tráng phủ)
@@ -728,18 +816,18 @@ object ReaderPaperTextureCache {
             edgeShadeAlpha = 0.07f
         )
         ReaderPaperTheme.AGED_BOOK_PAPER -> ReaderPaperPalette(
-            bgColor = Color(0xFFD9BF8F),         // Sách tuổi (giấy bông cổ dệt chéo ố vàng đất sâu)
+            bgColor = Color(0xFFDFC99E),         // Sách tuổi (giấy sợi bông lưu trữ ngả vàng ấm tự nhiên)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x32A6854C),
+            vignetteColor = Color(0x28A6854C),
             isDark = false,
             hasProceduralGrain = true,
-            midColor = Color(0xFFD2B581),
-            edgeColor = Color(0xFFC3A26A),
-            cornerColor = Color(0xFFB18D52),
+            midColor = Color(0xFFD8BF90),
+            edgeColor = Color(0xFFCCAF7C),
+            cornerColor = Color(0xFFBC9B65),
             textureKind = ReaderPaperTextureKind.AGED_COTTON_RAG,
             pageTextureAlpha = 1f,
             swatchTextureAlpha = 1f,
-            edgeShadeAlpha = 0.12f
+            edgeShadeAlpha = 0.095f
         )
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> ReaderPaperPalette(
             bgColor = Color(0xFFF4EFE2),         // Sách dâu tằm (giấy dó thủ công ngà sáng + sợi tơ mảnh)
@@ -756,18 +844,18 @@ object ReaderPaperTextureCache {
             edgeShadeAlpha = 0.065f
         )
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> ReaderPaperPalette(
-            bgColor = Color(0xFFE0C99E),         // Giấy sách cổ (vellum khô loang vân mây mịn lì)
+            bgColor = Color(0xFFE4D1AA),         // Giấy sách cổ (vellum khô mịn lì, vân mây dịu tự nhiên)
             inkColor = DeepEspressoInk,
-            vignetteColor = Color(0x30A88550),
+            vignetteColor = Color(0x26A88550),
             isDark = false,
             hasProceduralGrain = true,
-            midColor = Color(0xFFD9BF90),
-            edgeColor = Color(0xFFC9AA77),
-            cornerColor = Color(0xFFB7945F),
+            midColor = Color(0xFFDDC79C),
+            edgeColor = Color(0xFFD0B686),
+            cornerColor = Color(0xFFC0A16F),
             textureKind = ReaderPaperTextureKind.MARBLED_VELLUM,
             pageTextureAlpha = 1f,
             swatchTextureAlpha = 1f,
-            edgeShadeAlpha = 0.11f
+            edgeShadeAlpha = 0.09f
         )
         ReaderPaperTheme.CUSTOM_IMAGE -> ReaderPaperPalette(
             bgColor = DepthPaperCenter,

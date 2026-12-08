@@ -48,12 +48,12 @@ enum class WdePageTurnMode(
     AUTO(
         label = "Tự động",
         shortLabel = "Tự động",
-        subtitle = "Ưu tiên điểm đã chọn / Chương sau, dự phòng chạm cạnh phải"
+        subtitle = "Ưu tiên điểm đã chọn / Chương sau, dự phòng lướt phải → trái"
     ),
     TAP_RIGHT_EDGE(
-        label = "Chạm cạnh phải (Đọc sách lật trang)",
-        shortLabel = "Chạm cạnh phải",
-        subtitle = "Tự động chạm cạnh phải màn hình như máy đọc sách web"
+        label = "Lướt phải → trái (Đọc sách lật trang)",
+        shortLabel = "Lướt phải → trái",
+        subtitle = "Tự động lướt từ phải qua trái màn hình để sang trang quét, hạn chế lỗi chạm nhầm"
     ),
     CLICK_NEXT_CHAPTER(
         label = "Bấm Chương sau",

@@ -35,18 +35,21 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Spellcheck
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -1367,12 +1370,12 @@ fun ReaderAudioSettingsSheetContent(
             }
 
             // =================================================================
-            // 5. ÂM THANH NỀN (Tắt + 3 nhạc nền du dương offline)
+            // 5. ÂM THANH NỀN (Tắt + 6 thể loại nhạc nền offline có EQ & Ducking)
             // =================================================================
             AudioSectionBlock(
                 icon = Icons.Rounded.MusicNote,
                 title = "Âm thanh nền",
-                subtitle = "Nhạc nền nhẹ nhàng du dương khi nghe đọc sách"
+                subtitle = "Nhạc nền lùi ấm sau giọng đọc (tự giảm xuống 10% khi đọc, tăng 25% khi tạm dừng)"
             ) {
                 Column(
                     modifier = Modifier
@@ -1392,9 +1395,12 @@ fun ReaderAudioSettingsSheetContent(
                                 readerPrefs.ambientSound == track
                             val trackIcon = when (track) {
                                 AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
-                                AmbientSoundTrack.SOFT_RAIN -> Icons.Rounded.WaterDrop
-                                AmbientSoundTrack.MELODIC_PAD -> Icons.Rounded.MusicNote
-                                AmbientSoundTrack.NIGHT_STREAM -> Icons.Rounded.GraphicEq
+                                AmbientSoundTrack.ANCIENT_CLASSICAL -> Icons.Rounded.MusicNote
+                                AmbientSoundTrack.EMOTIONAL -> Icons.Rounded.Favorite
+                                AmbientSoundTrack.LOFI_CHILL -> Icons.Rounded.Headphones
+                                AmbientSoundTrack.AFTERNOON_TEA -> Icons.Rounded.LocalCafe
+                                AmbientSoundTrack.MORNING_BELL -> Icons.Rounded.NotificationsActive
+                                AmbientSoundTrack.HEROIC_EPIC -> Icons.Rounded.Shield
                             }
                             Row(
                                 modifier = Modifier

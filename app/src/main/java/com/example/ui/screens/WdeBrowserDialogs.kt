@@ -871,7 +871,7 @@ fun WdeSaveBookDialog(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            BookCoverTemplate.entries.forEach { tpl ->
+                            BookCoverTemplate.entries.filterNot { it.preservesBaseCover }.forEach { tpl ->
                                 val isSel = (coverChoice as? WdeCoverChoice.BuiltInTemplate)?.template == tpl
                                 Row(
                                     modifier = Modifier

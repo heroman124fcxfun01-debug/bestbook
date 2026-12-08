@@ -208,6 +208,37 @@ object ReaderFontRegistry {
             regularBase = 260,
             semiBoldBase = 440,
             semiBoldFloor = 320
+        ),
+        "plus_jakarta_sans" to VariableBookFontSpec(
+            regularRes = R.font.plus_jakarta_sans,
+            italicRes = R.font.plus_jakarta_sans_italic,
+            minWght = 200,
+            maxWght = 800,
+            lightBase = 200,
+            regularBase = 260,
+            semiBoldBase = 440,
+            semiBoldFloor = 320
+        ),
+        "nunito_sans" to VariableBookFontSpec(
+            regularRes = R.font.nunito_sans,
+            italicRes = R.font.nunito_sans_italic,
+            minWght = 200,
+            maxWght = 1000,
+            lightBase = 200,
+            regularBase = 260,
+            semiBoldBase = 450,
+            semiBoldFloor = 320,
+            opszRange = 6f..12f
+        ),
+        "raleway" to VariableBookFontSpec(
+            regularRes = R.font.raleway,
+            italicRes = R.font.raleway_italic,
+            minWght = 180,
+            maxWght = 900,
+            lightBase = 200,
+            regularBase = 250,
+            semiBoldBase = 440,
+            semiBoldFloor = 310
         )
     )
 
@@ -259,6 +290,39 @@ object ReaderFontRegistry {
         buildVariableSerifFontFamily(
             regularRes = R.font.petrona,
             italicRes = R.font.petrona_italic,
+            lightWeight = 200,
+            normalWeight = 250,
+            semiBoldWeight = 440,
+            boldWeight = 580
+        )
+    }
+
+    private val plusJakartaSansFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.plus_jakarta_sans,
+            italicRes = R.font.plus_jakarta_sans_italic,
+            lightWeight = 200,
+            normalWeight = 260,
+            semiBoldWeight = 440,
+            boldWeight = 580
+        )
+    }
+
+    private val nunitoSansFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.nunito_sans,
+            italicRes = R.font.nunito_sans_italic,
+            lightWeight = 200,
+            normalWeight = 260,
+            semiBoldWeight = 450,
+            boldWeight = 600
+        )
+    }
+
+    private val ralewayFamily: FontFamily by lazy {
+        buildVariableSerifFontFamily(
+            regularRes = R.font.raleway,
+            italicRes = R.font.raleway_italic,
             lightWeight = 200,
             normalWeight = 250,
             semiBoldWeight = 440,
@@ -618,6 +682,24 @@ object ReaderFontRegistry {
             subtitle = "Nét siêu mảnh • Chuyên sách văn học dịu mắt, phóng to vẫn thanh"
         ),
         ReaderFontOption(
+            id = "raleway",
+            displayName = "Raleway",
+            subtitle = "Nét siêu mảnh thanh lịch • Không chân mảnh tối giản, 100% tiếng Việt",
+            isSansSerif = true
+        ),
+        ReaderFontOption(
+            id = "plus_jakarta_sans",
+            displayName = "Plus Jakarta Sans",
+            subtitle = "Nét mảnh hiện đại • Sạch thoáng dễ đọc lâu, 100% tiếng Việt",
+            isSansSerif = true
+        ),
+        ReaderFontOption(
+            id = "nunito_sans",
+            displayName = "Nunito Sans",
+            subtitle = "Nét mảnh dịu mắt • Bo tròn nhẹ nhàng, dấu tiếng Việt sắc nét",
+            isSansSerif = true
+        ),
+        ReaderFontOption(
             id = "spectral",
             displayName = "Spectral",
             subtitle = "Nét siêu mảnh • Phong cách sách in Pháp tinh tế, đọc lâu không mỏi"
@@ -719,6 +801,9 @@ object ReaderFontRegistry {
             "source_serif_4" -> sourceSerif4Family
             "cormorant_garamond" -> cormorantGaramondFamily
             "petrona" -> petronaFamily
+            "raleway" -> ralewayFamily
+            "plus_jakarta_sans" -> plusJakartaSansFamily
+            "nunito_sans" -> nunitoSansFamily
             "spectral" -> spectralFamily
             "ibm_plex_serif" -> ibmPlexSerifFamily
             "eb_garamond" -> ebGaramondFamily

@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -79,6 +81,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -158,65 +161,69 @@ fun <T> LibraryPillDropdownSelector(
         label = "${testTagPrefix}_chevron_rotation"
     )
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    Box(modifier = modifier) {
         NeoBrutalistPressBox(
             onClick = { expanded = true },
             isPill = true,
-            shadowOffset = 2.5.dp,
-            pressDepth = 1.6.dp,
-            borderWidth = 1.5.dp,
+            shadowOffset = 2.dp,
+            pressDepth = 1.5.dp,
+            borderWidth = 1.4.dp,
             containerColor = neoPaperSurfaceColor(),
             borderColor = filterInk,
             shadowColor = filterShadow,
             contentAlignment = Alignment.CenterStart,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(40.dp)
                 .testTag("${testTagPrefix}_pill_button")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(24.dp)
                             .clip(CircleShape)
                             .background(IosOrange.copy(alpha = 0.22f))
-                            .border(1.2.dp, filterInk, CircleShape),
+                            .border(1.1.dp, filterInk, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = leadingIcon,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.5.dp)
                         )
                     }
                     Text(
                         text = selectedLabel,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
+                Spacer(modifier = Modifier.width(4.dp))
+
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(23.dp)
                         .clip(CircleShape)
                         .background(neoSecondaryPaperColor())
-                        .border(1.2.dp, filterInk, CircleShape),
+                        .border(1.1.dp, filterInk, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -224,7 +231,7 @@ fun <T> LibraryPillDropdownSelector(
                         contentDescription = "Mở danh sách chọn",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(16.dp)
                             .rotate(chevronRotation)
                     )
                 }
@@ -1104,13 +1111,31 @@ fun LibraryBookshelf3DCarouselView(
                         }
                 )
 
-                // 2) Horizontal 3D Swipe Pager with True Volumetric Book Cuboids (Spine + Pages + Cover)
+                // 2) Horizontal 3D Bookshelf Pager:
+                // - Lướt chậm trôi chậm từng cuốn, lướt nhanh trôi mượt nhiều cuốn theo vận tốc (PagerSnapDistance.atMost(12))
+                // - Sách hai bên đứng dọc thẳng hàng ngay ngắn trên mặt kệ gỗ (gáy quay ra ngoài),
+                //   cuốn ở giữa rút nhẹ ra trước và xoay chính diện để nhìn bìa sắc nét, không xoay vòng vòng.
+                val shelfFlingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    pagerSnapDistance = PagerSnapDistance.atMost(12),
+                    snapPositionalThreshold = 0.25f,
+                    snapAnimationSpec = spring(
+                        dampingRatio = 0.86f,
+                        stiffness = 280f
+                    )
+                )
+                val shelfPageSpacing = (-64).dp
+                val slotPitchPx = with(density) { (coverW + shelfPageSpacing).toPx().coerceAtLeast(1f) }
+                val firstStandingOffsetPx = with(density) { (coverW * 0.5f).toPx() + 28.dp.toPx() }
+                val standingSpinePitchPx = with(density) { 42.dp.toPx() }
+
                 HorizontalPager(
                     state = pagerState,
                     pageSize = PageSize.Fixed(coverW),
                     contentPadding = PaddingValues(horizontal = horizontalPad),
-                    pageSpacing = (-48).dp,
-                    beyondViewportPageCount = 4,
+                    pageSpacing = shelfPageSpacing,
+                    flingBehavior = shelfFlingBehavior,
+                    beyondViewportPageCount = 6,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(shelfHeight + 6.dp)
@@ -1118,44 +1143,59 @@ fun LibraryBookshelf3DCarouselView(
                 ) { page ->
                     val book = books[page]
                     val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                    val absOffset = abs(pageOffset).coerceIn(0f, 3.5f)
+                    val absOffset = abs(pageOffset).coerceIn(0f, 6.5f)
                     val clamped01 = absOffset.coerceIn(0f, 1f)
+                    // Đường cong chuyển tiếp mượt để sách rời tâm lập tức dựng thẳng dọc vào hàng trên kệ (không xoay vòng tròn)
+                    val standProgress = clamped01 * clamped01 * (3f - 2f * clamped01)
 
-                    // Volumetric 3D hardcover thickness (32dp–40dp scaled subtly by book length so books look thick & real)
+                    // Độ dày gáy sách cứng thực tế (30dp–38dp tùy độ dài sách) & chênh nhẹ chiều cao như sách thật trên kệ
                     val bookThickness: Dp = remember(book.chapterCount, book.title) {
                         val chapFactor = (book.chapterCount.coerceIn(0, 400) / 400f)
-                        val titleJitter = ((book.title.hashCode().and(0x7fffffff)) % 5) * 0.7f
-                        (32f + chapFactor * 6.5f + titleJitter).dp
+                        val titleJitter = ((book.title.hashCode().and(0x7fffffff)) % 5) * 0.6f
+                        (30f + chapFactor * 6.0f + titleJitter).dp
                     }
+                    val shelfHeightVariation: Dp = remember(book.title) {
+                        val bucket = (book.title.hashCode().and(0x7fffffff)) % 5
+                        ((bucket - 2) * 2.5f).dp
+                    }
+                    val standingBookH = coverH + (shelfHeightVariation * standProgress)
 
-                    // Smooth continuous 3D tilt angle (0° facing front -> 74° tucked standing into shelf)
-                    val tiltDeg = (absOffset * 66f).coerceIn(0f, 74f)
-                    val tiltRad = Math.toRadians(tiltDeg.toDouble())
-                    val cosTilt = cos(tiltRad).toFloat()
+                    // Khóa góc đứng dọc chuẩn ở 83° khi sách nằm trong hàng hai bên kệ (gáy quay thẳng ra trước)
+                    val tiltDeg = standProgress * 83f
                     val isRightSide = pageOffset < 0f
                     val isLeftSide = pageOffset > 0f
 
-                    val scale = 1f - (clamped01 * 0.06f) - ((absOffset - 1f).coerceAtLeast(0f) * 0.03f)
-                    val coverPullPx = with(density) {
-                        val pull1 = clamped01 * 22.dp.toPx()
-                        val pullExtra = (absOffset - 1f).coerceAtLeast(0f) * 70.dp.toPx()
-                        sign(pageOffset) * (pull1 + pullExtra)
-                    }
-                    // Compensate hinge-edge pivot so the 3D cuboid's geometric center glides seamlessly through 0°
-                    val hingeCenterShiftPx = with(density) {
-                        val halfDelta = coverW.toPx() * (1f - cosTilt) * 0.5f
-                        when {
-                            isRightSide -> halfDelta
-                            isLeftSide -> -halfDelta
-                            else -> 0f
+                    // Vị trí X chính xác trên kệ: sách tâm ở 0, hai bên xếp thẳng hàng khít gáy sát nhau trên mặt kệ
+                    val rawPagerX = -pageOffset * slotPitchPx
+                    val extraSlots = (absOffset - 1f).coerceAtLeast(0f)
+                    val targetShelfX = when {
+                        absOffset < 0.0001f -> 0f
+                        else -> {
+                            val sideDir = if (isRightSide) 1f else -1f
+                            val slot1X = firstStandingOffsetPx * standProgress
+                            val extraRowX = extraSlots * standingSpinePitchPx
+                            sideDir * (slot1X + extraRowX)
                         }
                     }
-                    // Rest books neatly on the wooden shelf plank; slightly lift the active centered book
-                    val shelfDropPx = with(density) { (clamped01 * 5.dp.toPx()) - 4.dp.toPx() }
-                    val isSelected = book.id in selectedBookIds
-                    val camDistPx = 28f * density.density
 
-                    // Deterministic rich cloth/leather hardcover spine palette
+                    // Bù tâm hình học khi lật từ bìa trước (0°) sang gáy đứng dọc (83°) để gáy nằm đúng vị trí targetShelfX
+                    val hingeCenterShiftPx = with(density) {
+                        val halfCover = coverW.toPx() * 0.5f
+                        val spineCenterBias = bookThickness.toPx() * 0.42f
+                        (halfCover + spineCenterBias) * standProgress
+                    }
+
+                    // Sách ở giữa nhích nhẹ ra trước; sách đứng hai bên đặt chân vững chắc sát mặt ván gỗ kệ
+                    val scale = 1f - (standProgress * 0.06f) - (extraSlots.coerceAtMost(3f) * 0.008f)
+                    val shelfDropPx = with(density) {
+                        val baseAlign = (standProgress * 6.dp.toPx()) - 4.dp.toPx()
+                        val heightFooter = -(shelfHeightVariation.toPx() * 0.5f * standProgress)
+                        baseAlign + heightFooter
+                    }
+                    val isSelected = book.id in selectedBookIds
+                    val camDistPx = 30f * density.density
+
+                    // Bảng màu vải/da gáy sách cổ điển giàu chiều sâu
                     val spinePalette = remember(book.title) {
                         val palettes = listOf(
                             Color(0xFF2B56C5) to Color(0xFF1A378A),
@@ -1172,7 +1212,7 @@ fun LibraryBookshelf3DCarouselView(
                         modifier = Modifier
                             .width(coverW)
                             .height(shelfHeight)
-                            .zIndex(24f - absOffset)
+                            .zIndex(30f - absOffset)
                             .onGloballyPositioned { coords ->
                                 if (page == activeIndex) {
                                     val bounds = coords.boundsInRoot()
@@ -1190,16 +1230,16 @@ fun LibraryBookshelf3DCarouselView(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        // Rigid 3D Book Assembly (translates & scales uniformly; individual faces fold at exact 90° hinges)
+                        // Cụm sách 3D cứng: sách tâm đối diện sắc nét, sách hai bên đứng dọc ngay ngắn cùng quay gáy ra ngoài
                         Box(
                             modifier = Modifier
-                                .size(width = coverW, height = coverH)
+                                .size(width = coverW, height = standingBookH)
                                 .graphicsLayer {
-                                    translationX = coverPullPx + hingeCenterShiftPx
+                                    translationX = (targetShelfX - rawPagerX) + hingeCenterShiftPx
                                     translationY = shelfDropPx
-                                    scaleX = scale.coerceAtLeast(0.84f)
-                                    scaleY = scale.coerceAtLeast(0.86f)
-                                    alpha = (1f - ((absOffset - 2.1f).coerceAtLeast(0f) * 0.42f)).coerceIn(0.32f, 1f)
+                                    scaleX = scale.coerceAtLeast(0.88f)
+                                    scaleY = scale.coerceAtLeast(0.88f)
+                                    alpha = (1f - ((absOffset - 3.6f).coerceAtLeast(0f) * 0.28f)).coerceIn(0.28f, 1f)
                                 }
                                 .clickable {
                                     if (page == pagerState.currentPage) {
@@ -1210,8 +1250,8 @@ fun LibraryBookshelf3DCarouselView(
                                             pagerState.animateScrollToPage(
                                                 page = page,
                                                 animationSpec = spring(
-                                                    dampingRatio = 0.84f,
-                                                    stiffness = 320f
+                                                    dampingRatio = 0.86f,
+                                                    stiffness = 300f
                                                 )
                                             )
                                         }
@@ -1220,24 +1260,22 @@ fun LibraryBookshelf3DCarouselView(
                                 .testTag("library_bookshelf_3d_book_${book.id}"),
                             contentAlignment = Alignment.Center
                         ) {
-                            // A) Centered Book Resting 3D Page-Block Rim (so even at 0° straight-on, the book looks thick & physical)
-                            val restingEdgeAlpha = (1f - (absOffset / 0.24f)).coerceIn(0f, 1f)
+                            // A) Viền gáy trang giấy 3D bên phải khi sách ở chính giữa (0°)
+                            val restingEdgeAlpha = (1f - (absOffset / 0.28f)).coerceIn(0f, 1f)
                             if (restingEdgeAlpha > 0.01f) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .offset(x = 7.dp)
-                                        .size(width = 11.dp, height = coverH - 4.dp)
+                                        .size(width = 11.dp, height = standingBookH - 4.dp)
                                         .graphicsLayer { alpha = restingEdgeAlpha }
                                         .drawBehind {
-                                            // Back hardcover board lip
                                             drawRoundRect(
                                                 color = spinePalette.second,
                                                 topLeft = Offset(size.width - 3.dp.toPx(), 0f),
                                                 size = Size(3.dp.toPx(), size.height),
                                                 cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                                             )
-                                            // Stacked cream pages between front & back boards
                                             val pagesW = size.width - 2.5.dp.toPx()
                                             drawRect(
                                                 brush = Brush.horizontalGradient(
@@ -1246,7 +1284,6 @@ fun LibraryBookshelf3DCarouselView(
                                                 topLeft = Offset(0f, 2.dp.toPx()),
                                                 size = Size(pagesW, size.height - 4.dp.toPx())
                                             )
-                                            // Crisp vertical sheet lines
                                             val lines = 4
                                             for (i in 1..lines) {
                                                 val lx = pagesW * (i / (lines + 1f))
@@ -1261,55 +1298,39 @@ fun LibraryBookshelf3DCarouselView(
                                 )
                             }
 
-                            // B) TRUE 3D HARDCOVER SPINE (Unfolds seamlessly at exact 90° from LEFT cover hinge for books on RIGHT)
-                            if (isRightSide && tiltDeg > 0.6f) {
+                            // B) GÁY SÁCH CỨNG ĐỨNG DỌC (Cả hai hàng trái & phải đều đứng thẳng dọc quay gáy ra ngoài trên kệ)
+                            if (tiltDeg > 0.6f) {
+                                val spineEdgeTilt = if (isLeftSide) {
+                                    // Hàng bên trái hơi nghiêng tự nhiên theo phối cảnh nhìn từ chính giữa
+                                    -(90f - tiltDeg) * 0.55f
+                                } else {
+                                    -(90f - tiltDeg)
+                                }
                                 Bookshelf3DSpineFace(
                                     title = book.title,
                                     spineLight = spinePalette.first,
                                     spineDark = spinePalette.second,
                                     ink = ink,
                                     thickness = bookThickness,
-                                    height = coverH,
+                                    height = standingBookH,
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
                                         .offset(x = -bookThickness)
                                         .graphicsLayer {
                                             transformOrigin = TransformOrigin(1f, 0.5f)
-                                            rotationY = -(90f - tiltDeg)
+                                            rotationY = spineEdgeTilt
                                             cameraDistance = camDistPx
                                         }
                                 )
                             }
 
-                            // C) TRUE 3D CREAM PAPER PAGE-BLOCK (Unfolds seamlessly at exact 90° from RIGHT cover hinge for books on LEFT)
-                            if (isLeftSide && tiltDeg > 0.6f) {
-                                Bookshelf3DPageBlockFace(
-                                    boardColor = spinePalette.second,
-                                    ink = ink,
-                                    thickness = bookThickness,
-                                    height = coverH,
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .offset(x = bookThickness)
-                                        .graphicsLayer {
-                                            transformOrigin = TransformOrigin(0f, 0.5f)
-                                            rotationY = 90f - tiltDeg
-                                            cameraDistance = camDistPx
-                                        }
-                                )
-                            }
-
-                            // D) FRONT HARDCOVER FACE (1.4x tall, hinged cleanly on LEFT for right-side books & RIGHT for left-side books)
+                            // C) MẶT BÌA TRƯỚC SẮC NÉT (Khi sách đứng vào hàng hai bên, bìa khép dọc gọn gàng vào chiều sâu kệ)
                             Box(
                                 modifier = Modifier
-                                    .size(width = coverW, height = coverH)
+                                    .size(width = coverW, height = standingBookH)
                                     .graphicsLayer {
-                                        transformOrigin = if (isRightSide) {
-                                            TransformOrigin(0f, 0.5f)
-                                        } else {
-                                            TransformOrigin(1f, 0.5f)
-                                        }
-                                        rotationY = if (isRightSide) tiltDeg else -tiltDeg
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                        rotationY = tiltDeg
                                         cameraDistance = camDistPx
                                     }
                             ) {
@@ -1319,7 +1340,7 @@ fun LibraryBookshelf3DCarouselView(
                                     fallbackTop = spinePalette.first,
                                     fallbackBottom = spinePalette.second,
                                     ink = ink,
-                                    shadeAlpha = (clamped01 * 0.24f).coerceIn(0f, 0.30f),
+                                    shadeAlpha = (standProgress * 0.28f).coerceIn(0f, 0.34f),
                                     modifier = Modifier.fillMaxSize()
                                 )
 
@@ -1556,23 +1577,12 @@ private fun Bookshelf3DCoverFace(
     shadeAlpha: Float,
     modifier: Modifier = Modifier
 ) {
-    var bitmap by remember(coverPath) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(coverPath) {
+        mutableStateOf(LibraryCoverBitmapCache.getCached(coverPath))
+    }
 
     LaunchedEffect(coverPath) {
-        bitmap = if (!coverPath.isNullOrBlank()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val file = File(coverPath)
-                    if (file.exists()) {
-                        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-                    } else {
-                        null
-                    }
-                }.getOrNull()
-            }
-        } else {
-            null
-        }
+        bitmap = LibraryCoverBitmapCache.loadHighRes(coverPath)
     }
 
     val coverShape = RoundedCornerShape(
@@ -1594,6 +1604,7 @@ private fun Bookshelf3DCoverFace(
                 bitmap = img,
                 contentDescription = "Bìa sách $title",
                 contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -1617,38 +1628,26 @@ private fun Bookshelf3DCoverFace(
             }
         }
 
-        // Authentic hardcover left spine groove crease + subtle paper gloss sheen
+        // Authentic hardcover left spine groove crease (giữ bìa sắc nét, không phủ lớp sương làm đục ảnh)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    val grooveX = 9.dp.toPx()
+                    val grooveX = 8.dp.toPx()
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.22f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.24f),
                                 Color.White.copy(alpha = 0.16f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.18f),
+                                Color.White.copy(alpha = 0.10f),
                                 Color.Transparent
                             ),
                             startX = 0f,
-                            endX = grooveX + 4.dp.toPx()
+                            endX = grooveX + 3.dp.toPx()
                         ),
                         topLeft = Offset.Zero,
-                        size = Size(grooveX + 4.dp.toPx(), size.height)
-                    )
-                    // Subtle top-left studio light sheen
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.12f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.10f)
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height)
-                        )
+                        size = Size(grooveX + 3.dp.toPx(), size.height)
                     )
                 }
         )

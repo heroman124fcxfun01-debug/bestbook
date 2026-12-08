@@ -31,15 +31,19 @@ import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -602,7 +606,7 @@ fun StudioScreen(
                                 softWrap = true
                             )
                             Text(
-                                text = "Tự động phát cùng giọng đọc sách",
+                                text = "Tự động lùi ấm dưới giọng đọc (10% khi đọc • 25% khi tạm dừng)",
                                 fontSize = 10.sp,
                                 color = secondaryInk,
                                 softWrap = true
@@ -626,9 +630,12 @@ fun StudioScreen(
                             readerPrefs.ambientSound == track
                         val trackIcon = when (track) {
                             AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
-                            AmbientSoundTrack.SOFT_RAIN -> Icons.Rounded.WaterDrop
-                            AmbientSoundTrack.MELODIC_PAD -> Icons.Rounded.MusicNote
-                            AmbientSoundTrack.NIGHT_STREAM -> Icons.Rounded.GraphicEq
+                            AmbientSoundTrack.ANCIENT_CLASSICAL -> Icons.Rounded.MusicNote
+                            AmbientSoundTrack.EMOTIONAL -> Icons.Rounded.Favorite
+                            AmbientSoundTrack.LOFI_CHILL -> Icons.Rounded.Headphones
+                            AmbientSoundTrack.AFTERNOON_TEA -> Icons.Rounded.LocalCafe
+                            AmbientSoundTrack.MORNING_BELL -> Icons.Rounded.NotificationsActive
+                            AmbientSoundTrack.HEROIC_EPIC -> Icons.Rounded.Shield
                         }
                         Row(
                             modifier = Modifier

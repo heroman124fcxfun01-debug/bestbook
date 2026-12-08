@@ -367,6 +367,12 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 _customFonts.value = loadedFonts
                 _customAmbientTracks.value = loadedCustomAmbient
                 _readerPrefs.value = reloadedReaderPrefs
+
+                // Tự động nâng cấp sắc nét một lần cho các ảnh bìa cũ trước đây bị nén nhỏ <= 360px
+                val upgradedBooks = libraryManager.upgradeLegacyLowResCovers()
+                if (upgradedBooks != null) {
+                    _books.value = upgradedBooks
+                }
             } catch (t: Throwable) {
                 android.util.Log.e("BookLibraryViewModel", "refreshLibrary failed safely", t)
             }
@@ -444,18 +450,41 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         newAuthor: String,
         newGenre: String,
         selectedTemplate: BookCoverTemplate?,
-        customCoverUri: Uri?
+        customCoverUri: Uri?,
+        coverAccentColor: Int? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val appCtx = getApplication<Application>()
+            var baseBitmapForTemplate: android.graphics.Bitmap? = null
             val generatedBitmap = if (selectedTemplate != null) {
+                if (selectedTemplate.preservesBaseCover) {
+                    baseBitmapForTemplate = runCatching {
+                        val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                            inScaled = false
+                        }
+                        if (customCoverUri != null) {
+                            appCtx.contentResolver.openInputStream(customCoverUri)?.use { input ->
+                                val bytes = input.readBytes()
+                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                            }
+                        } else {
+                            val existingPath = _books.value.firstOrNull { it.id == bookId }?.coverPath
+                            if (!existingPath.isNullOrBlank() && File(existingPath).isFile) {
+                                android.graphics.BitmapFactory.decodeFile(existingPath, decodeOpts)
+                            } else null
+                        }
+                    }.getOrNull()
+                }
                 BookCoverGenerator.renderCoverBitmap(
                     template = selectedTemplate,
                     title = newTitle,
                     author = newAuthor,
                     genre = newGenre,
-                    widthPx = 480,
-                    heightPx = 700
+                    widthPx = 900,
+                    heightPx = 1300,
+                    baseCoverBitmap = baseBitmapForTemplate,
+                    customAccentColor = coverAccentColor
                 )
             } else null
 
@@ -476,6 +505,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 _statusMessage.value = "Đã cập nhật thông tin & ảnh bìa sách"
             } finally {
                 generatedBitmap?.recycle()
+                baseBitmapForTemplate?.recycle()
             }
         }
     }

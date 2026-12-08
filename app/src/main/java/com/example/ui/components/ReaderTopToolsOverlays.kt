@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,160 +100,171 @@ fun ReaderQuickTranslatePopover(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(22.dp)
-    val surfaceBg = if (isDarkReaderPaper) {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xF2242833),
-                Color(0xF2191C24)
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xF5FCFDFF),
-                Color(0xF0EDF1F7)
-            )
-        )
-    }
-    val borderBrush = Brush.verticalGradient(
-        listOf(
-            Color.White.copy(alpha = if (isDarkReaderPaper) 0.34f else 0.96f),
-            if (isDarkReaderPaper) Color.White.copy(alpha = 0.10f) else Color(0xFF94A3B8).copy(alpha = 0.30f)
-        )
-    )
-    val primaryInk = if (isDarkReaderPaper) Color(0xFFF5F7FB) else NeoInkLight
-    val secondaryInk = if (isDarkReaderPaper) Color(0xFFB3BCCB) else Color(0xFF525B6B)
+    val cardShape = RoundedCornerShape(16.dp)
+    val cardBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = 340.dp)
-            .shadow(
-                elevation = 14.dp,
-                shape = cardShape,
-                ambientColor = Color.Black.copy(alpha = if (isDarkReaderPaper) 0.45f else 0.16f),
-                spotColor = Color.Black.copy(alpha = if (isDarkReaderPaper) 0.50f else 0.18f)
+            .padding(end = 4.dp, bottom = 4.dp)
+            .neoHardOffsetShadow(
+                cornerRadius = 16.dp,
+                offsetX = 4.dp,
+                offsetY = 4.dp,
+                shadowColor = hardShadow
             )
             .clip(cardShape)
-            .background(surfaceBg)
-            .border(1.1.dp, borderBrush, cardShape)
-            .padding(14.dp)
-            .testTag("reader_top_translate_popover"),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(IosBlue.copy(alpha = if (isDarkReaderPaper) 0.24f else 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Translate,
-                    contentDescription = "Dịch sách",
-                    tint = IosBlue,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Text(
-                text = "Dịch sách ngoại tuyến",
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = primaryInk,
-                maxLines = 1,
-                softWrap = true,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+            .background(cardBg)
+            .border(1.5.dp, inkBorder, cardShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
             )
-            ReaderGlassInnerButton(
-                onClick = onClose,
-                isDarkReaderPaper = isDarkReaderPaper,
-                modifier = Modifier
-                    .size(36.dp)
-                    .testTag("reader_top_translate_close")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Đóng cửa sổ dịch",
-                    tint = secondaryInk,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
+            .testTag("reader_top_translate_popover")
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ReaderTranslationMode.entries.forEach { mode ->
-                val isSelected = currentMode == mode
-                LiquidSquishOptionRow(
-                    label = mode.label,
-                    selected = isSelected,
-                    isDarkSurface = isDarkReaderPaper,
-                    primaryInk = primaryInk,
-                    testTag = "reader_top_translate_mode_${mode.storageKey}",
-                    onClick = { onSelectMode(mode) }
-                )
-            }
-        }
-
-        val statusText = when (translationStatus) {
-            is ReaderTranslationStatus.DetectingLanguage -> "Đang nhận diện ngôn ngữ gốc…"
-            is ReaderTranslationStatus.DownloadingModel ->
-                "Đang tải gói dịch (${translationStatus.sourceLanguageName})…"
-            is ReaderTranslationStatus.Translating ->
-                "Đang dịch ${translationStatus.sourceLanguageName} → Tiếng Việt…"
-            is ReaderTranslationStatus.Ready ->
-                "Đang dịch ngoại tuyến • ${translationStatus.sourceLanguageName} → Tiếng Việt"
-            is ReaderTranslationStatus.AlreadyVietnamese ->
-                "Sách hiện tại đã là Tiếng Việt"
-            is ReaderTranslationStatus.Error -> translationStatus.message
-            is ReaderTranslationStatus.Idle -> {
-                if (currentMode.isActive && !detectedSourceLanguageName.isNullOrBlank()) {
-                    "Dịch ngoại tuyến • $detectedSourceLanguageName → Tiếng Việt"
-                } else {
-                    "Tự động nhận diện ngôn ngữ và dịch ngay trên máy"
-                }
-            }
-        }
-
-        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = statusText,
-                fontSize = 11.sp,
-                lineHeight = 14.5.sp,
-                color = if (translationStatus is ReaderTranslationStatus.Error) IosOrange else secondaryInk,
-                softWrap = true,
-                modifier = Modifier.weight(1f)
-            )
-            if (translationStatus is ReaderTranslationStatus.Error) {
-                ReaderGlassInnerButton(
-                    onClick = onRetryTranslation,
-                    isDarkReaderPaper = isDarkReaderPaper,
-                    accentColor = IosOrange,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .testTag("reader_top_translate_retry")
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (currentMode.isActive) IosBlue else trayBg)
+                        .border(1.3.dp, inkBorder, RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Thử dịch lại",
-                        tint = IosOrange,
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = "Dịch sách",
+                        tint = if (currentMode.isActive) Color.White else IosBlue,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+                Text(
+                    text = "Dịch sách ngoại tuyến",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryInk,
+                    maxLines = 1,
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                NeoBrutalistPressBox(
+                    onClick = onClose,
+                    isPill = true,
+                    shadowOffset = 2.dp,
+                    pressDepth = 1.4.dp,
+                    borderWidth = 1.3.dp,
+                    containerColor = trayBg,
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag("reader_top_translate_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Đóng cửa sổ dịch",
+                        tint = primaryInk,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                ReaderTranslationMode.entries.forEach { mode ->
+                    val isSelected = currentMode == mode
+                    LiquidSquishOptionRow(
+                        label = mode.label,
+                        selected = isSelected,
+                        isDarkSurface = isDarkReaderPaper,
+                        primaryInk = primaryInk,
+                        testTag = "reader_top_translate_mode_${mode.storageKey}",
+                        onClick = { onSelectMode(mode) }
+                    )
+                }
+            }
+
+            val statusText = when (translationStatus) {
+                is ReaderTranslationStatus.DetectingLanguage -> "Đang nhận diện ngôn ngữ gốc…"
+                is ReaderTranslationStatus.DownloadingModel ->
+                    "Đang tải gói dịch (${translationStatus.sourceLanguageName})…"
+                is ReaderTranslationStatus.Translating ->
+                    "Đang dịch ${translationStatus.sourceLanguageName} → Tiếng Việt…"
+                is ReaderTranslationStatus.Ready ->
+                    "Đang dịch ngoại tuyến • ${translationStatus.sourceLanguageName} → Tiếng Việt"
+                is ReaderTranslationStatus.AlreadyVietnamese ->
+                    "Sách hiện tại đã là Tiếng Việt"
+                is ReaderTranslationStatus.Error -> translationStatus.message
+                is ReaderTranslationStatus.Idle -> {
+                    if (currentMode.isActive && !detectedSourceLanguageName.isNullOrBlank()) {
+                        "Dịch ngoại tuyến • $detectedSourceLanguageName → Tiếng Việt"
+                    } else {
+                        "Tự động nhận diện ngôn ngữ và dịch ngay trên máy"
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(trayBg)
+                    .border(1.1.dp, inkBorder.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = statusText,
+                    fontSize = 11.sp,
+                    lineHeight = 14.5.sp,
+                    color = if (translationStatus is ReaderTranslationStatus.Error) IosOrange else secondaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
+                )
+                if (translationStatus is ReaderTranslationStatus.Error) {
+                    NeoBrutalistPressBox(
+                        onClick = onRetryTranslation,
+                        isPill = true,
+                        shadowOffset = 2.dp,
+                        pressDepth = 1.4.dp,
+                        borderWidth = 1.3.dp,
+                        containerColor = IosOrange,
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("reader_top_translate_retry")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Thử dịch lại",
+                            tint = NeoInkLight,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
         }
@@ -336,279 +348,274 @@ fun ReaderInBookSearchOverlay(
         isSearching = false
     }
 
-    val cardShape = RoundedCornerShape(22.dp)
-    val surfaceBg = if (isDarkReaderPaper) {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xF5222630),
-                Color(0xF5171A22)
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xF8FCFDFF),
-                Color(0xF2EEF2F8)
-            )
-        )
-    }
-    val borderBrush = Brush.verticalGradient(
-        listOf(
-            Color.White.copy(alpha = if (isDarkReaderPaper) 0.34f else 0.96f),
-            if (isDarkReaderPaper) Color.White.copy(alpha = 0.10f) else Color(0xFF94A3B8).copy(alpha = 0.30f)
-        )
-    )
-    val primaryInk = if (isDarkReaderPaper) Color(0xFFF5F7FB) else NeoInkLight
-    val secondaryInk = if (isDarkReaderPaper) Color(0xFFB3BCCB) else Color(0xFF525B6B)
-    val inputBg = if (isDarkReaderPaper) Color(0xFF2D3340) else Color(0xFFE7ECF4)
+    val cardShape = RoundedCornerShape(16.dp)
+    val cardBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = 440.dp)
-            .shadow(
-                elevation = 16.dp,
-                shape = cardShape,
-                ambientColor = Color.Black.copy(alpha = if (isDarkReaderPaper) 0.48f else 0.18f),
-                spotColor = Color.Black.copy(alpha = if (isDarkReaderPaper) 0.52f else 0.20f)
+            .padding(end = 4.dp, bottom = 4.dp)
+            .neoHardOffsetShadow(
+                cornerRadius = 16.dp,
+                offsetX = 4.dp,
+                offsetY = 4.dp,
+                shadowColor = hardShadow
             )
             .clip(cardShape)
-            .background(surfaceBg)
-            .border(1.1.dp, borderBrush, cardShape)
-            .padding(14.dp)
-            .testTag("reader_in_book_search_overlay"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .background(cardBg)
+            .border(1.5.dp, inkBorder, cardShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .testTag("reader_in_book_search_overlay")
     ) {
-        // Search Input Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Header + Search Input Row
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 42.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(inputBg)
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = if (isDarkReaderPaper) 0.16f else 0.78f),
-                        shape = RoundedCornerShape(50)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Tìm kiếm trong sách",
-                    tint = IosBlue,
-                    modifier = Modifier.size(18.dp)
-                )
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(trayBg)
+                        .border(
+                            width = 1.4.dp,
+                            color = inkBorder,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Tìm từ khóa trong sách…",
-                            fontSize = 13.sp,
-                            color = secondaryInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = primaryInk,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        cursorBrush = SolidColor(IosBlue),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { focusManager.clearFocus() }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("reader_search_input")
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Tìm kiếm trong sách",
+                        tint = IosBlue,
+                        modifier = Modifier.size(17.dp)
                     )
-                }
-                if (query.isNotEmpty()) {
                     Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(secondaryInk.copy(alpha = 0.18f))
-                            .clickable { query = "" }
-                            .testTag("reader_search_clear_input"),
-                        contentAlignment = Alignment.Center
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Xóa từ khóa",
-                            tint = primaryInk,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
-            }
-
-            ReaderGlassInnerButton(
-                onClick = onClose,
-                isDarkReaderPaper = isDarkReaderPaper,
-                modifier = Modifier
-                    .size(38.dp)
-                    .testTag("reader_search_close")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Đóng tìm kiếm",
-                    tint = secondaryInk,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        // Scope Selector Pills: Chương này | Toàn bộ sách
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            LiquidSquishScopePill(
-                label = "Chương này",
-                selected = !searchWholeBook,
-                isDarkSurface = isDarkReaderPaper,
-                primaryInk = primaryInk,
-                testTag = "reader_search_scope_chapter",
-                onClick = { searchWholeBook = false },
-                modifier = Modifier.weight(1f)
-            )
-            LiquidSquishScopePill(
-                label = "Toàn bộ sách",
-                selected = searchWholeBook,
-                isDarkSurface = isDarkReaderPaper,
-                primaryInk = primaryInk,
-                testTag = "reader_search_scope_book",
-                onClick = { searchWholeBook = true },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Status / Results Count
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val statusLabel = when {
-                query.trim().length < 2 -> "Nhập ít nhất 2 ký tự để bắt đầu tìm"
-                isSearching -> if (searchWholeBook) "Đang tìm trên toàn bộ ${toc.size} chương…" else "Đang tìm trong chương hiện tại…"
-                matches.isEmpty() -> "Không tìm thấy kết quả phù hợp"
-                matches.size >= 100 -> "Hiển thị 100 kết quả đầu tiên"
-                else -> "Tìm thấy ${matches.size} vị trí khớp"
-            }
-            Text(
-                text = statusLabel,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = secondaryInk,
-                softWrap = true,
-                modifier = Modifier.weight(1f)
-            )
-            if (isSearching) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = IosBlue
-                )
-            }
-        }
-
-        if (matches.isNotEmpty()) {
-            HorizontalDivider(
-                thickness = 0.8.dp,
-                color = secondaryInk.copy(alpha = 0.18f)
-            )
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 280.dp)
-                    .testTag("reader_search_results_list"),
-                contentPadding = PaddingValues(vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                itemsIndexed(
-                    items = matches,
-                    key = { idx, item -> "${item.chapterIndex}_${item.paragraphIndex}_$idx" }
-                ) { idx, item ->
-                    val itemShape = RoundedCornerShape(14.dp)
-                    val itemBg = if (isDarkReaderPaper) {
-                        Color.White.copy(alpha = 0.07f)
-                    } else {
-                        Color.White.copy(alpha = 0.72f)
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(itemShape)
-                            .background(itemBg)
-                            .border(
-                                width = 0.9.dp,
-                                color = Color.White.copy(alpha = if (isDarkReaderPaper) 0.14f else 0.88f),
-                                shape = itemShape
-                            )
-                            .clickable {
-                                focusManager.clearFocus()
-                                onJumpToMatch(item.chapterIndex, item.paragraphIndex)
-                            }
-                            .padding(horizontal = 11.dp, vertical = 9.dp)
-                            .testTag("reader_search_result_$idx"),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        if (query.isEmpty()) {
                             Text(
-                                text = item.chapterTitle,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = IosBlue,
-                                maxLines = 1,
-                                softWrap = true,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "Đoạn ${item.paragraphIndex + 1}",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "Tìm từ khóa trong sách…",
+                                fontSize = 12.5.sp,
                                 color = secondaryInk,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = buildHighlightedExcerpt(
-                                excerpt = item.excerpt,
-                                start = item.matchStart,
-                                end = item.matchEnd,
-                                highlightBg = IosBlue.copy(alpha = if (isDarkReaderPaper) 0.38f else 0.20f),
-                                highlightColor = if (isDarkReaderPaper) Color.White else NeoInkLight
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = primaryInk,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
                             ),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = primaryInk,
-                            maxLines = 3,
-                            softWrap = true,
-                            overflow = TextOverflow.Ellipsis
+                            cursorBrush = SolidColor(IosBlue),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { focusManager.clearFocus() }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reader_search_input")
                         )
+                    }
+                    if (query.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(cardBg)
+                                .border(1.dp, inkBorder.copy(alpha = 0.65f), CircleShape)
+                                .clickable { query = "" }
+                                .testTag("reader_search_clear_input"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Xóa từ khóa",
+                                tint = primaryInk,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+
+                NeoBrutalistPressBox(
+                    onClick = onClose,
+                    isPill = true,
+                    shadowOffset = 2.dp,
+                    pressDepth = 1.4.dp,
+                    borderWidth = 1.4.dp,
+                    containerColor = trayBg,
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("reader_search_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Đóng tìm kiếm",
+                        tint = primaryInk,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            // Scope Selector Pills: Chương này | Toàn bộ sách (Neo-Brutalist 3D style matching "+" sheet)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LiquidSquishScopePill(
+                    label = "Chương này",
+                    selected = !searchWholeBook,
+                    isDarkSurface = isDarkReaderPaper,
+                    primaryInk = primaryInk,
+                    testTag = "reader_search_scope_chapter",
+                    onClick = { searchWholeBook = false },
+                    modifier = Modifier.weight(1f)
+                )
+                LiquidSquishScopePill(
+                    label = "Toàn bộ sách",
+                    selected = searchWholeBook,
+                    isDarkSurface = isDarkReaderPaper,
+                    primaryInk = primaryInk,
+                    testTag = "reader_search_scope_book",
+                    onClick = { searchWholeBook = true },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Status / Results Count
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val statusLabel = when {
+                    query.trim().length < 2 -> "Nhập ít nhất 2 ký tự để bắt đầu tìm"
+                    isSearching -> if (searchWholeBook) "Đang tìm trên toàn bộ ${toc.size} chương…" else "Đang tìm trong chương hiện tại…"
+                    matches.isEmpty() -> "Không tìm thấy kết quả phù hợp"
+                    matches.size >= 100 -> "Hiển thị 100 kết quả đầu tiên"
+                    else -> "Tìm thấy ${matches.size} vị trí khớp"
+                }
+                Text(
+                    text = statusLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = secondaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isSearching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = IosBlue
+                    )
+                }
+            }
+
+            if (matches.isNotEmpty()) {
+                HorizontalDivider(
+                    thickness = 0.8.dp,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 268.dp)
+                        .testTag("reader_search_results_list"),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(
+                        items = matches,
+                        key = { idx, item -> "${item.chapterIndex}_${item.paragraphIndex}_$idx" }
+                    ) { idx, item ->
+                        val itemShape = RoundedCornerShape(12.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(itemShape)
+                                .background(trayBg)
+                                .border(
+                                    width = 1.2.dp,
+                                    color = inkBorder.copy(alpha = 0.72f),
+                                    shape = itemShape
+                                )
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    onJumpToMatch(item.chapterIndex, item.paragraphIndex)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 9.dp)
+                                .testTag("reader_search_result_$idx"),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = item.chapterTitle,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IosBlue,
+                                    maxLines = 1,
+                                    softWrap = true,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Đoạn ${item.paragraphIndex + 1}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = secondaryInk,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = buildHighlightedExcerpt(
+                                    excerpt = item.excerpt,
+                                    start = item.matchStart,
+                                    end = item.matchEnd,
+                                    highlightBg = IosOrange.copy(alpha = 0.32f),
+                                    highlightColor = primaryInk
+                                ),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = primaryInk,
+                                maxLines = 3,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -625,77 +632,49 @@ private fun LiquidSquishOptionRow(
     testTag: String,
     onClick: () -> Unit
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scaleX by animateFloatAsState(
-        targetValue = if (pressed) 1.045f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 460f),
-        label = "translate_opt_sx_$testTag"
-    )
-    val scaleY by animateFloatAsState(
-        targetValue = if (pressed) 0.91f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 460f),
-        label = "translate_opt_sy_$testTag"
-    )
-    val shape = RoundedCornerShape(50)
-    val bgBrush = when {
-        selected -> Brush.verticalGradient(
-            listOf(
-                if (isDarkSurface) Color(0xD6E4EEFF) else Color(0xF5FFFFFF),
-                if (isDarkSurface) Color(0xB8BFD2EE) else Color(0xDCE4ECF7)
-            )
-        )
-        else -> Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = if (isDarkSurface) 0.08f else 0.46f),
-                Color.White.copy(alpha = if (isDarkSurface) 0.04f else 0.24f)
-            )
-        )
-    }
-    val borderCol = if (selected) {
-        IosBlue.copy(alpha = 0.55f)
-    } else {
-        Color.White.copy(alpha = if (isDarkSurface) 0.14f else 0.72f)
-    }
+    val trayBg = neoSecondaryPaperColor()
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
 
-    Row(
+    NeoBrutalistPressBox(
+        onClick = onClick,
+        cornerRadius = 11.dp,
+        shadowOffset = 2.dp,
+        pressDepth = 1.5.dp,
+        borderWidth = if (selected) 1.7.dp else 1.3.dp,
+        containerColor = if (selected) IosBlue else trayBg,
+        borderColor = inkBorder,
+        shadowColor = hardShadow,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 40.dp)
-            .graphicsLayer {
-                this.scaleX = scaleX
-                this.scaleY = scaleY
-            }
-            .clip(shape)
-            .background(bgBrush)
-            .border(if (selected) 1.25.dp else 0.9.dp, borderCol, shape)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 13.dp, vertical = 8.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .testTag(testTag)
     ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-            color = if (selected) NeoInkLight else primaryInk,
-            maxLines = 1,
-            softWrap = true,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        if (selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = "Đang chọn",
-                tint = IosBlue,
-                modifier = Modifier.size(16.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (selected) Color.White else primaryInk,
+                maxLines = 1,
+                softWrap = true,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Đang chọn",
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
         }
     }
 }
@@ -710,67 +689,39 @@ private fun LiquidSquishScopePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scaleX by animateFloatAsState(
-        targetValue = if (pressed) 1.07f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 460f),
-        label = "scope_sx_$testTag"
-    )
-    val scaleY by animateFloatAsState(
-        targetValue = if (pressed) 0.89f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 460f),
-        label = "scope_sy_$testTag"
-    )
-    val shape = RoundedCornerShape(50)
-    val bgBrush = if (selected) {
-        Brush.verticalGradient(
-            listOf(
-                if (isDarkSurface) Color(0xDAE8F1FF) else Color(0xF8FFFFFF),
-                if (isDarkSurface) Color(0xB8C5D6EE) else Color(0xDEE3ECF7)
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = if (isDarkSurface) 0.08f else 0.42f),
-                Color.White.copy(alpha = if (isDarkSurface) 0.04f else 0.22f)
-            )
-        )
-    }
+    val trayBg = neoSecondaryPaperColor()
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
 
-    Box(
+    NeoBrutalistPressBox(
+        onClick = onClick,
+        isPill = true,
+        shadowOffset = 2.dp,
+        pressDepth = 1.5.dp,
+        borderWidth = if (selected) 1.6.dp else 1.3.dp,
+        containerColor = if (selected) IosBlue else trayBg,
+        borderColor = inkBorder,
+        shadowColor = hardShadow,
         modifier = modifier
-            .height(34.dp)
-            .graphicsLayer {
-                this.scaleX = scaleX
-                this.scaleY = scaleY
-            }
-            .clip(shape)
-            .background(bgBrush)
-            .border(
-                width = if (selected) 1.2.dp else 0.9.dp,
-                color = if (selected) IosBlue.copy(alpha = 0.50f) else Color.White.copy(alpha = if (isDarkSurface) 0.14f else 0.72f),
-                shape = shape
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 10.dp)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
+            .height(36.dp)
+            .testTag(testTag)
     ) {
-        Text(
-            text = label,
-            fontSize = 11.5.sp,
-            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-            color = if (selected) NeoInkLight else primaryInk,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (selected) Color.White else primaryInk,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

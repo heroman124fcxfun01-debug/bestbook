@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import com.example.BuildConfig
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -43,14 +45,17 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Checkbox
@@ -79,6 +84,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -114,6 +120,45 @@ import java.io.File
  * Reusable minimalist Book Cover thumbnail with asynchronous off-UI-thread decoding
  * and clean gradient typography fallback when a book has no embedded cover artwork.
  */
+/**
+ * Bộ đệm ảnh bìa độ phân giải cao dùng chung giữa Danh sách, Lưới và Kệ sách 3D.
+ * Giải mã ARGB_8888 không thu nhỏ (inScaled = false) kèm khóa theo lastModified để cập nhật ngay khi sửa bìa.
+ */
+internal object LibraryCoverBitmapCache {
+    private val cache = object : LruCache<String, ImageBitmap>(40) {}
+
+    private fun buildCacheKey(coverPath: String?): String? {
+        if (coverPath.isNullOrBlank()) return null
+        val file = File(coverPath)
+        if (!file.isFile) return null
+        return "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+    }
+
+    fun getCached(coverPath: String?): ImageBitmap? {
+        val key = buildCacheKey(coverPath) ?: return null
+        return cache.get(key)
+    }
+
+    suspend fun loadHighRes(coverPath: String?): ImageBitmap? {
+        if (coverPath.isNullOrBlank()) return null
+        val key = buildCacheKey(coverPath) ?: return null
+        cache.get(key)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(coverPath)
+                if (!file.isFile) return@runCatching null
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inScaled = false
+                }
+                BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()?.also { loaded ->
+                    cache.put(key, loaded)
+                }
+            }.getOrNull()
+        }
+    }
+}
+
 @Composable
 fun LibraryBookCoverThumbnail(
     title: String,
@@ -122,23 +167,12 @@ fun LibraryBookCoverThumbnail(
     height: Dp = 72.dp,
     cornerRadius: Dp = 8.dp
 ) {
-    var bitmap by remember(coverPath) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(coverPath) {
+        mutableStateOf(LibraryCoverBitmapCache.getCached(coverPath))
+    }
 
     LaunchedEffect(coverPath) {
-        bitmap = if (!coverPath.isNullOrBlank()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val file = File(coverPath)
-                    if (file.exists()) {
-                        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-                    } else {
-                        null
-                    }
-                }.getOrNull()
-            }
-        } else {
-            null
-        }
+        bitmap = LibraryCoverBitmapCache.loadHighRes(coverPath)
     }
 
     val coverShape = RoundedCornerShape(cornerRadius)
@@ -179,6 +213,7 @@ fun LibraryBookCoverThumbnail(
                 bitmap = img,
                 contentDescription = "Bìa sách $title",
                 contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -685,6 +720,20 @@ fun AddBooksToCollectionDialog(
     onDismiss: () -> Unit
 ) {
     var selectedIds by remember(collection.id) { mutableStateOf(collection.bookIds.toSet()) }
+    var isSearchExpanded by remember(collection.id) { mutableStateOf(false) }
+    var searchQuery by remember(collection.id) { mutableStateOf("") }
+
+    val filteredBooks = remember(allBooks, searchQuery) {
+        val normalizedQuery = normalizeLibrarySearchText(searchQuery)
+        if (normalizedQuery.isEmpty()) {
+            allBooks
+        } else {
+            allBooks.filter { book ->
+                normalizeLibrarySearchText(book.title).contains(normalizedQuery) ||
+                    normalizeLibrarySearchText(book.author).contains(normalizedQuery)
+            }
+        }
+    }
 
     IosFloatingDialog(onDismissRequest = onDismiss) {
         Column(
@@ -693,18 +742,124 @@ fun AddBooksToCollectionDialog(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Thêm sách vào \"${collection.name}\"",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Thêm sách vào \"${collection.name}\"",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Ios3DCircleIconButton(
+                    onClick = {
+                        isSearchExpanded = !isSearchExpanded
+                        if (!isSearchExpanded) {
+                            searchQuery = ""
+                        }
+                    },
+                    size = 32.dp,
+                    highlighted = isSearchExpanded || searchQuery.isNotBlank(),
+                    highlightBg = IosOrange,
+                    modifier = Modifier.testTag("add_books_collection_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Tìm sách để thêm vào bộ sưu tập",
+                        tint = if (isSearchExpanded || searchQuery.isNotBlank()) {
+                            NeoInkLight
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isSearchExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(neoSecondaryPaperColor())
+                        .border(1.3.dp, neoInkBorderColor().copy(alpha = 0.7f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Tìm tên sách hoặc tác giả...",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(IosBlue),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("add_books_collection_search_input")
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { searchQuery = "" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Xóa từ khóa tìm kiếm",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             if (allBooks.isEmpty()) {
                 Text(
                     text = "Chưa có sách nào trong thư viện để thêm.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (filteredBooks.isEmpty()) {
+                Text(
+                    text = "Không tìm thấy sách nào khớp với \"$searchQuery\".",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -714,7 +869,7 @@ fun AddBooksToCollectionDialog(
                         .fillMaxWidth()
                         .heightIn(max = 280.dp)
                 ) {
-                    itemsIndexed(allBooks, key = { _, b -> b.id }) { idx, book ->
+                    itemsIndexed(filteredBooks, key = { _, b -> b.id }) { idx, book ->
                         val checked = book.id in selectedIds
                         Row(
                             modifier = Modifier
@@ -755,11 +910,12 @@ fun AddBooksToCollectionDialog(
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
+                                softWrap = true,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        if (idx < allBooks.lastIndex) {
+                        if (idx < filteredBooks.lastIndex) {
                             HorizontalDivider(
                                 thickness = 0.5.dp,
                                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
@@ -790,6 +946,19 @@ fun AddBooksToCollectionDialog(
     }
 }
 
+private fun normalizeLibrarySearchText(raw: String): String {
+    val trimmed = raw.trim().lowercase()
+    if (trimmed.isEmpty()) return ""
+    val decomposed = java.text.Normalizer.normalize(trimmed, java.text.Normalizer.Form.NFD)
+    return buildString(decomposed.length) {
+        for (ch in decomposed) {
+            if (Character.getType(ch) != Character.NON_SPACING_MARK.toInt()) {
+                append(if (ch == 'đ') 'd' else ch)
+            }
+        }
+    }
+}
+
 @Composable
 fun PickCollectionForBookDialog(
     titleLabel: String,
@@ -797,7 +966,8 @@ fun PickCollectionForBookDialog(
     collections: List<BookCollection>,
     onSelectCollection: (BookCollection) -> Unit,
     onCreateNewClick: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    dialogTitle: String = "Thêm vào bộ sưu tập"
 ) {
     IosFloatingDialog(onDismissRequest = onDismiss) {
         Column(
@@ -807,7 +977,7 @@ fun PickCollectionForBookDialog(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Thêm vào bộ sưu tập",
+                text = dialogTitle,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -1695,7 +1865,8 @@ fun EditLibraryBookDialog(
         newAuthor: String,
         newGenre: String,
         selectedTemplate: BookCoverTemplate?,
-        customCoverUri: Uri?
+        customCoverUri: Uri?,
+        coverAccentColor: Int?
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1707,38 +1878,35 @@ fun EditLibraryBookDialog(
     var authorText by remember(book.id) { mutableStateOf(book.author) }
     var genreText by remember(book.id) { mutableStateOf(book.genre) }
     var selectedTemplate by remember(book.id) { mutableStateOf<BookCoverTemplate?>(null) }
+    var selectedAccentColor by remember(book.id) { mutableStateOf<Int?>(null) }
+    var showColorPickerPalette by remember(book.id) { mutableStateOf(false) }
 
-    // Khi người dùng vừa chọn ảnh từ máy, hủy chọn template Canvas để hiển thị ảnh vừa chọn
-    LaunchedEffect(pickedCoverUri) {
-        if (pickedCoverUri != null) {
-            selectedTemplate = null
-        }
-    }
+    val photoPreservingTemplates = remember { BookCoverTemplate.entries.filter { it.preservesBaseCover } }
+    val solidArtTemplates = remember { BookCoverTemplate.entries.filterNot { it.preservesBaseCover } }
 
-    // Tạo bitmap xem trước theo thời gian thực khi chọn 1 trong 5 mẫu bìa Canvas
-    var templatePreviewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(selectedTemplate, titleText, authorText, genreText) {
-        val tmpl = selectedTemplate
-        templatePreviewBitmap = if (tmpl != null) {
-            withContext(Dispatchers.Default) {
-                BookCoverGenerator.renderCoverBitmap(
-                    template = tmpl,
-                    title = titleText,
-                    author = authorText,
-                    genre = genreText,
-                    widthPx = 280,
-                    heightPx = 410
-                ).asImageBitmap()
+    // Giải mã ảnh bìa gốc hiện có trên máy để các mẫu giữ ảnh dùng làm nền trực tiếp
+    var existingCoverRawBitmap by remember(book.id, book.coverPath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(book.id, book.coverPath) {
+        existingCoverRawBitmap = if (!book.coverPath.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(book.coverPath)
+                    if (file.isFile) {
+                        val opts = BitmapFactory.Options().apply {
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                            inScaled = false
+                        }
+                        BitmapFactory.decodeFile(file.absolutePath, opts)
+                    } else null
+                }.getOrNull()
             }
-        } else {
-            null
-        }
+        } else null
     }
 
-    // Giải mã bitmap xem trước nếu người dùng chọn ảnh từ máy
-    var galleryPreviewBitmap by remember(pickedCoverUri) { mutableStateOf<ImageBitmap?>(null) }
+    // Giải mã ảnh vừa chọn từ thư viện máy (vừa dùng xem trước, vừa dùng làm nền cho các mẫu giữ ảnh!)
+    var galleryRawBitmap by remember(pickedCoverUri) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(pickedCoverUri) {
-        galleryPreviewBitmap = if (pickedCoverUri != null) {
+        galleryRawBitmap = if (pickedCoverUri != null) {
             withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openInputStream(pickedCoverUri)?.use { input ->
@@ -1746,15 +1914,19 @@ fun EditLibraryBookDialog(
                         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                         var sample = 1
-                        while (opts.outWidth / sample > 400 || opts.outHeight / sample > 560) {
+                        while (opts.outWidth / (sample * 2) >= 720 && opts.outHeight / (sample * 2) >= 1020) {
                             sample *= 2
                         }
                         BitmapFactory.decodeByteArray(
                             bytes,
                             0,
                             bytes.size,
-                            BitmapFactory.Options().apply { inSampleSize = sample }
-                        )?.asImageBitmap()
+                            BitmapFactory.Options().apply {
+                                inSampleSize = sample
+                                inPreferredConfig = Bitmap.Config.ARGB_8888
+                                inScaled = false
+                            }
+                        )
                     }
                 }.getOrNull()
             }
@@ -1763,11 +1935,53 @@ fun EditLibraryBookDialog(
         }
     }
 
+    // Khi vừa chọn ảnh mới từ máy, nếu đang chọn mẫu vẽ đè cũ thì bỏ chọn để lộ ngay ảnh mới
+    LaunchedEffect(pickedCoverUri) {
+        if (pickedCoverUri != null && selectedTemplate?.preservesBaseCover == false) {
+            selectedTemplate = null
+        }
+    }
+
+    val effectiveBaseBitmap = galleryRawBitmap ?: existingCoverRawBitmap
+
+    // Tạo bitmap xem trước sắc nét theo thời gian thực khi chọn mẫu bìa hoặc đổi màu nhấn
+    var templatePreviewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(
+        selectedTemplate,
+        selectedAccentColor,
+        titleText,
+        authorText,
+        genreText,
+        effectiveBaseBitmap
+    ) {
+        val tmpl = selectedTemplate
+        templatePreviewBitmap = if (tmpl != null) {
+            withContext(Dispatchers.Default) {
+                BookCoverGenerator.renderCoverBitmap(
+                    template = tmpl,
+                    title = titleText,
+                    author = authorText,
+                    genre = genreText,
+                    widthPx = 420,
+                    heightPx = 610,
+                    baseCoverBitmap = if (tmpl.preservesBaseCover) effectiveBaseBitmap else null,
+                    customAccentColor = selectedAccentColor
+                ).asImageBitmap()
+            }
+        } else {
+            null
+        }
+    }
+
+    val galleryPreviewImageBitmap = remember(galleryRawBitmap) {
+        galleryRawBitmap?.asImageBitmap()
+    }
+
     IosFloatingDialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 600.dp)
+                .heightIn(max = 620.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1779,7 +1993,7 @@ fun EditLibraryBookDialog(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Phía trên: Xem trước bìa (trái) + Đổi ảnh bìa 5 mẫu Canvas & Chọn ảnh từ máy (phải)
+            // Phía trên: Xem trước bìa sắc nét (trái) + Đổi ảnh bìa & Nút chỉnh màu (phải)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1787,7 +2001,7 @@ fun EditLibraryBookDialog(
             ) {
                 // Trái: Khung ảnh bìa xem trước
                 val coverShape = RoundedCornerShape(10.dp)
-                val liveBmp = templatePreviewBitmap ?: galleryPreviewBitmap
+                val liveBmp = templatePreviewBitmap ?: galleryPreviewImageBitmap
                 if (liveBmp != null) {
                     Box(
                         modifier = Modifier
@@ -1807,6 +2021,7 @@ fun EditLibraryBookDialog(
                             bitmap = liveBmp,
                             contentDescription = "Xem trước bìa sách",
                             contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.High,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1820,30 +2035,188 @@ fun EditLibraryBookDialog(
                     )
                 }
 
-                // Phải: Mục Đổi ảnh bìa (5 mẫu dựng sẵn + Chọn ảnh từ máy)
+                // Phải: Tiêu đề + Icon chỉnh màu bìa + 2 nhóm mẫu bìa (Giữ ảnh cũ & Vẽ mới) + Chọn ảnh máy
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Đổi ảnh bìa",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        // Icon chỉnh màu cho các mẫu bìa
+                        NeoBrutalistPressBox(
+                            onClick = { showColorPickerPalette = !showColorPickerPalette },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.3.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = if (showColorPickerPalette || selectedAccentColor != null) {
+                                IosOrange.copy(alpha = 0.25f)
+                            } else {
+                                neoSecondaryPaperColor()
+                            },
+                            modifier = Modifier
+                                .height(30.dp)
+                                .testTag("edit_book_cover_color_picker_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = "Chỉnh màu bìa",
+                                    tint = selectedAccentColor?.let { Color(it) }
+                                        ?: MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Màu",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Bảng màu xổ ra khi bấm icon chỉnh màu
+                    AnimatedVisibility(visible = showColorPickerPalette) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(neoSecondaryPaperColor())
+                                .border(1.2.dp, inkBorder.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .padding(7.dp)
+                                .testTag("edit_book_cover_color_palette")
+                        ) {
+                            BookCoverGenerator.COLOR_PALETTE_OPTIONS.forEach { colorOpt ->
+                                val isColorSel = selectedAccentColor == colorOpt.argbInt
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (colorOpt.argbInt != null) Color(colorOpt.argbInt)
+                                            else neoPaperSurfaceColor()
+                                        )
+                                        .border(
+                                            width = if (isColorSel) 2.2.dp else 1.2.dp,
+                                            color = if (isColorSel) IosBlue else inkBorder,
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            selectedAccentColor = colorOpt.argbInt
+                                            // Nếu người dùng chọn màu mà chưa chọn mẫu nào, tự kích hoạt mẫu Khung giữ ảnh
+                                            if (selectedTemplate == null && colorOpt.argbInt != null) {
+                                                selectedTemplate = BookCoverTemplate.PHOTO_CLASSIC_FRAME
+                                            }
+                                        }
+                                        .testTag("cover_color_swatch_${colorOpt.id}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (colorOpt.argbInt == null) {
+                                        Text(
+                                            text = "×",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    } else if (isColorSel) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = colorOpt.label,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Nhóm 1: 4 mẫu giữ nguyên ảnh bìa cũ
                     Text(
-                        text = "Đổi ảnh bìa",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Chọn 1 trong 5 mẫu bìa tự vẽ chữ trực tiếp:",
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp,
+                        text = "Mẫu giữ nguyên ảnh bìa cũ:",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        BookCoverTemplate.entries.forEach { tmpl ->
+                        photoPreservingTemplates.forEach { tmpl ->
                             val isSelected = selectedTemplate == tmpl
+                            val dotColor = selectedAccentColor?.let { Color(it) } ?: Color(tmpl.accentHex)
+                            NeoBrutalistPressBox(
+                                onClick = {
+                                    selectedTemplate = if (isSelected) null else tmpl
+                                },
+                                isPill = true,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.4.dp,
+                                borderWidth = 1.3.dp,
+                                containerColor = if (isSelected) IosOrange else neoSecondaryPaperColor(),
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .testTag("cover_template_${tmpl.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                            .border(1.dp, inkBorder, CircleShape)
+                                    )
+                                    Text(
+                                        text = tmpl.shortLabel,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (isSelected) NeoInkLight else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Nhóm 2: 5 mẫu vẽ bìa mới hoàn toàn
+                    Text(
+                        text = "Mẫu vẽ bìa mới (thay ảnh cũ):",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        solidArtTemplates.forEach { tmpl ->
+                            val isSelected = selectedTemplate == tmpl
+                            val dotColor = selectedAccentColor?.let { Color(it) } ?: Color(tmpl.swatchHex)
                             NeoBrutalistPressBox(
                                 onClick = {
                                     onClearPickedCoverUri()
@@ -1855,24 +2228,24 @@ fun EditLibraryBookDialog(
                                 borderWidth = 1.3.dp,
                                 containerColor = if (isSelected) IosOrange else neoSecondaryPaperColor(),
                                 modifier = Modifier
-                                    .height(30.dp)
+                                    .height(28.dp)
                                     .testTag("cover_template_${tmpl.id}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(11.dp)
+                                            .size(10.dp)
                                             .clip(CircleShape)
-                                            .background(Color(tmpl.swatchHex))
+                                            .background(dotColor)
                                             .border(1.dp, inkBorder, CircleShape)
                                     )
                                     Text(
                                         text = tmpl.shortLabel,
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                         color = if (isSelected) NeoInkLight else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -1897,7 +2270,7 @@ fun EditLibraryBookDialog(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp)
+                            .height(34.dp)
                             .testTag("edit_book_pick_gallery_cover_button")
                     ) {
                         Row(
@@ -1913,7 +2286,7 @@ fun EditLibraryBookDialog(
                             )
                             Text(
                                 text = "Chọn ảnh từ máy",
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -1977,7 +2350,8 @@ fun EditLibraryBookDialog(
                                 authorText.trim(),
                                 genreText.trim(),
                                 selectedTemplate,
-                                if (selectedTemplate == null) pickedCoverUri else null
+                                pickedCoverUri,
+                                selectedAccentColor
                             )
                         },
                         modifier = Modifier.testTag("edit_book_save_button")

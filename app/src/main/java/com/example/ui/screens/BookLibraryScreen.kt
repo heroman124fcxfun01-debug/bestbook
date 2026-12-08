@@ -256,8 +256,9 @@ fun BookLibraryScreen(
         author: String,
         genre: String,
         template: BookCoverTemplate?,
-        customCoverUri: Uri?
-    ) -> Unit = { _, _, _, _, _, _ -> },
+        customCoverUri: Uri?,
+        coverAccentColor: Int?
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onRequestPreTranslateBook: (LibraryBook) -> Unit = {},
     onStartPreTranslateBook: (LibraryBook, ReaderTranslationMode) -> Unit = { _, _ -> },
     onCleanBookInPlace: (LibraryBook) -> Unit = {},
@@ -289,6 +290,8 @@ fun BookLibraryScreen(
 
     var openedCollectionId by remember { mutableStateOf<String?>(null) }
     var drillDownGroup by remember { mutableStateOf<LibraryGroupDrillDown?>(null) }
+    var isCollectionSearchOpen by remember { mutableStateOf(false) }
+    var collectionSearchQuery by remember { mutableStateOf("") }
 
     var isMultiSelectMode by remember { mutableStateOf(false) }
     var selectedBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -301,6 +304,7 @@ fun BookLibraryScreen(
     var showCreateCollectionDialog by remember { mutableStateOf(false) }
     var pickerTargetCollection by remember { mutableStateOf<BookCollection?>(null) }
     var assignCollectionBooks by remember { mutableStateOf<List<LibraryBook>?>(null) }
+    var movingFromCollectionId by remember { mutableStateOf<String?>(null) }
     var editingBook by remember { mutableStateOf<LibraryBook?>(null) }
 
     val activeCollection = remember(collections, openedCollectionId) {
@@ -317,9 +321,10 @@ fun BookLibraryScreen(
         visibleDuplicateGroups.sumOf { it.books.size }
     }
 
-    // Back gesture exits multi-select, Kho sách duplicate review, or sub-views cleanly
+    // Back gesture exits multi-select, collection search, Kho sách duplicate review, or sub-views cleanly
     BackHandler(
         enabled = isMultiSelectMode ||
+            isCollectionSearchOpen ||
             openedCollectionId != null ||
             drillDownGroup != null ||
             activeFilter == LibraryFilterMode.BOOK_VAULT
@@ -329,7 +334,17 @@ fun BookLibraryScreen(
                 isMultiSelectMode = false
                 selectedBookIds = emptySet()
             }
-            openedCollectionId != null -> openedCollectionId = null
+            isCollectionSearchOpen -> {
+                isCollectionSearchOpen = false
+                collectionSearchQuery = ""
+            }
+            openedCollectionId != null -> {
+                openedCollectionId = null
+                isCollectionSearchOpen = false
+                collectionSearchQuery = ""
+                isMultiSelectMode = false
+                selectedBookIds = emptySet()
+            }
             drillDownGroup != null -> drillDownGroup = null
             activeFilter == LibraryFilterMode.BOOK_VAULT -> {
                 selectedDuplicateDeleteIds = emptySet()
@@ -397,71 +412,204 @@ fun BookLibraryScreen(
                 )
             } else if (activeCollection != null || drillDownGroup != null) {
                 val subTitle = activeCollection?.name ?: drillDownGroup?.title.orEmpty()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable {
-                                openedCollectionId = null
-                                drillDownGroup = null
-                            }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowBackIosNew,
-                            contentDescription = "Quay lại",
-                            tint = accentBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = subTitle,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    openedCollectionId = null
+                                    drillDownGroup = null
+                                    isCollectionSearchOpen = false
+                                    collectionSearchQuery = ""
+                                    isMultiSelectMode = false
+                                    selectedBookIds = emptySet()
+                                }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowBackIosNew,
+                                contentDescription = "Quay lại",
+                                tint = accentBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = subTitle,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (activeCollection != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                // Nút Tìm kiếm sách trong bộ sưu tập
+                                Ios3DCircleIconButton(
+                                    onClick = {
+                                        isCollectionSearchOpen = !isCollectionSearchOpen
+                                        if (!isCollectionSearchOpen) {
+                                            collectionSearchQuery = ""
+                                        }
+                                    },
+                                    size = 34.dp,
+                                    highlighted = isCollectionSearchOpen || collectionSearchQuery.isNotBlank(),
+                                    highlightBg = IosOrange,
+                                    modifier = Modifier.testTag("collection_detail_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Tìm kiếm trong bộ sưu tập",
+                                        tint = if (isCollectionSearchOpen || collectionSearchQuery.isNotBlank()) {
+                                            NeoInkLight
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+
+                                // Nút Chọn hàng loạt để xóa hoặc chuyển đi
+                                Ios3DCircleIconButton(
+                                    onClick = {
+                                        isMultiSelectMode = !isMultiSelectMode
+                                        if (!isMultiSelectMode) {
+                                            selectedBookIds = emptySet()
+                                        }
+                                    },
+                                    size = 34.dp,
+                                    highlighted = isMultiSelectMode,
+                                    highlightBg = LibraryCoralRed,
+                                    modifier = Modifier.testTag("collection_detail_select_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Checklist,
+                                        contentDescription = "Chọn hàng loạt sách trong bộ sưu tập",
+                                        tint = if (isMultiSelectMode) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+
+                                // Nút Thêm sách vào bộ sưu tập
+                                NeoBrutalistPressBox(
+                                    onClick = { pickerTargetCollection = activeCollection },
+                                    isPill = true,
+                                    shadowOffset = 2.5.dp,
+                                    pressDepth = 1.8.dp,
+                                    containerColor = IosOrange,
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("collection_detail_add_books_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Thêm sách",
+                                            tint = NeoInkLight,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Thêm sách",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = NeoInkLight,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    if (activeCollection != null) {
-                        NeoBrutalistPressBox(
-                            onClick = { pickerTargetCollection = activeCollection },
-                            isPill = true,
-                            shadowOffset = 2.5.dp,
-                            pressDepth = 1.8.dp,
-                            containerColor = IosOrange,
+                    // Thanh tìm kiếm inline trong Bộ sưu tập đang mở
+                    AnimatedVisibility(visible = activeCollection != null && isCollectionSearchOpen) {
+                        Box(
                             modifier = Modifier
-                                .height(34.dp)
-                                .testTag("collection_detail_add_books_button")
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp, end = 3.dp)
+                                .height(38.dp)
+                                .neoHardOffsetShadow(cornerRadius = 999.dp, offsetX = 2.5.dp, offsetY = 2.5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(neoPaperSurfaceColor())
+                                .border(1.4.dp, neoInkBorderColor(), RoundedCornerShape(50))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = "Thêm sách",
-                                    tint = NeoInkLight,
-                                    modifier = Modifier.size(14.dp)
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Text(
-                                    text = "Thêm sách",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = NeoInkLight,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (collectionSearchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Tìm sách trong \"${activeCollection?.name.orEmpty()}\"...",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = collectionSearchQuery,
+                                        onValueChange = { collectionSearchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(IosBlue),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("collection_detail_search_input")
+                                    )
+                                }
+                                if (collectionSearchQuery.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .clickable { collectionSearchQuery = "" },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Xóa tìm kiếm trong bộ sưu tập",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -854,7 +1002,7 @@ fun BookLibraryScreen(
                 )
             }
 
-            // Multi-select batch toolbar when active
+            // Multi-select batch toolbar when active (hỗ trợ cả Thư viện chính lẫn Bộ sưu tập: Chuyển đi / Xóa)
             AnimatedVisibility(visible = isMultiSelectMode) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -862,46 +1010,83 @@ fun BookLibraryScreen(
                     border = BorderStroke(0.8.dp, subtleBorder),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 10.dp)
+                        .padding(top = 8.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = "Đã chọn ${selectedBookIds.size} sách",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (selectedBookIds.isNotEmpty()) {
-                                TextButton(
-                                    onClick = {
-                                        val selectedBooks = books.filter { it.id in selectedBookIds }
-                                        assignCollectionBooks = selectedBooks
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text("Sưu tập", fontSize = 12.sp, color = accentBlue, fontWeight = FontWeight.SemiBold)
+                                val currentCol = activeCollection
+                                if (currentCol != null) {
+                                    TextButton(
+                                        onClick = {
+                                            val selectedBooks = books.filter { it.id in selectedBookIds }
+                                            movingFromCollectionId = currentCol.id
+                                            assignCollectionBooks = selectedBooks
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.testTag("collection_multi_move_button")
+                                    ) {
+                                        Text(
+                                            text = "Chuyển đi",
+                                            fontSize = 12.sp,
+                                            color = accentBlue,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    TwoTapDeletePillButton(
+                                        label = "Xóa",
+                                        armedLabel = "Bấm lại xóa",
+                                        key = selectedBookIds.size,
+                                        onConfirmedDelete = {
+                                            val remaining = currentCol.bookIds.filterNot { it in selectedBookIds }.toSet()
+                                            onSetCollectionBooks(currentCol.id, remaining)
+                                            selectedBookIds = emptySet()
+                                            isMultiSelectMode = false
+                                        },
+                                        modifier = Modifier.testTag("collection_multi_delete_button")
+                                    )
+                                } else {
+                                    TextButton(
+                                        onClick = {
+                                            val selectedBooks = books.filter { it.id in selectedBookIds }
+                                            movingFromCollectionId = null
+                                            assignCollectionBooks = selectedBooks
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Sưu tập", fontSize = 12.sp, color = accentBlue, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    TwoTapDeletePillButton(
+                                        label = "Xóa",
+                                        armedLabel = "Bấm lại xóa",
+                                        key = selectedBookIds.size,
+                                        onConfirmedDelete = {
+                                            selectedBookIds.forEach { onDeleteBook(it) }
+                                            selectedBookIds = emptySet()
+                                            isMultiSelectMode = false
+                                        },
+                                        modifier = Modifier.testTag("library_multi_delete_button")
+                                    )
                                 }
-                                TwoTapDeletePillButton(
-                                    label = "Xóa",
-                                    armedLabel = "Bấm lại xóa",
-                                    key = selectedBookIds.size,
-                                    onConfirmedDelete = {
-                                        selectedBookIds.forEach { onDeleteBook(it) }
-                                        selectedBookIds = emptySet()
-                                        isMultiSelectMode = false
-                                    },
-                                    modifier = Modifier.testTag("library_multi_delete_button")
-                                )
                             }
                             TextButton(
                                 onClick = {
@@ -974,6 +1159,17 @@ fun BookLibraryScreen(
                                 val map = books.associateBy { it.id }
                                 currentActiveCollection.bookIds.mapNotNull { map[it] }
                             }
+                            val filteredCollectionBooks = remember(booksInCollection, collectionSearchQuery) {
+                                val q = normalizeCollectionSearchQuery(collectionSearchQuery)
+                                if (q.isEmpty()) {
+                                    booksInCollection
+                                } else {
+                                    booksInCollection.filter { book ->
+                                        normalizeCollectionSearchQuery(book.title).contains(q) ||
+                                            normalizeCollectionSearchQuery(book.author).contains(q)
+                                    }
+                                }
+                            }
                             if (booksInCollection.isEmpty()) {
                                 LibraryEmptyStateCard(
                                     icon = Icons.Rounded.CollectionsBookmark,
@@ -982,10 +1178,18 @@ fun BookLibraryScreen(
                                     actionLabel = "+ Thêm sách",
                                     onActionClick = { pickerTargetCollection = currentActiveCollection }
                                 )
+                            } else if (filteredCollectionBooks.isEmpty()) {
+                                LibraryEmptyStateCard(
+                                    icon = Icons.Rounded.Search,
+                                    title = "Không tìm thấy sách phù hợp",
+                                    subtitle = "Không có cuốn nào khớp \"$collectionSearchQuery\" trong bộ sưu tập này.",
+                                    actionLabel = "Xóa tìm kiếm",
+                                    onActionClick = { collectionSearchQuery = "" }
+                                )
                             } else {
                                 LibraryBooksDisplaySwitch(
                                     viewMode = viewMode,
-                                    books = booksInCollection,
+                                    books = filteredCollectionBooks,
                                     isMultiSelectMode = isMultiSelectMode,
                                     selectedBookIds = selectedBookIds,
                                     dividerColor = dividerColor,
@@ -1004,7 +1208,10 @@ fun BookLibraryScreen(
                                     onPreTranslateBook = onRequestPreTranslateBook,
                                     onCleanBook = onCleanBookInPlace,
                                     onExportBook = onExportBook,
-                                    onAddToCollection = { assignCollectionBooks = listOf(it) },
+                                    onAddToCollection = {
+                                        movingFromCollectionId = null
+                                        assignCollectionBooks = listOf(it)
+                                    },
                                     onDeleteBook = { bookId ->
                                         val remaining = currentActiveCollection.bookIds.filterNot { it == bookId }.toSet()
                                         onSetCollectionBooks(currentActiveCollection.id, remaining)
@@ -1253,63 +1460,90 @@ fun BookLibraryScreen(
                     modifier = Modifier.testTag("library_sort_filter_title")
                 )
 
-                Text(
-                    text = "TRẠNG THÁI ĐỌC",
-                    fontSize = 10.5.sp,
-                    letterSpacing = 0.6.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Trạng thái đọc",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.84f)
+                    )
+                    LibraryPillDropdownSelector(
+                        selectedLabel = statusFilter.label,
+                        options = LibraryReadStatusFilter.entries,
+                        selectedOption = statusFilter,
+                        optionLabel = { it.label },
+                        onSelectOption = { statusFilter = it },
+                        leadingIcon = Icons.Rounded.FilterList,
+                        testTagPrefix = "library_status_dropdown",
+                        modifier = Modifier.weight(1.16f)
+                    )
+                }
 
-                LibraryPillDropdownSelector(
-                    selectedLabel = statusFilter.label,
-                    options = LibraryReadStatusFilter.entries,
-                    selectedOption = statusFilter,
-                    optionLabel = { it.label },
-                    onSelectOption = { statusFilter = it },
-                    leadingIcon = Icons.Rounded.FilterList,
-                    testTagPrefix = "library_status_dropdown"
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Sắp xếp",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.84f)
+                    )
+                    LibraryPillDropdownSelector(
+                        selectedLabel = sortOption.label,
+                        options = LibrarySortOption.entries,
+                        selectedOption = sortOption,
+                        optionLabel = { it.label },
+                        onSelectOption = { sortOption = it },
+                        leadingIcon = Icons.AutoMirrored.Rounded.Sort,
+                        testTagPrefix = "library_sort_dropdown",
+                        modifier = Modifier.weight(1.16f)
+                    )
+                }
 
-                Text(
-                    text = "SẮP XẾP DANH SÁCH",
-                    fontSize = 10.5.sp,
-                    letterSpacing = 0.6.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                LibraryPillDropdownSelector(
-                    selectedLabel = sortOption.label,
-                    options = LibrarySortOption.entries,
-                    selectedOption = sortOption,
-                    optionLabel = { it.label },
-                    onSelectOption = { sortOption = it },
-                    leadingIcon = Icons.AutoMirrored.Rounded.Sort,
-                    testTagPrefix = "library_sort_dropdown"
-                )
-
-                Text(
-                    text = "CHẾ ĐỘ XEM",
-                    fontSize = 10.5.sp,
-                    letterSpacing = 0.6.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                LibraryPillDropdownSelector(
-                    selectedLabel = viewMode.label,
-                    options = LibraryViewMode.entries,
-                    selectedOption = viewMode,
-                    optionLabel = { it.label },
-                    optionIcon = { it.icon },
-                    onSelectOption = { selected ->
-                        viewMode = selected
-                        libraryUiPrefs.edit().putString("library_view_mode", selected.storageKey).apply()
-                    },
-                    leadingIcon = viewMode.icon,
-                    testTagPrefix = "library_view_mode_dropdown"
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Chế độ xem",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.84f)
+                    )
+                    LibraryPillDropdownSelector(
+                        selectedLabel = viewMode.label,
+                        options = LibraryViewMode.entries,
+                        selectedOption = viewMode,
+                        optionLabel = { it.label },
+                        optionIcon = { it.icon },
+                        onSelectOption = { selected ->
+                            viewMode = selected
+                            libraryUiPrefs.edit().putString("library_view_mode", selected.storageKey).apply()
+                        },
+                        leadingIcon = viewMode.icon,
+                        testTagPrefix = "library_view_mode_dropdown",
+                        modifier = Modifier.weight(1.16f)
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(2.dp))
 
@@ -1372,9 +1606,10 @@ fun BookLibraryScreen(
         )
     }
 
-    // Dialog 3: Quick add 1 or multiple books to an existing Collection
+    // Dialog 3: Quick add or move 1 or multiple books to an existing Collection
     val booksToAssign = assignCollectionBooks
     if (!booksToAssign.isNullOrEmpty()) {
+        val sourceColId = movingFromCollectionId
         val label = if (booksToAssign.size == 1) {
             booksToAssign.first().title
         } else {
@@ -1384,9 +1619,19 @@ fun BookLibraryScreen(
             titleLabel = label,
             existingBookIds = booksToAssign.map { it.id }.toSet(),
             collections = collections,
+            dialogTitle = if (sourceColId != null) "Chuyển đến bộ sưu tập" else "Thêm vào bộ sưu tập",
             onSelectCollection = { col ->
+                val movedIds = booksToAssign.map { it.id }.toSet()
                 booksToAssign.forEach { b -> onAddBookToCollection(col.id, b.id) }
+                if (sourceColId != null && sourceColId != col.id) {
+                    val sourceCol = collections.firstOrNull { it.id == sourceColId }
+                    if (sourceCol != null) {
+                        val remaining = sourceCol.bookIds.filterNot { it in movedIds }.toSet()
+                        onSetCollectionBooks(sourceCol.id, remaining)
+                    }
+                }
                 assignCollectionBooks = null
+                movingFromCollectionId = null
                 if (isMultiSelectMode) {
                     isMultiSelectMode = false
                     selectedBookIds = emptySet()
@@ -1394,9 +1639,13 @@ fun BookLibraryScreen(
             },
             onCreateNewClick = {
                 assignCollectionBooks = null
+                movingFromCollectionId = null
                 showCreateCollectionDialog = true
             },
-            onDismiss = { assignCollectionBooks = null }
+            onDismiss = {
+                assignCollectionBooks = null
+                movingFromCollectionId = null
+            }
         )
     }
 
@@ -1426,8 +1675,8 @@ fun BookLibraryScreen(
             pickedCoverUri = pickedEditCoverUri,
             onPickCoverFromGallery = onPickEditCoverFromGallery,
             onClearPickedCoverUri = onClearPickedEditCoverUri,
-            onSave = { title, author, genre, template, customUri ->
-                onSaveBookEdit(bookBeingEdited.id, title, author, genre, template, customUri)
+            onSave = { title, author, genre, template, customUri, accentColor ->
+                onSaveBookEdit(bookBeingEdited.id, title, author, genre, template, customUri, accentColor)
                 onClearPickedEditCoverUri()
                 editingBook = null
             },
@@ -3322,3 +3571,17 @@ private fun LibraryMultiVersionCleanupContent(
         }
     }
 }
+
+private fun normalizeCollectionSearchQuery(raw: String): String {
+    val trimmed = raw.trim().lowercase()
+    if (trimmed.isEmpty()) return ""
+    val decomposed = java.text.Normalizer.normalize(trimmed, java.text.Normalizer.Form.NFD)
+    return buildString(decomposed.length) {
+        for (ch in decomposed) {
+            if (Character.getType(ch) != Character.NON_SPACING_MARK.toInt()) {
+                append(if (ch == 'đ') 'd' else ch)
+            }
+        }
+    }
+}
+

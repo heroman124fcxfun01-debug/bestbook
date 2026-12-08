@@ -117,10 +117,23 @@ data class WdeScanCheckpoint(
     val savedAtMillis: Long,
     val stopReason: String = "",
     /** Hàng đợi liên kết chương còn lại (dùng cho Chế độ 1: Quét theo trang nguồn/Mục lục để tiếp tục chính xác). */
-    val remainingChapterLinks: List<WdeChapterLink> = emptyList()
+    val remainingChapterLinks: List<WdeChapterLink> = emptyList(),
+    /** Mục lục tự động được tạo sẵn ngay trên bản lưu tạm (nhận diện Chương, Phần, chữ to mục đề đầu). */
+    val autoTocEntries: List<WdeAutoTocItem> = emptyList()
 ) {
     val chapterCount: Int get() = chapters.size
 }
+
+/**
+ * Một mục trong Mục lục tự động của WDE (dùng cho cả bản lưu tạm lẫn EPUB khi ấn Lưu).
+ */
+data class WdeAutoTocItem(
+    val index: Int,
+    val title: String,
+    val sourceChapterIndex: Int,
+    val paragraphIndex: Int = 0,
+    val kind: String = "chapter" // "part" | "chapter" | "heading"
+)
 
 /**
  * Loại trang web truyện được tự động nhận diện theo thời gian thực.
@@ -233,7 +246,9 @@ data class WdeScrapedChapter(
     val sourceUrl: String,
     val title: String,
     val paragraphs: List<String>,
-    val scrapedAtMillis: Long = System.currentTimeMillis()
+    val scrapedAtMillis: Long = System.currentTimeMillis(),
+    /** Các dòng chữ to / thẻ tiêu đề (h1..h4, cỡ chữ nổi bật) phát hiện từ DOM của trang để tự tạo mục lục. */
+    val detectedHeadings: List<String> = emptyList()
 )
 
 /**
@@ -331,6 +346,8 @@ data class WdeSessionState(
     val minPageDelayMs: Long = 300L,
     /** Điểm dừng quét dở chưa lưu được phát hiện từ wde_scan_checkpoint.json. */
     val pendingCheckpoint: WdeScanCheckpoint? = null,
+    /** Mục lục tự động cập nhật theo thời gian thực trong lúc quét (chương, phần, tiêu đề chữ to). */
+    val autoTocPreview: List<WdeAutoTocItem> = emptyList(),
     /** Đang phân tích DOM / dò Mục lục theo yêu cầu khi người dùng mở hộp thoại Quét hoặc Quét tiếp. */
     val isInspectingSourcePage: Boolean = false
 ) {

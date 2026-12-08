@@ -39,6 +39,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LibraryAddCheck
 import androidx.compose.material.icons.rounded.Public
@@ -85,6 +88,7 @@ import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
 import com.example.ui.theme.NeoInkLight
+import com.example.wde.WdeAutoTocItem
 import com.example.wde.WdeCollectRangeConfig
 import com.example.wde.WdeCollectRangeMode
 import com.example.wde.WdeCoverChoice
@@ -473,6 +477,7 @@ fun WdeSaveBookDialog(
     initialGenre: String,
     initialCoverUrl: String,
     chapterCount: Int,
+    autoTocPreview: List<WdeAutoTocItem> = emptyList(),
     onDismiss: () -> Unit,
     onConfirmSave: (
         title: String,
@@ -555,11 +560,12 @@ fun WdeSaveBookDialog(
         }
     }
 
-    // Live-rendered Canvas cover preview from PHẦN 1 BookCoverGenerator
+    // Live-rendered Canvas cover preview from PHẦN 1 BookCoverGenerator (hỗ trợ cả mẫu giữ ảnh gốc 3D/khung)
     val activeTemplate = (coverChoice as? WdeCoverChoice.BuiltInTemplate)?.template
         ?: BookCoverTemplate.CLASSIC_PAPER
+    val activeBaseBitmap = galleryBitmap ?: webCoverBitmap
     var liveTemplateBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(activeTemplate, titleText, authorText, genreText) {
+    LaunchedEffect(activeTemplate, titleText, authorText, genreText, activeBaseBitmap) {
         liveTemplateBitmap = withContext(Dispatchers.Default) {
             BookCoverGenerator.renderCoverBitmap(
                 template = activeTemplate,
@@ -567,7 +573,8 @@ fun WdeSaveBookDialog(
                 author = authorText.ifBlank { "Sưu tầm Web" },
                 genre = genreText,
                 widthPx = 280,
-                heightPx = 408
+                heightPx = 408,
+                baseCoverBitmap = if (activeTemplate.preservesBaseCover) activeBaseBitmap else null
             )
         }
     }
@@ -859,9 +866,62 @@ fun WdeSaveBookDialog(
                             }
                         }
 
+                        // Mẫu giữ nguyên ảnh bìa cũ (3D, nổi 3D, poster, hoàng kim, triển lãm...) khi đã có ảnh web hoặc ảnh máy
+                        if (activeBaseBitmap != null) {
+                            val photoTemplates = remember {
+                                BookCoverTemplate.entries.filter { it.preservesBaseCover }
+                            }
+                            Text(
+                                text = "Mẫu giữ nguyên ảnh bìa (3D & khung):",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IosBlue
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                photoTemplates.forEach { tpl ->
+                                    val isSel = (coverChoice as? WdeCoverChoice.BuiltInTemplate)?.template == tpl
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (isSel) IosBlue else trayBg)
+                                            .border(
+                                                width = if (isSel) 1.5.dp else 1.1.dp,
+                                                color = borderCol,
+                                                shape = RoundedCornerShape(50)
+                                            )
+                                            .clickable {
+                                                coverChoice = WdeCoverChoice.BuiltInTemplate(tpl)
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                                            .testTag("wde_cover_template_${tpl.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(11.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(tpl.swatchHex))
+                                                .border(1.dp, Color(tpl.accentHex), CircleShape)
+                                        )
+                                        Text(
+                                            text = tpl.shortLabel,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSel) Color.White else primaryInk,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // 5 Built-in BookCoverTemplate Chips (PHẦN 1 shared generator)
                         Text(
-                            text = "5 mẫu bìa vẽ trực tiếp:",
+                            text = "5 mẫu bìa vẽ mới:",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = secondaryInk
@@ -906,6 +966,94 @@ fun WdeSaveBookDialog(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Xem trước Mục lục tự động (phát hiện Chương, Phần & chữ to mục đề đầu)
+                if (autoTocPreview.isNotEmpty()) {
+                    var tocExpanded by remember { mutableStateOf(false) }
+                    val visibleItems = remember(autoTocPreview, tocExpanded) {
+                        if (tocExpanded) autoTocPreview.take(30) else autoTocPreview.take(4)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(trayBg)
+                            .border(1.3.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp)
+                            .testTag("wde_save_auto_toc_card"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { tocExpanded = !tocExpanded }
+                                .testTag("wde_save_auto_toc_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FormatListBulleted,
+                                contentDescription = "Mục lục tự động",
+                                tint = IosBlue,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Mục lục tự động (${autoTocPreview.size} mục)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (autoTocPreview.size > 4) {
+                                Icon(
+                                    imageVector = if (tocExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (tocExpanded) "Thu gọn mục lục" else "Mở rộng mục lục",
+                                    tint = secondaryInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        visibleItems.forEach { item ->
+                            val badgeColor = when (item.kind) {
+                                "part" -> IosOrange
+                                "heading" -> IosGreen
+                                else -> IosBlue
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(badgeColor)
+                                )
+                                Text(
+                                    text = item.title,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (item.kind == "part") FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        if (!tocExpanded && autoTocPreview.size > 4) {
+                            Text(
+                                text = "+ ${autoTocPreview.size - 4} mục khác (chạm để xem thêm)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IosBlue,
+                                modifier = Modifier.clickable { tocExpanded = true }
+                            )
                         }
                     }
                 }

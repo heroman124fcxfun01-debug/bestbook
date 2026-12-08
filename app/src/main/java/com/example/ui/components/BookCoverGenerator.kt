@@ -64,6 +64,46 @@ enum class BookCoverTemplate(
         accentHex = 0xFFD9463E,
         preservesBaseCover = true
     ),
+    PHOTO_3D_HARDCOVER(
+        id = "photo_3d_hardcover",
+        label = "Bìa cứng 3D giữ ảnh",
+        shortLabel = "Bìa 3D",
+        swatchHex = 0xFF231D1A,
+        accentHex = 0xFFD9A648,
+        preservesBaseCover = true
+    ),
+    PHOTO_3D_FLOATING_CARD(
+        id = "photo_3d_floating_card",
+        label = "Khung nổi 3D giữ ảnh",
+        shortLabel = "Nổi 3D",
+        swatchHex = 0xFF1A2230,
+        accentHex = 0xFF56CCF2,
+        preservesBaseCover = true
+    ),
+    PHOTO_CINEMA_POSTER(
+        id = "photo_cinema_poster",
+        label = "Poster điện ảnh giữ ảnh",
+        shortLabel = "Poster",
+        swatchHex = 0xFF14161D,
+        accentHex = 0xFFF2C94C,
+        preservesBaseCover = true
+    ),
+    PHOTO_GOLD_ROYAL(
+        id = "photo_gold_royal",
+        label = "Viền hoàng kim giữ ảnh",
+        shortLabel = "Hoàng kim",
+        swatchHex = 0xFF2A1C16,
+        accentHex = 0xFFE5B84B,
+        preservesBaseCover = true
+    ),
+    PHOTO_POLAROID_GALLERY(
+        id = "photo_polaroid_gallery",
+        label = "Khung triển lãm giữ ảnh",
+        shortLabel = "Triển lãm",
+        swatchHex = 0xFFF5EFE4,
+        accentHex = 0xFF7A3E24,
+        preservesBaseCover = true
+    ),
     CLASSIC_PAPER(
         id = "classic_paper",
         label = "Giấy cổ điển",
@@ -161,6 +201,21 @@ object BookCoverGenerator {
                 canvas, safeW, safeH, cleanTitle, cleanAuthor, cleanGenre, baseCoverBitmap, customAccentColor
             )
             BookCoverTemplate.PHOTO_MAGAZINE_TOP -> drawPhotoMagazineTop(
+                canvas, safeW, safeH, cleanTitle, cleanAuthor, cleanGenre, baseCoverBitmap, customAccentColor
+            )
+            BookCoverTemplate.PHOTO_3D_HARDCOVER -> drawPhoto3dHardcover(
+                canvas, safeW, safeH, cleanTitle, cleanAuthor, cleanGenre, baseCoverBitmap, customAccentColor
+            )
+            BookCoverTemplate.PHOTO_3D_FLOATING_CARD -> drawPhoto3dFloatingCard(
+                canvas, safeW, safeH, cleanTitle, cleanAuthor, cleanGenre, baseCoverBitmap, customAccentColor
+            )
+            BookCoverTemplate.PHOTO_CINEMA_POSTER -> drawPhotoCinemaPoster(
+                canvas, safeW, safeH, cleanTitle, cleanAuthor, cleanGenre, baseCoverBitmap, customAccentColor
+            )
+            BookCoverTemplate.PHOTO_GOLD_ROYAL -> drawPhotoGoldRoyal(
+                canvas, safeW, safeH, cleanTitle, cleanAuthor, cleanGenre, baseCoverBitmap, customAccentColor
+            )
+            BookCoverTemplate.PHOTO_POLAROID_GALLERY -> drawPhotoPolaroidGallery(
                 canvas, safeW, safeH, cleanTitle, cleanAuthor, cleanGenre, baseCoverBitmap, customAccentColor
             )
             BookCoverTemplate.CLASSIC_PAPER -> drawClassicPaper(
@@ -593,6 +648,797 @@ object BookCoverGenerator {
             textSizePx = w * 0.048f,
             color = Color.WHITE,
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+            maxLines = 1
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Photo Template 5: Bìa cứng 3D (Realistic 3D hardcover book with spine & page edges)
+    // -------------------------------------------------------------------------
+    private fun drawPhoto3dHardcover(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        title: String,
+        author: String,
+        genre: String,
+        baseCoverBitmap: Bitmap?,
+        customAccentColor: Int?
+    ) {
+        val accent = customAccentColor ?: Color.parseColor("#D9A648")
+        // 1. Nền studio có chiều sâu lấy sắc thái trầm từ màu nhấn + ảnh mờ rất nhẹ
+        val studioTop = blendColors(Color.parseColor("#2A2420"), darkenColor(accent, 0.52f), 0.42f)
+        val studioMid = blendColors(Color.parseColor("#1A1715"), darkenColor(accent, 0.68f), 0.35f)
+        val studioBot = Color.parseColor("#100E0D")
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(studioTop, studioMid, studioBot),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+        // Ánh sáng studio mềm chiếu từ trên trái
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                w * 0.1f, 0f, w * 0.85f, h * 0.7f,
+                withAlpha(lightenColor(accent, 0.45f), 42),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glowPaint)
+
+        // Tọa độ cuốn sách 3D nổi giữa khung
+        val bookLeft = w * 0.085f
+        val bookTop = h * 0.068f
+        val spineW = w * 0.085f
+        val pageThickX = w * 0.044f
+        val pageThickY = h * 0.022f
+        val coverLeft = bookLeft + spineW
+        val coverRight = w - w * 0.115f
+        val coverBottom = h - h * 0.095f
+        val cornerR = w * 0.020f
+
+        // 2. Bóng đổ 3D nhiều tầng phía dưới và bên phải cuốn sách
+        for (layer in 4 downTo 1) {
+            val dx = w * 0.011f * layer
+            val dy = h * 0.010f * layer
+            val alpha = (28 + (5 - layer) * 14).coerceIn(18, 95)
+            val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(alpha, 0, 0, 0)
+            }
+            canvas.drawRoundRect(
+                RectF(
+                    bookLeft + dx * 0.7f,
+                    bookTop + dy * 0.8f,
+                    coverRight + pageThickX + dx,
+                    coverBottom + pageThickY + dy
+                ),
+                cornerR * 1.4f, cornerR * 1.4f, shadowPaint
+            )
+        }
+
+        // 3. Khối mép giấy kem 3D lộ ra ở cạnh phải và cạnh đáy
+        val backCoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = darkenColor(accent, 0.58f)
+        }
+        canvas.drawRoundRect(
+            RectF(
+                coverLeft + pageThickX * 0.45f,
+                bookTop + pageThickY * 0.7f,
+                coverRight + pageThickX + w * 0.008f,
+                coverBottom + pageThickY + h * 0.006f
+            ),
+            cornerR, cornerR, backCoverPaint
+        )
+
+        val pagesRect = RectF(
+            coverLeft + pageThickX * 0.2f,
+            bookTop + pageThickY * 0.45f,
+            coverRight + pageThickX,
+            coverBottom + pageThickY
+        )
+        val pagesPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                coverRight, bookTop, coverRight + pageThickX, bookTop,
+                intArrayOf(
+                    Color.parseColor("#D5C7AE"),
+                    Color.parseColor("#F5EEDB"),
+                    Color.parseColor("#E3D5BC")
+                ),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(pagesRect, cornerR * 0.7f, cornerR * 0.7f, pagesPaint)
+
+        // Các đường vân trang giấy siêu mảnh ở cạnh phải và đáy
+        val leafLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(58, 92, 74, 52)
+            strokeWidth = (w * 0.0018f).coerceAtLeast(1f)
+        }
+        val rightEdgeLines = 6
+        for (i in 1..rightEdgeLines) {
+            val lx = coverRight + (pageThickX * i / (rightEdgeLines + 1f))
+            canvas.drawLine(lx, bookTop + pageThickY * 0.6f, lx, coverBottom + pageThickY * 0.75f, leafLinePaint)
+        }
+        val botEdgeLines = 4
+        for (i in 1..botEdgeLines) {
+            val ly = coverBottom + (pageThickY * i / (botEdgeLines + 1f))
+            canvas.drawLine(coverLeft + w * 0.01f, ly, coverRight + pageThickX * 0.85f, ly, leafLinePaint)
+        }
+
+        // 4. Gáy sách 3D bên trái dạng trụ cong ánh sáng thực
+        val spineBase = if (isLightColor(accent)) darkenColor(accent, 0.36f) else darkenColor(accent, 0.25f)
+        val spinePath = Path().apply {
+            addRoundRect(
+                RectF(bookLeft, bookTop, coverLeft + w * 0.014f, coverBottom),
+                floatArrayOf(cornerR * 1.6f, cornerR * 1.6f, 0f, 0f, 0f, 0f, cornerR * 1.6f, cornerR * 1.6f),
+                Path.Direction.CW
+            )
+        }
+        val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                bookLeft, 0f, coverLeft, 0f,
+                intArrayOf(
+                    darkenColor(spineBase, 0.55f),
+                    lightenColor(spineBase, 0.18f),
+                    spineBase,
+                    darkenColor(spineBase, 0.48f)
+                ),
+                floatArrayOf(0f, 0.28f, 0.68f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawPath(spinePath, spinePaint)
+
+        // Các gân gáy sách nổi 3D (embossed ribs)
+        val ribLight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(lightenColor(accent, 0.55f), 150)
+            strokeWidth = (h * 0.0045f).coerceAtLeast(1.8f)
+        }
+        val ribDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(135, 0, 0, 0)
+            strokeWidth = (h * 0.0045f).coerceAtLeast(1.8f)
+        }
+        for (r in floatArrayOf(0.18f, 0.36f, 0.64f, 0.82f)) {
+            val ry = bookTop + (coverBottom - bookTop) * r
+            canvas.drawLine(bookLeft + w * 0.006f, ry, coverLeft - w * 0.004f, ry, ribLight)
+            canvas.drawLine(bookLeft + w * 0.006f, ry + h * 0.005f, coverLeft - w * 0.004f, ry + h * 0.005f, ribDark)
+        }
+
+        // 5. Mặt bìa trước hiển thị ảnh gốc sắc nét bên trong khung bo góc bìa cứng
+        val frontRect = RectF(coverLeft, bookTop, coverRight, coverBottom)
+        val frontPath = Path().apply {
+            addRoundRect(
+                frontRect,
+                floatArrayOf(0f, 0f, cornerR, cornerR, cornerR, cornerR, 0f, 0f),
+                Path.Direction.CW
+            )
+        }
+        canvas.save()
+        canvas.clipPath(frontPath)
+        drawBasePhotoOrFallback(canvas, w, h, frontRect, baseCoverBitmap, accent)
+
+        // Rãnh gấp gáy sách (book hinge groove) tạo cảm giác vật lý 3D thật
+        val grooveW = w * 0.030f
+        val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                coverLeft, 0f, coverLeft + grooveW, 0f,
+                intArrayOf(
+                    Color.argb(150, 0, 0, 0),
+                    Color.argb(65, 255, 255, 255),
+                    Color.argb(95, 0, 0, 0),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.35f, 0.62f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(coverLeft, bookTop, coverLeft + grooveW, coverBottom, groovePaint)
+
+        // Lớp bóng sáng chéo nhẹ trên bìa cứng 3D
+        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                coverLeft, bookTop, coverRight, bookTop + (coverBottom - bookTop) * 0.55f,
+                intArrayOf(Color.argb(54, 255, 255, 255), Color.argb(14, 255, 255, 255), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.42f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(frontRect, sheenPaint)
+
+        // Dải tối mượt phía dưới bìa trước để tên sách & tác giả sắc nét
+        val frontScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, bookTop + (coverBottom - bookTop) * 0.52f, 0f, coverBottom,
+                intArrayOf(Color.TRANSPARENT, Color.argb(175, 14, 12, 10), Color.argb(235, 12, 10, 8)),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(coverLeft, bookTop + (coverBottom - bookTop) * 0.52f, coverRight, coverBottom, frontScrim)
+
+        // Đường viền kim loại mảnh bên trong mặt bìa trước
+        val innerEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = withAlpha(lightenColor(accent, 0.35f), 165)
+            strokeWidth = (w * 0.004f).coerceAtLeast(1.3f)
+        }
+        canvas.drawRect(
+            coverLeft + w * 0.036f,
+            bookTop + h * 0.028f,
+            coverRight - w * 0.030f,
+            coverBottom - h * 0.028f,
+            innerEdge
+        )
+
+        val frontCenterX = (coverLeft + coverRight) * 0.5f
+        val frontW = coverRight - coverLeft
+
+        if (genre.isNotEmpty()) {
+            drawCenteredText(
+                canvas = canvas,
+                text = genre.uppercase(),
+                centerX = frontCenterX,
+                topY = bookTop + (coverBottom - bookTop) * 0.635f,
+                maxWidth = (frontW * 0.80f).toInt(),
+                textSizePx = w * 0.031f,
+                color = lightenColor(accent, 0.40f),
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+                maxLines = 1,
+                letterSpacing = 0.12f
+            )
+        }
+
+        drawCenteredText(
+            canvas = canvas,
+            text = title,
+            centerX = frontCenterX,
+            topY = bookTop + (coverBottom - bookTop) * (if (genre.isNotEmpty()) 0.685f else 0.665f),
+            maxWidth = (frontW * 0.82f).toInt(),
+            textSizePx = adaptiveTitleSize(title, frontW.toInt(), baseRatio = 0.095f, minRatio = 0.056f),
+            color = Color.WHITE,
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD),
+            maxLines = 3,
+            lineSpacingMult = 1.12f,
+            shadowColor = Color.argb(185, 0, 0, 0)
+        )
+
+        drawCenteredText(
+            canvas = canvas,
+            text = author,
+            centerX = frontCenterX,
+            topY = coverBottom - h * 0.072f,
+            maxWidth = (frontW * 0.78f).toInt(),
+            textSizePx = w * 0.041f,
+            color = lightenColor(accent, 0.45f),
+            typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC),
+            maxLines = 1
+        )
+        canvas.restore()
+
+        // Đường sáng viền cạnh bìa cứng sắc nét
+        val rimHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(95, 255, 255, 255)
+            strokeWidth = (w * 0.003f).coerceAtLeast(1.1f)
+        }
+        canvas.drawPath(frontPath, rimHighlight)
+    }
+
+    // -------------------------------------------------------------------------
+    // Photo Template 6: Khung nổi 3D (Layered depth floating artwork + overlapping 3D ribbon)
+    // -------------------------------------------------------------------------
+    private fun drawPhoto3dFloatingCard(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        title: String,
+        author: String,
+        genre: String,
+        baseCoverBitmap: Bitmap?,
+        customAccentColor: Int?
+    ) {
+        val accent = customAccentColor ?: Color.parseColor("#56CCF2")
+
+        // 1. Nền ảnh mờ sâu phía sau tạo hiệu ứng chiều sâu 3D (depth of field)
+        drawBasePhotoOrFallback(canvas, w, h, RectF(0f, 0f, w.toFloat(), h.toFloat()), baseCoverBitmap, accent)
+        val atmosphereScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(
+                    withAlpha(darkenColor(accent, 0.78f), 208),
+                    withAlpha(darkenColor(accent, 0.86f), 226),
+                    Color.argb(242, 11, 14, 22)
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), atmosphereScrim)
+
+        // Khung ảnh chính nổi 3D ở 64% trên
+        val cardL = w * 0.11f
+        val cardT = h * 0.075f
+        val cardR = w * 0.89f
+        val cardB = h * 0.695f
+        val cardRds = w * 0.042f
+        val cardRect = RectF(cardL, cardT, cardR, cardB)
+
+        // Tấm nền 3D nghiêng nhẹ phía sau khung ảnh để tạo chiều sâu xếp lớp
+        canvas.save()
+        canvas.rotate(-3.2f, w * 0.5f, (cardT + cardB) * 0.5f)
+        val backPlatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(accent, 95)
+        }
+        canvas.drawRoundRect(
+            RectF(cardL - w * 0.01f, cardT + h * 0.008f, cardR + w * 0.01f, cardB + h * 0.008f),
+            cardRds, cardRds, backPlatePaint
+        )
+        canvas.restore()
+
+        // Bóng đổ 3D sâu nhiều tầng dưới khung ảnh chính
+        for (i in 4 downTo 1) {
+            val sPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(26 + (5 - i) * 14, 0, 0, 0)
+            }
+            val off = w * 0.009f * i
+            canvas.drawRoundRect(
+                RectF(cardL + off * 0.5f, cardT + off * 1.15f, cardR + off * 0.8f, cardB + off * 1.35f),
+                cardRds, cardRds, sPaint
+            )
+        }
+
+        // Vẽ ảnh bìa gốc sắc nét bên trong khung 3D nổi
+        val cardClip = Path().apply { addRoundRect(cardRect, cardRds, cardRds, Path.Direction.CW) }
+        canvas.save()
+        canvas.clipPath(cardClip)
+        drawBasePhotoOrFallback(canvas, w, h, cardRect, baseCoverBitmap, accent)
+
+        // Ánh phản chiếu thủy tinh nhẹ góc trên trái
+        val glassHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cardL, cardT, cardR, cardT + (cardB - cardT) * 0.45f,
+                Color.argb(58, 255, 255, 255),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(cardRect, glassHighlight)
+        canvas.restore()
+
+        // Viền sáng nổi 3D quanh khung ảnh
+        val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            shader = LinearGradient(
+                cardL, cardT, cardR, cardB,
+                lightenColor(accent, 0.55f),
+                accent,
+                Shader.TileMode.CLAMP
+            )
+            strokeWidth = (w * 0.008f).coerceAtLeast(2.2f)
+        }
+        canvas.drawRoundRect(cardRect, cardRds, cardRds, cardBorderPaint)
+
+        // Thẻ chữ 3D chồng lấp nhẹ lên cạnh dưới khung ảnh
+        val badgeL = w * 0.075f
+        val badgeR = w * 0.925f
+        val badgeT = h * 0.645f
+        val badgeB = h * 0.925f
+        val badgeRds = w * 0.036f
+        val badgeRect = RectF(badgeL, badgeT, badgeR, badgeB)
+
+        val badgeShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(125, 0, 0, 0) }
+        canvas.drawRoundRect(
+            RectF(badgeL, badgeT + h * 0.012f, badgeR, badgeB + h * 0.016f),
+            badgeRds, badgeRds, badgeShadow
+        )
+
+        val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                badgeL, badgeT, badgeR, badgeB,
+                Color.argb(242, 24, 30, 42),
+                Color.argb(248, 14, 18, 28),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(badgeRect, badgeRds, badgeRds, badgeBg)
+
+        val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = withAlpha(lightenColor(accent, 0.32f), 205)
+            strokeWidth = (w * 0.0055f).coerceAtLeast(1.8f)
+        }
+        canvas.drawRoundRect(badgeRect, badgeRds, badgeRds, badgeStroke)
+
+        // Thanh sáng màu nhấn dọc cạnh trái thẻ
+        val accentStripe = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+        canvas.drawRoundRect(
+            RectF(badgeL + w * 0.032f, badgeT + h * 0.032f, badgeL + w * 0.048f, badgeB - h * 0.032f),
+            w * 0.01f, w * 0.01f, accentStripe
+        )
+
+        val textLeft = badgeL + w * 0.078f
+        val textMaxW = (badgeR - textLeft - w * 0.045f).toInt()
+        if (genre.isNotEmpty()) {
+            drawLeftAlignedText(
+                canvas = canvas,
+                text = genre.uppercase(),
+                leftX = textLeft,
+                topY = badgeT + h * 0.030f,
+                maxWidth = textMaxW,
+                textSizePx = w * 0.032f,
+                color = lightenColor(accent, 0.30f),
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+                maxLines = 1,
+                letterSpacing = 0.11f
+            )
+        }
+
+        drawLeftAlignedText(
+            canvas = canvas,
+            text = title,
+            leftX = textLeft,
+            topY = badgeT + (if (genre.isNotEmpty()) h * 0.074f else h * 0.046f),
+            maxWidth = textMaxW,
+            textSizePx = adaptiveTitleSize(title, w, baseRatio = 0.080f, minRatio = 0.048f),
+            color = Color.WHITE,
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+            maxLines = 2,
+            lineSpacingMult = 1.12f
+        )
+
+        drawLeftAlignedText(
+            canvas = canvas,
+            text = author,
+            leftX = textLeft,
+            topY = badgeB - h * 0.062f,
+            maxWidth = textMaxW,
+            textSizePx = w * 0.042f,
+            color = Color.parseColor("#CBD5E1"),
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL),
+            maxLines = 1
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Photo Template 7: Poster điện ảnh (Full-bleed cinematic typography & vignettes)
+    // -------------------------------------------------------------------------
+    private fun drawPhotoCinemaPoster(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        title: String,
+        author: String,
+        genre: String,
+        baseCoverBitmap: Bitmap?,
+        customAccentColor: Int?
+    ) {
+        val accent = customAccentColor ?: Color.parseColor("#F2C94C")
+        drawBasePhotoOrFallback(canvas, w, h, RectF(0f, 0f, w.toFloat(), h.toFloat()), baseCoverBitmap, accent)
+
+        // Vignette điện ảnh trên và dưới giữ trọn phần giữa ảnh bìa sống động
+        val topVignette = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, h * 0.24f,
+                Color.argb(195, 8, 10, 14),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h * 0.24f, topVignette)
+
+        val bottomVignette = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, h * 0.50f, 0f, h.toFloat(),
+                intArrayOf(Color.TRANSPARENT, Color.argb(165, 8, 10, 14), Color.argb(244, 8, 10, 14)),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, h * 0.50f, w.toFloat(), h.toFloat(), bottomVignette)
+
+        // Dòng thể loại dạng credit điện ảnh ở đỉnh
+        val topHeader = genre.ifBlank { "PHIÊN BẢN ĐẶC BIỆT" }.uppercase()
+        drawCenteredText(
+            canvas = canvas,
+            text = topHeader,
+            centerX = w * 0.5f,
+            topY = h * 0.055f,
+            maxWidth = (w * 0.80f).toInt(),
+            textSizePx = w * 0.032f,
+            color = lightenColor(accent, 0.35f),
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+            maxLines = 1,
+            letterSpacing = 0.22f,
+            shadowColor = Color.argb(160, 0, 0, 0)
+        )
+        val topRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(accent, 190)
+            strokeWidth = (w * 0.0035f).coerceAtLeast(1.2f)
+        }
+        canvas.drawLine(w * 0.36f, h * 0.098f, w * 0.64f, h * 0.098f, topRule)
+
+        // Tiêu đề lớn điện ảnh ở 1/3 dưới
+        drawCenteredText(
+            canvas = canvas,
+            text = title.uppercase(),
+            centerX = w * 0.5f,
+            topY = h * 0.64f,
+            maxWidth = (w * 0.84f).toInt(),
+            textSizePx = adaptiveTitleSize(title, w, baseRatio = 0.098f, minRatio = 0.056f),
+            color = Color.WHITE,
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD),
+            maxLines = 3,
+            lineSpacingMult = 1.08f,
+            letterSpacing = 0.06f,
+            shadowColor = Color.argb(215, 0, 0, 0)
+        )
+
+        // Ngôi sao nhỏ + đường kẻ nhấn điện ảnh
+        val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+        val divY = h * 0.855f
+        canvas.drawLine(w * 0.18f, divY, w * 0.44f, divY, topRule)
+        canvas.drawLine(w * 0.56f, divY, w * 0.82f, divY, topRule)
+        drawFourPointStar(canvas, w * 0.5f, divY, w * 0.024f, starPaint)
+
+        // Tên tác giả trải rộng chữ kiểu poster phim
+        drawCenteredText(
+            canvas = canvas,
+            text = author.uppercase(),
+            centerX = w * 0.5f,
+            topY = h * 0.888f,
+            maxWidth = (w * 0.82f).toInt(),
+            textSizePx = w * 0.038f,
+            color = lightenColor(accent, 0.38f),
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+            maxLines = 1,
+            letterSpacing = 0.18f
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Photo Template 8: Viền hoàng kim (Art-Deco royal metallic corner frame + cartouche)
+    // -------------------------------------------------------------------------
+    private fun drawPhotoGoldRoyal(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        title: String,
+        author: String,
+        genre: String,
+        baseCoverBitmap: Bitmap?,
+        customAccentColor: Int?
+    ) {
+        val gold = customAccentColor ?: Color.parseColor("#E5B84B")
+        val lightGold = lightenColor(gold, 0.42f)
+        val deepGold = darkenColor(gold, 0.32f)
+
+        drawBasePhotoOrFallback(canvas, w, h, RectF(0f, 0f, w.toFloat(), h.toFloat()), baseCoverBitmap, gold)
+
+        // Khung hoàng kim 2 lớp với góc hình học Art-Deco
+        val m1 = w * 0.044f
+        val m2 = w * 0.068f
+        val metallicStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(lightGold, gold, deepGold, lightGold),
+                floatArrayOf(0f, 0.35f, 0.7f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            strokeWidth = (w * 0.011f).coerceAtLeast(3f)
+        }
+        val fineStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = withAlpha(lightGold, 210)
+            strokeWidth = (w * 0.004f).coerceAtLeast(1.3f)
+        }
+        canvas.drawRect(m1, m1, w - m1, h - m1, metallicStroke)
+        canvas.drawRect(m2, m2, w - m2, h - m2, fineStroke)
+
+        // Họa tiết góc vuông Art-Deco ở 4 góc
+        val cBox = w * 0.056f
+        val cornerFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(darkenColor(gold, 0.72f), 205) }
+        val corners = listOf(
+            RectF(m1, m1, m1 + cBox, m1 + cBox),
+            RectF(w - m1 - cBox, m1, w - m1, m1 + cBox),
+            RectF(m1, h - m1 - cBox, m1 + cBox, h - m1),
+            RectF(w - m1 - cBox, h - m1 - cBox, w - m1, h - m1)
+        )
+        val starGold = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = lightGold }
+        for (cRect in corners) {
+            canvas.drawRect(cRect, cornerFill)
+            canvas.drawRect(cRect, fineStroke)
+            drawFourPointStar(canvas, cRect.centerX(), cRect.centerY(), cBox * 0.28f, starGold)
+        }
+
+        // Huy hiệu thể loại trên đỉnh (nếu có)
+        if (genre.isNotEmpty()) {
+            val crestW = w * 0.48f
+            val crestH = h * 0.044f
+            val crestTop = m2 - crestH * 0.25f
+            val crestRect = RectF(w * 0.5f - crestW * 0.5f, crestTop, w * 0.5f + crestW * 0.5f, crestTop + crestH)
+            val crestBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(228, 24, 17, 13) }
+            canvas.drawRoundRect(crestRect, crestH * 0.5f, crestH * 0.5f, crestBg)
+            canvas.drawRoundRect(crestRect, crestH * 0.5f, crestH * 0.5f, fineStroke)
+            drawCenteredText(
+                canvas = canvas,
+                text = genre.uppercase(),
+                centerX = w * 0.5f,
+                topY = crestTop + crestH * 0.23f,
+                maxWidth = (crestW * 0.86f).toInt(),
+                textSizePx = w * 0.030f,
+                color = lightGold,
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD),
+                maxLines = 1,
+                letterSpacing = 0.11f
+            )
+        }
+
+        // Khung biển tên nhung tối viền vàng ở đáy
+        val plateL = w * 0.105f
+        val plateR = w * 0.895f
+        val plateT = h * 0.625f
+        val plateB = h * 0.905f
+        val plateRds = w * 0.026f
+        val plateRect = RectF(plateL, plateT, plateR, plateB)
+
+        val plateBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                plateL, plateT, plateR, plateB,
+                Color.argb(232, 28, 19, 15),
+                Color.argb(242, 16, 11, 9),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(plateRect, plateRds, plateRds, plateBg)
+        canvas.drawRoundRect(plateRect, plateRds, plateRds, metallicStroke)
+
+        drawCenteredText(
+            canvas = canvas,
+            text = title,
+            centerX = w * 0.5f,
+            topY = plateT + h * 0.032f,
+            maxWidth = ((plateR - plateL) * 0.86f).toInt(),
+            textSizePx = adaptiveTitleSize(title, w, baseRatio = 0.084f, minRatio = 0.050f),
+            color = Color.parseColor("#FDF5E6"),
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD),
+            maxLines = 3,
+            lineSpacingMult = 1.14f
+        )
+
+        drawDiamondOrnament(canvas, w * 0.5f, plateB - h * 0.072f, w * 0.18f, gold)
+
+        drawCenteredText(
+            canvas = canvas,
+            text = author,
+            centerX = w * 0.5f,
+            topY = plateB - h * 0.054f,
+            maxWidth = ((plateR - plateL) * 0.82f).toInt(),
+            textSizePx = w * 0.043f,
+            color = lightGold,
+            typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC),
+            maxLines = 1
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Photo Template 9: Khung triển lãm (Museum mat-board framing — 100% unobstructed artwork)
+    // -------------------------------------------------------------------------
+    private fun drawPhotoPolaroidGallery(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        title: String,
+        author: String,
+        genre: String,
+        baseCoverBitmap: Bitmap?,
+        customAccentColor: Int?
+    ) {
+        val accent = customAccentColor ?: Color.parseColor("#7A3E24")
+        val matBg = blendColors(Color.parseColor("#F6F1E7"), accent, 0.07f)
+        val matPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = matBg }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), matPaint)
+
+        // Đường viền mỏng tinh tế sát mép giấy triển lãm
+        val outerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = withAlpha(if (isLightColor(accent)) darkenColor(accent, 0.45f) else accent, 150)
+            strokeWidth = (w * 0.005f).coerceAtLeast(1.5f)
+        }
+        val outerM = w * 0.036f
+        canvas.drawRect(outerM, outerM, w - outerM, h - outerM, outerBorder)
+
+        // Khung ảnh bìa cũ nguyên vẹn ở 65% trên — không che bất kỳ chữ nào lên tranh
+        val artL = w * 0.088f
+        val artT = h * 0.068f
+        val artR = w * 0.912f
+        val artB = h * 0.695f
+        val artRect = RectF(artL, artT, artR, artB)
+
+        // Bóng chìm nhẹ dưới khung tranh triển lãm
+        val artShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(60, 26, 20, 14) }
+        canvas.drawRect(artL + w * 0.010f, artT + h * 0.008f, artR + w * 0.010f, artB + h * 0.008f, artShadow)
+
+        drawBasePhotoOrFallback(canvas, w, h, artRect, baseCoverBitmap, accent)
+
+        val artFrameStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.parseColor("#2B241E")
+            strokeWidth = (w * 0.007f).coerceAtLeast(2f)
+        }
+        canvas.drawRect(artRect, artFrameStroke)
+
+        // Dải ruy-băng đánh dấu sách nhỏ gọn ở góc trên phải khung tranh
+        val ribbonW = w * 0.065f
+        val ribbonH = h * 0.082f
+        val ribL = artR - w * 0.115f
+        val ribT = artT - h * 0.006f
+        val ribbonPath = Path().apply {
+            moveTo(ribL, ribT)
+            lineTo(ribL + ribbonW, ribT)
+            lineTo(ribL + ribbonW, ribT + ribbonH)
+            lineTo(ribL + ribbonW * 0.5f, ribT + ribbonH * 0.78f)
+            lineTo(ribL, ribT + ribbonH)
+            close()
+        }
+        val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isLightColor(accent)) darkenColor(accent, 0.42f) else accent
+        }
+        canvas.drawPath(ribbonPath, ribbonPaint)
+
+        // Phần chữ biên tập sang trọng ở lề giấy sạch phía dưới tranh
+        val inkDark = Color.parseColor("#1E1A16")
+        val accentInk = if (isLightColor(accent)) darkenColor(accent, 0.52f) else accent
+
+        if (genre.isNotEmpty()) {
+            drawCenteredText(
+                canvas = canvas,
+                text = genre.uppercase(),
+                centerX = w * 0.5f,
+                topY = artB + h * 0.028f,
+                maxWidth = (w * 0.80f).toInt(),
+                textSizePx = w * 0.031f,
+                color = accentInk,
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+                maxLines = 1,
+                letterSpacing = 0.14f
+            )
+        }
+
+        drawCenteredText(
+            canvas = canvas,
+            text = title,
+            centerX = w * 0.5f,
+            topY = artB + (if (genre.isNotEmpty()) h * 0.068f else h * 0.042f),
+            maxWidth = (w * 0.82f).toInt(),
+            textSizePx = adaptiveTitleSize(title, w, baseRatio = 0.082f, minRatio = 0.048f),
+            color = inkDark,
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD),
+            maxLines = 2,
+            lineSpacingMult = 1.12f
+        )
+
+        val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(accentInk, 175)
+            strokeWidth = (w * 0.0045f).coerceAtLeast(1.4f)
+        }
+        canvas.drawLine(w * 0.40f, h * 0.875f, w * 0.60f, h * 0.875f, rulePaint)
+
+        drawCenteredText(
+            canvas = canvas,
+            text = author,
+            centerX = w * 0.5f,
+            topY = h * 0.892f,
+            maxWidth = (w * 0.80f).toInt(),
+            textSizePx = w * 0.042f,
+            color = blendColors(inkDark, accentInk, 0.45f),
+            typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC),
             maxLines = 1
         )
     }

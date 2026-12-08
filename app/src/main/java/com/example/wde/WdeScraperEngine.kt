@@ -55,6 +55,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
+import java.text.Normalizer
 import kotlin.coroutines.resume
 
 // ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
@@ -983,6 +984,7 @@ object WdeScraperEngine {
                 scrapedChapterCount = 0,
                 collectTotalTarget = 0,
                 scrapedChaptersPreview = emptyList(),
+                autoTocPreview = emptyList(),
                 lastChapterTitle = "",
                 statusMessage = "Đã đặt lại danh sách quét về 0.",
                 obstacleReason = null,
@@ -1019,8 +1021,10 @@ object WdeScraperEngine {
                     .ifBlank { snapshotChapters.lastOrNull()?.sourceUrl.orEmpty() }
             }
         }
+        val resolvedTitle = st.bookTitle.ifBlank { "Truyện Web EPUB" }
+        val autoToc = WdeAutoTocBuilder.buildPreviewToc(snapshotChapters, resolvedTitle)
         val checkpoint = WdeScanCheckpoint(
-            bookTitle = st.bookTitle.ifBlank { "Truyện Web EPUB" },
+            bookTitle = resolvedTitle,
             bookAuthor = st.bookAuthor.ifBlank { "Sưu tầm Web" },
             bookGenre = st.bookGenre,
             bookCoverUrl = st.bookCoverUrl,
@@ -1031,9 +1035,49 @@ object WdeScraperEngine {
             config = activeScanConfig,
             savedAtMillis = System.currentTimeMillis(),
             stopReason = stopReason,
-            remainingChapterLinks = remainingLinksSnapshot
+            remainingChapterLinks = remainingLinksSnapshot,
+            autoTocEntries = autoToc
         )
         WdeCheckpointManager.saveCheckpoint(ctx, checkpoint)
+    }
+
+    /**
+     * Chuẩn bị điểm dừng quét dở ngay khi người dùng bấm thoát chế độ WDE:
+     * - Nếu đang có chương đã gom chưa lưu (đang chạy / tạm dừng / sẵn sàng lưu) -> tạm dừng an toàn,
+     *   lưu ngay xuống `wde_scan_checkpoint.json` và trả về `WdeScanCheckpoint` để hiện hộp thoại
+     *   "Phát hiện phiên quét dở" với 3 lựa chọn: Quét tiếp / Lưu / Để sau.
+     * - Nếu đã có sẵn `pendingCheckpoint` trên đĩa -> trả về luôn.
+     */
+    fun prepareExitCheckpointForPrompt(context: Context): WdeScanCheckpoint? {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        val st = _state.value
+        val hasUnsavedCollected = collectedChapters.isNotEmpty() && st.phase != WdeScrapePhase.COMPLETED
+        if (hasUnsavedCollected) {
+            scrapeJob?.cancel()
+            scrapeJob = null
+            setWebViewTurboMode(webView, false)
+            WebScanForegroundService.stop(ctx)
+            val reason = "Tạm dừng khi thoát WDE (${collectedChapters.size} ${activeScanConfig.unit.label})"
+            saveImmediateCheckpoint(ctx, stopReason = reason)
+            val saved = WdeCheckpointManager.loadCheckpoint(ctx)
+            _state.update {
+                it.copy(
+                    phase = WdeScrapePhase.IDLE,
+                    isRunningInBackground = false,
+                    remainingBackgroundSeconds = -1L,
+                    obstacleReason = null,
+                    pendingCheckpoint = saved
+                )
+            }
+            return saved
+        }
+        val existing = st.pendingCheckpoint?.takeIf { it.chapterCount > 0 }
+            ?: WdeCheckpointManager.loadCheckpoint(ctx)?.takeIf { it.chapterCount > 0 }
+        if (existing != null && st.pendingCheckpoint != existing) {
+            _state.update { it.copy(pendingCheckpoint = existing) }
+        }
+        return existing
     }
 
     private fun saveCheckpointAsync(context: Context, stopReason: String = "") {
@@ -1054,8 +1098,10 @@ object WdeScraperEngine {
                     .ifBlank { snapshotChapters.lastOrNull()?.sourceUrl.orEmpty() }
             }
         }
+        val resolvedTitle = st.bookTitle.ifBlank { "Truyện Web EPUB" }
+        val autoToc = WdeAutoTocBuilder.buildPreviewToc(snapshotChapters, resolvedTitle)
         val checkpoint = WdeScanCheckpoint(
-            bookTitle = st.bookTitle.ifBlank { "Truyện Web EPUB" },
+            bookTitle = resolvedTitle,
             bookAuthor = st.bookAuthor.ifBlank { "Sưu tầm Web" },
             bookGenre = st.bookGenre,
             bookCoverUrl = st.bookCoverUrl,
@@ -1066,7 +1112,8 @@ object WdeScraperEngine {
             config = activeScanConfig,
             savedAtMillis = System.currentTimeMillis(),
             stopReason = stopReason,
-            remainingChapterLinks = remainingLinksSnapshot
+            remainingChapterLinks = remainingLinksSnapshot,
+            autoTocEntries = autoToc
         )
         checkpointSaveJob?.cancel()
         checkpointSaveJob = engineScope.launch(Dispatchers.IO) {
@@ -1198,6 +1245,7 @@ object WdeScraperEngine {
                     scrapedChapterCount = collectedChapters.size,
                     collectTotalTarget = totalPlanned,
                     scrapedChaptersPreview = buildChapterSummaries(),
+                    autoTocPreview = checkpoint.autoTocEntries.ifEmpty { buildAutoTocPreview(checkpoint.bookTitle) },
                     lastChapterTitle = checkpoint.lastChapterTitle,
                     statusMessage = "Đang tiếp tục quét trang nguồn (${collectedChapters.size}/$totalPlanned chương)…",
                     obstacleReason = null,
@@ -1273,6 +1321,7 @@ object WdeScraperEngine {
                 scrapedChapterCount = collectedChapters.size,
                 collectTotalTarget = nextLimit,
                 scrapedChaptersPreview = buildChapterSummaries(),
+                autoTocPreview = checkpoint.autoTocEntries.ifEmpty { buildAutoTocPreview(checkpoint.bookTitle) },
                 lastChapterTitle = checkpoint.lastChapterTitle,
                 statusMessage = "Đang quét tiếp từ điểm dừng (${collectedChapters.size}/$nextLimit $unitLabel)…",
                 obstacleReason = null,
@@ -1351,6 +1400,7 @@ object WdeScraperEngine {
                     bookCoverUrl = checkpoint.bookCoverUrl,
                     scrapedChapterCount = collectedChapters.size,
                     scrapedChaptersPreview = buildChapterSummaries(),
+                    autoTocPreview = checkpoint.autoTocEntries.ifEmpty { buildAutoTocPreview(checkpoint.bookTitle) },
                     appendTargetBookId = appendTarget.bookId,
                     appendTargetBookTitle = appendTarget.bookTitle,
                     appendExistingChapterCount = appendTarget.existingChapterCount,
@@ -1375,6 +1425,7 @@ object WdeScraperEngine {
                 scrapedChapterCount = collectedChapters.size,
                 collectTotalTarget = collectedChapters.size,
                 scrapedChaptersPreview = buildChapterSummaries(),
+                autoTocPreview = checkpoint.autoTocEntries.ifEmpty { buildAutoTocPreview(checkpoint.bookTitle) },
                 lastChapterTitle = checkpoint.lastChapterTitle,
                 scanUnit = checkpoint.config.unit,
                 scanTargetCount = checkpoint.config.targetCount,
@@ -1462,6 +1513,7 @@ object WdeScraperEngine {
                     scrapedChapterCount = 0,
                     collectTotalTarget = 0,
                     scrapedChaptersPreview = emptyList(),
+                    autoTocPreview = emptyList(),
                     lastChapterTitle = "",
                     statusMessage = if (appendTarget != null) {
                         "Đang chuẩn bị quét Mục lục & nối vào \"${appendTarget.bookTitle}\"…"
@@ -1532,6 +1584,7 @@ object WdeScraperEngine {
                 scrapedChapterCount = 0,
                 collectTotalTarget = safeTargetCount,
                 scrapedChaptersPreview = emptyList(),
+                autoTocPreview = emptyList(),
                 lastChapterTitle = "",
                 statusMessage = if (appendTarget != null) {
                     "Quét tiếp ($speedTag) 0/$safeTargetCount $unitLabel ($modeLabel) vào \"${appendTarget.bookTitle}\"…"
@@ -2136,6 +2189,7 @@ object WdeScraperEngine {
                                 sourceUrl = link.url,
                                 title = extracted.title.ifBlank { link.title },
                                 paragraphs = extracted.paragraphs,
+                                detectedHeadings = extracted.detectedHeadings,
                                 totalTarget = plannedTotal
                             )
                         } else {
@@ -2207,12 +2261,22 @@ object WdeScraperEngine {
                                     }
                                 }
                             }
+                            val headingArr = domObj.optJSONArray("detectedHeadings")
+                            val headingList = buildList {
+                                if (headingArr != null) {
+                                    for (i in 0 until headingArr.length()) {
+                                        val s = headingArr.optString(i).trim()
+                                        if (s.isNotEmpty()) add(s)
+                                    }
+                                }
+                            }
                             val firstChap = withContext(Dispatchers.Default) {
                                 WdeContentCleaner.cleanExtractedChapter(
                                     rawChapterTitle = domObj.optString("chapterTitle"),
                                     rawContentHtml = domObj.optString("contentHtml"),
                                     rawFallbackParagraphs = fallbackList,
-                                    chapterIndex = collectedChapters.size + 1
+                                    chapterIndex = collectedChapters.size + 1,
+                                    rawDetectedHeadings = headingList
                                 )
                             }
                             if (firstChap.paragraphs.isNotEmpty()) {
@@ -2221,6 +2285,7 @@ object WdeScraperEngine {
                                     sourceUrl = curUrl,
                                     title = firstChap.title,
                                     paragraphs = firstChap.paragraphs,
+                                    detectedHeadings = firstChap.detectedHeadings,
                                     totalTarget = if (rangeConfig.mode == WdeCollectRangeMode.ALL) 0 else plannedTotal
                                 )
                             }
@@ -2252,6 +2317,7 @@ object WdeScraperEngine {
                                 sourceUrl = nextUrlToFetch,
                                 title = extracted.title,
                                 paragraphs = extracted.paragraphs,
+                                detectedHeadings = extracted.detectedHeadings,
                                 totalTarget = if (rangeConfig.mode == WdeCollectRangeMode.ALL) 0 else plannedTotal
                             )
                             refererUrl = nextUrlToFetch
@@ -2346,6 +2412,7 @@ object WdeScraperEngine {
         sourceUrl: String,
         title: String,
         paragraphs: List<String>,
+        detectedHeadings: List<String> = emptyList(),
         totalTarget: Int
     ) {
         val fp = buildContentFingerprint(paragraphs)
@@ -2361,15 +2428,18 @@ object WdeScraperEngine {
                 index = num - 1,
                 sourceUrl = sourceUrl,
                 title = cleanTitle,
-                paragraphs = paragraphs
+                paragraphs = paragraphs,
+                detectedHeadings = detectedHeadings
             )
         )
         val count = collectedChapters.size
         val progressLabel = if (totalTarget > 0) "Đã gom $count/$totalTarget chương • $cleanTitle" else "Đã gom $count chương • $cleanTitle"
+        val tocSnapshot = buildAutoTocPreview(_state.value.bookTitle)
         _state.update {
             it.copy(
                 scrapedChapterCount = count,
                 scrapedChaptersPreview = buildChapterSummaries(),
+                autoTocPreview = tocSnapshot,
                 lastChapterTitle = cleanTitle,
                 statusMessage = progressLabel
             )
@@ -2567,6 +2637,7 @@ object WdeScraperEngine {
                 scrapedChapterCount = 0,
                 collectTotalTarget = 0,
                 scrapedChaptersPreview = emptyList(),
+                autoTocPreview = emptyList(),
                 lastChapterTitle = "",
                 statusMessage = "",
                 obstacleReason = null,
@@ -2715,13 +2786,23 @@ object WdeScraperEngine {
                                 }
                             }
                         }
+                        val headingArr = candidateObj.optJSONArray("detectedHeadings")
+                        val headingList = buildList {
+                            if (headingArr != null) {
+                                for (i in 0 until headingArr.length()) {
+                                    val s = headingArr.optString(i).trim()
+                                    if (s.isNotEmpty()) add(s)
+                                }
+                            }
+                        }
                         val nextSeqNumProbe = (appendTarget?.existingChapterCount ?: 0) + collectedChapters.size + 1
                         val cleanedCandidate = withContext(Dispatchers.Default) {
                             WdeContentCleaner.cleanExtractedChapter(
                                 rawChapterTitle = rawChapTitle,
                                 rawContentHtml = rawHtml,
                                 rawFallbackParagraphs = fbList,
-                                chapterIndex = nextSeqNumProbe
+                                chapterIndex = nextSeqNumProbe,
+                                rawDetectedHeadings = headingList
                             )
                         }
                         val charsCount = cleanedCandidate.paragraphs.sumOf { it.length }
@@ -2818,18 +2899,21 @@ object WdeScraperEngine {
                                 index = collectedChapters.size,
                                 sourceUrl = pageUrl,
                                 title = resolvedChapterTitle,
-                                paragraphs = cleanedChap.paragraphs
+                                paragraphs = cleanedChap.paragraphs,
+                                detectedHeadings = cleanedChap.detectedHeadings
                             )
                         )
 
                         val count = collectedChapters.size
                         val statusMsg = "Đã quét $count/$effectiveLimit $unitLabel • $resolvedChapterTitle"
                         val summariesSnapshot = buildChapterSummaries()
+                        val tocSnapshot = buildAutoTocPreview(updatedBookTitle)
                         _state.update {
                             it.copy(
                                 bookTitle = updatedBookTitle,
                                 scrapedChapterCount = count,
                                 scrapedChaptersPreview = summariesSnapshot,
+                                autoTocPreview = tocSnapshot,
                                 lastChapterTitle = resolvedChapterTitle,
                                 statusMessage = statusMsg
                             )
@@ -2885,7 +2969,7 @@ object WdeScraperEngine {
                                         it.copy(statusMessage = "Thử lật lại & chờ tải chương mới (thử lại 2/4 • 3s)…")
                                     }
                                     if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
-                                        performLeftSwipe(wv)
+                                        WdePageTurnController.performHorizontalSwipePageTurn(wv)
                                     } else {
                                         WdePageTurnController.performVerticalScrollNextChapter(
                                             wv,
@@ -2901,8 +2985,7 @@ object WdeScraperEngine {
                                         it.copy(statusMessage = "Thử lật lại & chờ tải chương mới (thử lại 3/4 • 4.5s)…")
                                     }
                                     if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
-                                        performLeftSwipe(wv)
-                                        WdePageTurnController.dispatchArrowRightFallback(wv)
+                                        WdePageTurnController.performHorizontalSwipePageTurn(wv)
                                     } else {
                                         WdePageTurnController.performVerticalScrollNextChapter(
                                             wv,
@@ -2918,8 +3001,7 @@ object WdeScraperEngine {
                                         it.copy(statusMessage = "Kiểm tra lần cuối trước khi kết thúc (thử lại 4/4 • 2s)…")
                                     }
                                     if (turnMode == WdePageTurnMode.TAP_RIGHT_EDGE) {
-                                        performLeftSwipe(wv)
-                                        WdePageTurnController.dispatchArrowRightFallback(wv)
+                                        WdePageTurnController.performHorizontalSwipePageTurn(wv)
                                     } else {
                                         WdePageTurnController.performVerticalScrollNextChapter(
                                             wv,
@@ -2962,49 +3044,19 @@ object WdeScraperEngine {
                     when (turnMode) {
                         WdePageTurnMode.TAP_RIGHT_EDGE -> {
                             _state.update {
-                                it.copy(statusMessage = "Vuốt cảm ứng gốc phải → trái chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit…")
+                                it.copy(statusMessage = "Chuyển sang $unitLabel ${collectedChapters.size + 1}/$effectiveLimit (ưu tiên phím mũi tên phải → vuốt an toàn)…")
                             }
-                            // Ưu tiên vuốt cảm ứng gốc Android (MotionEvent isTrusted=true), dự phòng phím ArrowRight gốc & gắn lại iframe
-                            advanced = when (consecutiveNoAdvanceCount) {
-                                2 -> {
-                                    WdePageTurnController.dispatchArrowRightFallback(wv)
-                                    waitForNavigationOrDomChange(
-                                        wv = wv,
-                                        prevSeq = prevSeq,
-                                        prevUrl = prevUrl,
-                                        prevProbeHash = prevProbeHash,
-                                        timeoutMs = 3_200L
-                                    ) || performRightToLeftSwipeAndWait(
-                                        wv = wv,
-                                        prevSeq = prevSeq,
-                                        prevUrl = prevUrl,
-                                        prevProbeHash = prevProbeHash
-                                    )
-                                }
-                                3 -> {
-                                    performRightEdgeTapAndWait(
-                                        wv = wv,
-                                        prevSeq = prevSeq,
-                                        prevUrl = prevUrl,
-                                        prevProbeHash = prevProbeHash
-                                    ) || performRightToLeftSwipeAndWait(
-                                        wv = wv,
-                                        prevSeq = prevSeq,
-                                        prevUrl = prevUrl,
-                                        prevProbeHash = prevProbeHash
-                                    )
-                                }
-                                else -> performRightToLeftSwipeAndWait(
-                                    wv = wv,
-                                    prevSeq = prevSeq,
-                                    prevUrl = prevUrl,
-                                    prevProbeHash = prevProbeHash
-                                )
-                            }
+                            // Chế độ 1: Luôn ưu tiên phím ArrowRight (Zero-Touch) trước -> chờ 600ms -> chưa đổi mới vuốt an toàn 72% -> 28% (tuyệt đối không chạm mép phải dễ trúng icon!)
+                            advanced = performRightToLeftSwipeAndWait(
+                                wv = wv,
+                                prevSeq = prevSeq,
+                                prevUrl = prevUrl,
+                                prevProbeHash = prevProbeHash
+                            )
                             if (advanced) {
                                 // Gắn lại tham chiếu <iframe> hiển thị mới nhất sau mỗi lần chuyển chương/DOM thay đổi lớn
                                 WdePageTurnController.rebindActiveIframe(wv)
-                                delay(280L)
+                                delay(240L)
                             }
                         }
 
@@ -3360,13 +3412,37 @@ object WdeScraperEngine {
 
                 when (coverChoice) {
                     is WdeCoverChoice.BuiltInTemplate -> {
+                        val baseBitmap: Bitmap? = if (coverChoice.template.preservesBaseCover) {
+                            val fromGallery = customCoverUri?.let { uri ->
+                                runCatching {
+                                    ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                                        android.graphics.BitmapFactory.decodeStream(stream)
+                                    }
+                                }.getOrNull()
+                            }
+                            fromGallery ?: run {
+                                val rawBytes = webCoverBytes ?: _state.value.bookCoverUrl.takeIf { it.isNotBlank() }?.let { url ->
+                                    fetchWebCoverBytes(url)
+                                }
+                                if (rawBytes != null && rawBytes.isNotEmpty()) {
+                                    runCatching {
+                                        android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                                    }.getOrNull()
+                                } else {
+                                    null
+                                }
+                            }
+                        } else {
+                            null
+                        }
                         val bmp = com.example.ui.components.BookCoverGenerator.renderCoverBitmap(
                             template = coverChoice.template,
                             title = currentTitle,
                             author = currentAuthor,
                             genre = currentGenre,
                             widthPx = 480,
-                            heightPx = 700
+                            heightPx = 700,
+                            baseCoverBitmap = baseBitmap
                         )
                         generatedBitmap = bmp
                         val baos = java.io.ByteArrayOutputStream()
@@ -3406,6 +3482,13 @@ object WdeScraperEngine {
                     }
                 }
 
+                // Tự động tạo Mục lục chuẩn từ mốc Chương / Phần / chữ to mục đề đầu trước khi đóng gói EPUB
+                val organized = WdeAutoTocBuilder.organizeChaptersWithAutoToc(
+                    rawChapters = chaptersSnapshot,
+                    bookTitle = currentTitle
+                )
+                val finalChapters = organized.chapters.ifEmpty { chaptersSnapshot }
+
                 val epubDir = File(ctx.filesDir, "wde_epubs").apply { mkdirs() }
                 val safeSlug = currentTitle
                     .replace(Regex("""[^\p{L}\d]+"""), "_")
@@ -3414,12 +3497,12 @@ object WdeScraperEngine {
                     .ifBlank { "wde_book" }
                 val epubFile = File(epubDir, "${safeSlug}_${System.currentTimeMillis()}.epub")
 
-                // PHẦN 4: Đóng gói thành tệp .epub chuẩn (không qua CleanBook PHẦN 3)
+                // PHẦN 4: Đóng gói thành tệp .epub chuẩn (không qua CleanBook PHẦN 3) kèm mục lục tự động
                 WdeEpubBuilder.buildEpub(
                     outputFile = epubFile,
                     bookTitle = currentTitle,
                     author = currentAuthor,
-                    chapters = chaptersSnapshot,
+                    chapters = finalChapters,
                     genre = currentGenre,
                     coverImageBytes = epubCoverBytes
                 )
@@ -3467,9 +3550,9 @@ object WdeScraperEngine {
             activeScanConfig = WdeScanConfig()
 
             val doneMsg = if (stoppedEarly) {
-                "Đã dừng & lưu \"${book.title}\" (${chaptersSnapshot.size} chương) vào Thư viện."
+                "Đã dừng & lưu \"${book.title}\" (${book.chapterCount} mục lục) vào Thư viện."
             } else {
-                "Đã lưu \"${book.title}\" (${chaptersSnapshot.size} chương) vào Thư viện sách."
+                "Đã lưu \"${book.title}\" (${book.chapterCount} mục lục) vào Thư viện sách."
             }
             _state.update {
                 it.copy(
@@ -3562,9 +3645,14 @@ object WdeScraperEngine {
         )
 
         val result = withContext(Dispatchers.IO) {
+            val organized = WdeAutoTocBuilder.organizeChaptersWithAutoToc(
+                rawChapters = chaptersSnapshot,
+                bookTitle = target.bookTitle
+            )
+            val finalChapters = organized.chapters.ifEmpty { chaptersSnapshot }
             LibraryManager(ctx).appendScrapedChaptersToExistingBook(
                 bookId = target.bookId,
-                newChapters = chaptersSnapshot
+                newChapters = finalChapters
             )
         }
 
@@ -3580,7 +3668,12 @@ object WdeScraperEngine {
                 chapterCount = updatedBook.chapterCount,
                 createdAtMillis = System.currentTimeMillis()
             )
-            saveRecentBookRecord(ctx, record)
+            saveRecentBookRecord(
+                ctx = ctx,
+                record = record,
+                replacedBookId = target.bookId,
+                replacedTitle = target.bookTitle
+            )
             WdeCheckpointManager.clearCheckpoint(ctx)
             activeScanConfig = WdeScanConfig()
 
@@ -3719,8 +3812,10 @@ object WdeScraperEngine {
     }
 
     /**
-     * Thực hiện cử chỉ vuốt cảm ứng gốc Android (`MotionEvent` `isTrusted = true`, kéo ngang 85% → 15% trong 250ms)
-     * trực tiếp trên WebView / `<iframe>` đang hiển thị, giữ phím `ArrowRight` gốc làm dự phòng và tự gắn lại `<iframe>`.
+     * Chế độ 1 (Ưu tiên Zero-Touch ArrowRight trước khi vuốt):
+     * 1. Gửi CHỈ sự kiện bàn phím `ArrowRight` (vào `window`, `document` và `<iframe>` đang hiển thị), chờ 600ms.
+     * 2. Chỉ khi sau 600ms nội dung trang vẫn chưa đổi -> mới thực hiện vuốt cảm ứng an toàn (72% -> 28% tại 55% chiều cao,
+     *    kiểm tra `elementFromPoint`, quãng đường >=160px trong 300ms, 8 bước, không phát `click`).
      */
     private suspend fun performRightToLeftSwipeAndWait(
         wv: WebView,
@@ -3728,22 +3823,25 @@ object WdeScraperEngine {
         prevUrl: String,
         prevProbeHash: Int
     ): Boolean {
-        performLeftSwipe(wv)
+        val activeIframe = WdePageTurnController.rebindActiveIframe(wv)
+        lastMainFrameError = null
+
+        // Bước 1: Ưu tiên phím mũi tên phải (Zero-Touch) -> chờ 600ms
+        WdePageTurnController.dispatchZeroTouchArrowRight(wv, activeIframe)
         if (waitForNavigationOrDomChange(
                 wv = wv,
                 prevSeq = prevSeq,
                 prevUrl = prevUrl,
                 prevProbeHash = prevProbeHash,
-                timeoutMs = 3_200L
+                timeoutMs = 600L
             )
         ) {
             WdePageTurnController.rebindActiveIframe(wv)
             return true
         }
 
-        // Dự phòng phím ArrowRight gốc Android (KeyEvent) + JS tới cả iframe đang hiển thị
-        lastMainFrameError = null
-        WdePageTurnController.dispatchArrowRightFallback(wv)
+        // Bước 2: Sau 600ms nội dung trang chưa đổi -> mới vuốt an toàn 72% -> 28% tại 55% (300ms, >=160px)
+        performLeftSwipe(wv)
         val changed = waitForNavigationOrDomChange(
             wv = wv,
             prevSeq = prevSeq,
@@ -3948,6 +4046,14 @@ object WdeScraperEngine {
         }
     }
 
+    private fun buildAutoTocPreview(bookTitle: String): List<WdeAutoTocItem> {
+        if (collectedChapters.isEmpty()) return emptyList()
+        return WdeAutoTocBuilder.buildPreviewToc(
+            rawChapters = collectedChapters.toList(),
+            bookTitle = bookTitle
+        )
+    }
+
     private fun normalizeHost(urlOrHost: String): String {
         val trimmed = urlOrHost.trim()
         if (trimmed.isEmpty()) return ""
@@ -4056,9 +4162,35 @@ object WdeScraperEngine {
             .apply()
     }
 
-    private fun saveRecentBookRecord(ctx: Context, record: WdeRecentBookRecord) {
-        val updated = (listOf(record) + _state.value.recentBooks.filterNot { it.bookId == record.bookId })
-            .take(15)
+    private fun normalizeRecentStoryTitleKey(title: String): String {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return ""
+        val decomposed = Normalizer.normalize(trimmed, Normalizer.Form.NFD)
+        return decomposed
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace('đ', 'd')
+            .replace('Đ', 'd')
+            .lowercase()
+            .replace(Regex("[^\\p{L}\\d]+"), " ")
+            .trim()
+    }
+
+    private fun saveRecentBookRecord(
+        ctx: Context,
+        record: WdeRecentBookRecord,
+        replacedBookId: String? = null,
+        replacedTitle: String? = null
+    ) {
+        val incomingTitleKey = normalizeRecentStoryTitleKey(record.title)
+        val replacedTitleKey = replacedTitle?.let { normalizeRecentStoryTitleKey(it) }.orEmpty()
+        // Nếu bản 2 quét tiếp hoặc quét mới lại cùng truyện của bản 1 -> chỉ giữ bản mới nhất (bản 2), bỏ bản 1!
+        val filteredExisting = _state.value.recentBooks.filterNot { existing ->
+            existing.bookId == record.bookId ||
+                (!replacedBookId.isNullOrBlank() && existing.bookId == replacedBookId) ||
+                (incomingTitleKey.isNotEmpty() && normalizeRecentStoryTitleKey(existing.title) == incomingTitleKey) ||
+                (replacedTitleKey.isNotEmpty() && normalizeRecentStoryTitleKey(existing.title) == replacedTitleKey)
+        }
+        val updated = (listOf(record) + filteredExisting).take(15)
         val arr = JSONArray()
         updated.forEach { r ->
             arr.put(
@@ -4109,12 +4241,19 @@ object WdeScraperEngine {
         if (json.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(json)
+            val seenIds = HashSet<String>()
+            val seenTitleKeys = HashSet<String>()
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val id = obj.optString("bookId").trim()
                     val title = obj.optString("title").trim()
                     if (id.isNotEmpty() && title.isNotEmpty()) {
+                        val titleKey = normalizeRecentStoryTitleKey(title)
+                        if (id in seenIds) continue
+                        if (titleKey.isNotEmpty() && titleKey in seenTitleKeys) continue
+                        seenIds.add(id)
+                        if (titleKey.isNotEmpty()) seenTitleKeys.add(titleKey)
                         add(
                             WdeRecentBookRecord(
                                 bookId = id,

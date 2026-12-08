@@ -154,7 +154,9 @@ import com.example.ui.theme.ReaderWhitePaper
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.wde.WdeCustomNextTarget
 import com.example.wde.WdeLiveReaderEngine
+import com.example.wde.WdeScanCheckpoint
 import com.example.wde.WdeScrapePhase
+import com.example.wde.WdeAutoTocItem
 import com.example.wde.WdeScrapedChapterSummary
 import com.example.wde.WdeScraperEngine
 import com.example.wde.WdeSessionState
@@ -198,14 +200,7 @@ fun WdeBrowserScreen(
     var showContinueScanDialog by remember { mutableStateOf(false) }
     var showWebReaderPopover by remember { mutableStateOf(false) }
     var pendingBookTitle by remember { mutableStateOf("") }
-    var dismissedCheckpointStamp by remember { mutableStateOf<Long?>(null) }
-
-    LaunchedEffect(Unit) {
-        WdeScraperEngine.refreshPendingCheckpoint(context)
-    }
-    val pendingCheckpoint = wdeState.pendingCheckpoint?.takeIf {
-        it.chapterCount > 0 && !wdeState.isActiveJob && wdeState.phase == WdeScrapePhase.IDLE
-    }
+    var exitCheckpointPrompt by remember { mutableStateOf<WdeScanCheckpoint?>(null) }
 
     // Recent web-scraped EPUB books from Library (PHẦN 1) for "Quét tiếp"
     val recentRecordMap = remember(wdeState.recentBooks) {
@@ -272,9 +267,27 @@ fun WdeBrowserScreen(
         }
     }
 
+    fun requestExitWdeBrowser() {
+        focusManager.clearFocus()
+        isAssistiveMenuOpen = false
+        showWebReaderPopover = false
+        showResultsPopup = false
+        WdeLiveReaderEngine.exitLiveReader()
+        val checkpoint = WdeScraperEngine.prepareExitCheckpointForPrompt(context)
+        if (checkpoint != null && checkpoint.chapterCount > 0) {
+            exitCheckpointPrompt = checkpoint
+        } else {
+            if (wdeState.isActiveJob) {
+                WdeScraperEngine.cancelAndExitScraping(context)
+            }
+            onCloseBrowser()
+        }
+    }
+
     // Back button closes dialogs/popups/menus first, then navigates WebView history, then exits browser
     BackHandler {
         when {
+            exitCheckpointPrompt != null -> exitCheckpointPrompt = null
             liveReaderState.isBlackScreenSaver -> WdeLiveReaderEngine.setBlackScreenSaver(false)
             liveReaderState.isPickingNextButton -> WdeLiveReaderEngine.setPickingNextButton(false)
             wdeState.phase == WdeScrapePhase.READY_TO_SAVE -> WdeScraperEngine.dismissReadyToSaveDialog()
@@ -283,7 +296,7 @@ fun WdeBrowserScreen(
             showResultsPopup -> showResultsPopup = false
             isAssistiveMenuOpen -> isAssistiveMenuOpen = false
             showWebReaderPopover -> showWebReaderPopover = false
-            !WdeScraperEngine.goBack(context) -> onCloseBrowser()
+            !WdeScraperEngine.goBack(context) -> requestExitWdeBrowser()
         }
     }
 
@@ -346,7 +359,7 @@ fun WdeBrowserScreen(
                             .border(1.1.dp, borderCol.copy(alpha = 0.7f), CircleShape)
                             .clickable {
                                 if (!WdeScraperEngine.goBack(context)) {
-                                    onCloseBrowser()
+                                    requestExitWdeBrowser()
                                 }
                             }
                             .testTag("wde_browser_back_button"),
@@ -432,7 +445,7 @@ fun WdeBrowserScreen(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onCloseBrowser)
+                            .clickable(onClick = ::requestExitWdeBrowser)
                             .testTag("wde_browser_close_button"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1179,6 +1192,7 @@ fun WdeBrowserScreen(
                 WdeScrapedResultsPopupWindow(
                     chapterCount = wdeState.scrapedChapterCount,
                     chapters = wdeState.scrapedChaptersPreview,
+                    autoTocPreview = wdeState.autoTocPreview,
                     isRunning = wdeState.phase == WdeScrapePhase.RUNNING,
                     isBuilding = isBusyBuilding,
                     onSaveClick = {
@@ -1459,10 +1473,10 @@ fun WdeBrowserScreen(
                         )
                     }
 
-                    // Row 3: Đọc sách (Live Reader + Vision OCR + TTS gối đầu 2 trang)
+                    // Row 3: Đọc sách (Live Reader + Vision OCR) & Thoát WDE (X)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.Top
                     ) {
                         WdeAssistivePadActionItem(
@@ -1493,6 +1507,18 @@ fun WdeBrowserScreen(
                                     WdeLiveReaderEngine.exitLiveReader()
                                 }
                             },
+                            modifier = Modifier.width(104.dp)
+                        )
+
+                        WdeAssistivePadActionItem(
+                            icon = Icons.Rounded.Close,
+                            label = "Thoát WDE",
+                            contentDescription = "Thoát chế độ WDE",
+                            accentColor = IosRed,
+                            isDarkDroplet = isDarkDroplet,
+                            dropletInk = dropletInk,
+                            testTagName = "wde_assistive_exit_button",
+                            onClick = { requestExitWdeBrowser() },
                             modifier = Modifier.width(104.dp)
                         )
                     }
@@ -1603,6 +1629,7 @@ fun WdeBrowserScreen(
             initialGenre = wdeState.bookGenre.ifBlank { detected?.genre.orEmpty() },
             initialCoverUrl = wdeState.bookCoverUrl.ifBlank { detected?.coverUrl.orEmpty() },
             chapterCount = wdeState.scrapedChapterCount,
+            autoTocPreview = wdeState.autoTocPreview,
             onDismiss = { WdeScraperEngine.dismissReadyToSaveDialog() },
             onConfirmSave = { title, author, genre, coverChoice, webCoverBytes, customCoverUri ->
                 WdeScraperEngine.saveCollectedBookToLibrary(
@@ -1619,33 +1646,35 @@ fun WdeBrowserScreen(
     }
 
     // =========================================================================
-    // 5. AUTO-CHECKPOINT RECOVERY DIALOG ("Quét tiếp" / "Lưu luôn")
+    // 5. EXIT CHECKPOINT PROMPT ("Quét tiếp" / "Lưu" / "Để sau") — chỉ hiện khi thoát WDE có phiên quét dở
     // =========================================================================
-    if (pendingCheckpoint != null &&
-        !showScanConfigDialog &&
-        !showContinueScanDialog &&
-        dismissedCheckpointStamp != pendingCheckpoint.savedAtMillis
-    ) {
+    val exitCheckpoint = exitCheckpointPrompt
+    if (exitCheckpoint != null) {
         WdeCheckpointRecoveryDialog(
-            checkpoint = pendingCheckpoint,
+            checkpoint = exitCheckpoint,
             onResumeScan = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+                exitCheckpointPrompt = null
                 ensureNotificationPermission()
                 WdeScraperEngine.resumeFromCheckpoint(context)
-                if (pendingCheckpoint.config.runInBackground) {
+                if (exitCheckpoint.config.runInBackground) {
                     onMinimizeToBackground()
                 }
             },
             onSaveNow = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+                exitCheckpointPrompt = null
                 WdeScraperEngine.openSaveDialogFromCheckpoint(context)
             },
+            onDeferForLater = {
+                exitCheckpointPrompt = null
+                onCloseBrowser()
+            },
             onDiscardCheckpoint = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+                exitCheckpointPrompt = null
                 WdeScraperEngine.discardPendingCheckpoint(context)
+                onCloseBrowser()
             },
             onDismiss = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
+                exitCheckpointPrompt = null
             }
         )
     }
@@ -2275,6 +2304,7 @@ private fun WdePaperImageSwatch(
 private fun WdeScrapedResultsPopupWindow(
     chapterCount: Int,
     chapters: List<WdeScrapedChapterSummary>,
+    autoTocPreview: List<WdeAutoTocItem> = emptyList(),
     isRunning: Boolean,
     isBuilding: Boolean,
     onSaveClick: () -> Unit,
@@ -2287,6 +2317,7 @@ private fun WdeScrapedResultsPopupWindow(
     val shadowCol = neoHardShadowColor()
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+    var showAutoTocTab by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -2344,7 +2375,55 @@ private fun WdeScrapedResultsPopupWindow(
             }
         }
 
-        // Scrollable list of scraped chapter titles & snippets
+        // Bộ chuyển nhanh giữa danh sách trang/chương đã quét & Mục lục tự động
+        if (chapters.isNotEmpty() && autoTocPreview.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (!showAutoTocTab) IosBlue else trayBg)
+                        .border(1.1.dp, borderCol, RoundedCornerShape(50))
+                        .clickable { showAutoTocTab = false }
+                        .padding(vertical = 5.dp)
+                        .testTag("wde_results_tab_scraped"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Đã quét ($chapterCount)",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (!showAutoTocTab) Color.White else primaryInk,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (showAutoTocTab) IosBlue else trayBg)
+                        .border(1.1.dp, borderCol, RoundedCornerShape(50))
+                        .clickable { showAutoTocTab = true }
+                        .padding(vertical = 5.dp)
+                        .testTag("wde_results_tab_auto_toc"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Mục lục tự động (${autoTocPreview.size})",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (showAutoTocTab) Color.White else primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Scrollable list of scraped chapter titles OR auto-detected Table of Contents
         if (chapters.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -2361,6 +2440,71 @@ private fun WdeScrapedResultsPopupWindow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        } else if (showAutoTocTab && autoTocPreview.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(trayBg)
+                    .border(1.dp, borderCol.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("wde_results_auto_toc_list"),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                items(items = autoTocPreview, key = { it.index }) { tocItem ->
+                    val kindColor = when (tocItem.kind) {
+                        "part" -> IosOrange
+                        "heading" -> IosGreen
+                        else -> IosBlue
+                    }
+                    val kindLabel = when (tocItem.kind) {
+                        "part" -> "Phần"
+                        "heading" -> "Mục lớn"
+                        else -> "Chương"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(cardBg)
+                            .border(0.9.dp, borderCol.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Text(
+                            text = "#${tocItem.index + 1}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = kindColor
+                        )
+                        Text(
+                            text = tocItem.title,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (tocItem.kind == "part") FontWeight.ExtraBold else FontWeight.Bold,
+                            color = primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(kindColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = kindLabel,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = kindColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
         } else {
             val displayList = remember(chapters) { chapters.asReversed() }

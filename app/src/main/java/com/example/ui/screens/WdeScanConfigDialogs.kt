@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwipeLeft
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -260,6 +261,7 @@ fun WdeCheckpointRecoveryDialog(
     checkpoint: WdeScanCheckpoint,
     onResumeScan: () -> Unit,
     onSaveNow: () -> Unit,
+    onDeferForLater: (() -> Unit)? = null,
     onDiscardCheckpoint: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -411,19 +413,107 @@ fun WdeCheckpointRecoveryDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                // Mục lục tự động đã có sẵn trong bản lưu tạm
+                if (checkpoint.autoTocEntries.isNotEmpty()) {
+                    var tocExpanded by remember(checkpoint.savedAtMillis) { mutableStateOf(false) }
+                    val displayEntries = remember(checkpoint.autoTocEntries, tocExpanded) {
+                        if (tocExpanded) checkpoint.autoTocEntries.take(24) else checkpoint.autoTocEntries.take(3)
+                    }
+                    HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.2f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wde_checkpoint_auto_toc_section"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { tocExpanded = !tocExpanded }
+                                .testTag("wde_checkpoint_auto_toc_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FormatListBulleted,
+                                contentDescription = "Mục lục bản tạm",
+                                tint = IosBlue,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Mục lục bản tạm (${checkpoint.autoTocEntries.size} mục)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (checkpoint.autoTocEntries.size > 3) {
+                                Text(
+                                    text = if (tocExpanded) "Thu gọn" else "Xem tất cả",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IosBlue
+                                )
+                            }
+                        }
+                        displayEntries.forEach { entry ->
+                            val dotColor = when (entry.kind) {
+                                "part" -> IosOrange
+                                "heading" -> IosGreen
+                                else -> IosBlue
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Text(
+                                    text = entry.title,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (entry.kind == "part") FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        if (!tocExpanded && checkpoint.autoTocEntries.size > 3) {
+                            Text(
+                                text = "+ ${checkpoint.autoTocEntries.size - 3} mục khác đã nhận diện sẵn",
+                                fontSize = 9.5.sp,
+                                color = secondaryInk,
+                                modifier = Modifier.clickable { tocExpanded = true }
+                            )
+                        }
+                    }
+                }
             }
 
             Text(
-                text = "Bạn muốn nạp lại đúng vị trí dừng để quét nối tiếp, hay đóng gói ${checkpoint.chapterCount} $unitLabel hiện có thành EPUB và lưu vào Thư viện ngay?",
+                text = if (onDeferForLater != null) {
+                    "Bạn muốn quét tiếp, lưu ${checkpoint.chapterCount} $unitLabel thành EPUB ngay, hay để sau và thoát WDE?"
+                } else {
+                    "Bạn muốn nạp lại đúng vị trí dừng để quét nối tiếp, hay đóng gói ${checkpoint.chapterCount} $unitLabel hiện có thành EPUB và lưu vào Thư viện ngay?"
+                },
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp,
                 color = secondaryInk
             )
 
-            // Two clear primary choices: "Quét tiếp" & "Lưu luôn"
+            // Primary action buttons: "Quét tiếp", "Lưu" & optional "Để sau"
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (onDeferForLater != null) 7.dp else 10.dp)
             ) {
                 NeoBrutalistPressBox(
                     onClick = onResumeScan,
@@ -435,30 +525,29 @@ fun WdeCheckpointRecoveryDialog(
                     borderColor = borderCol,
                     shadowColor = shadowCol,
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(if (onDeferForLater != null) 1.12f else 1f)
                         .height(48.dp)
                         .testTag("wde_checkpoint_resume_button")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = "Quét tiếp",
                             tint = Color.White,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(if (onDeferForLater != null) 15.dp else 17.dp)
                         )
                         Text(
                             text = "Quét tiếp",
-                            fontSize = 13.sp,
+                            fontSize = if (onDeferForLater != null) 11.5.sp else 13.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = true,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -473,31 +562,69 @@ fun WdeCheckpointRecoveryDialog(
                     borderColor = borderCol,
                     shadowColor = shadowCol,
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(if (onDeferForLater != null) 0.84f else 1f)
                         .height(48.dp)
                         .testTag("wde_checkpoint_save_now_button")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Save,
-                            contentDescription = "Lưu luôn",
+                            contentDescription = "Lưu",
                             tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(if (onDeferForLater != null) 15.dp else 16.dp)
                         )
                         Text(
-                            text = "Lưu luôn",
-                            fontSize = 13.sp,
+                            text = if (onDeferForLater != null) "Lưu" else "Lưu luôn",
+                            fontSize = if (onDeferForLater != null) 11.5.sp else 13.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = true,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+
+                if (onDeferForLater != null) {
+                    NeoBrutalistPressBox(
+                        onClick = onDeferForLater,
+                        isPill = true,
+                        shadowOffset = 2.5.dp,
+                        pressDepth = 1.8.dp,
+                        borderWidth = 1.5.dp,
+                        containerColor = trayBg,
+                        borderColor = borderCol,
+                        shadowColor = shadowCol,
+                        modifier = Modifier
+                            .weight(1.04f)
+                            .height(48.dp)
+                            .testTag("wde_checkpoint_defer_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = "Để sau",
+                                tint = primaryInk,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Để sau",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

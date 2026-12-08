@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -124,7 +125,6 @@ fun WdeScreen(
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
     var quickUrlInput by remember { mutableStateOf("") }
-    var dismissedCheckpointStamp by remember { mutableStateOf<Long?>(null) }
 
     // Kiểm tra điểm dừng wde_scan_checkpoint.json mỗi khi người dùng mở lại tab WDE
     LaunchedEffect(Unit) {
@@ -188,7 +188,8 @@ fun WdeScreen(
                 WdePendingCheckpointBannerCard(
                     checkpoint = pendingCheckpoint,
                     onResumeScan = onResumeCheckpoint,
-                    onSaveNow = onSaveCheckpointNow
+                    onSaveNow = onSaveCheckpointNow,
+                    onDiscardCheckpoint = onDiscardCheckpoint
                 )
             }
 
@@ -452,35 +453,14 @@ fun WdeScreen(
             }
         }
     }
-
-    // Tự động hiện hộp thoại nổi khối hỏi "Quét tiếp" hay "Lưu luôn" ngay khi mở lại tab WDE có dữ liệu dở
-    if (pendingCheckpoint != null && dismissedCheckpointStamp != pendingCheckpoint.savedAtMillis) {
-        WdeCheckpointRecoveryDialog(
-            checkpoint = pendingCheckpoint,
-            onResumeScan = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
-                onResumeCheckpoint()
-            },
-            onSaveNow = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
-                onSaveCheckpointNow()
-            },
-            onDiscardCheckpoint = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
-                onDiscardCheckpoint()
-            },
-            onDismiss = {
-                dismissedCheckpointStamp = pendingCheckpoint.savedAtMillis
-            }
-        )
-    }
 }
 
 @Composable
 private fun WdePendingCheckpointBannerCard(
     checkpoint: WdeScanCheckpoint,
     onResumeScan: () -> Unit,
-    onSaveNow: () -> Unit
+    onSaveNow: () -> Unit,
+    onDiscardCheckpoint: () -> Unit
 ) {
     val paperBg = neoPaperSurfaceColor()
     val borderCol = neoInkBorderColor()
@@ -542,6 +522,97 @@ private fun WdePendingCheckpointBannerCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDiscardCheckpoint)
+                        .testTag("wde_checkpoint_banner_discard_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Xóa bản tạm",
+                        tint = secondaryInk,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            if (checkpoint.autoTocEntries.isNotEmpty()) {
+                var tocExpanded by remember(checkpoint.savedAtMillis) { mutableStateOf(false) }
+                val visibleToc = remember(checkpoint.autoTocEntries, tocExpanded) {
+                    if (tocExpanded) checkpoint.autoTocEntries.take(20) else checkpoint.autoTocEntries.take(3)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(neoSecondaryPaperColor())
+                        .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("wde_checkpoint_banner_toc_box"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { tocExpanded = !tocExpanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FormatListBulleted,
+                            contentDescription = "Mục lục bản tạm",
+                            tint = IosBlue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Mục lục tự động (${checkpoint.autoTocEntries.size} mục)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (checkpoint.autoTocEntries.size > 3) {
+                            Text(
+                                text = if (tocExpanded) "Thu gọn" else "Xem thêm",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IosBlue
+                            )
+                        }
+                    }
+                    visibleToc.forEach { entry ->
+                        val dotCol = when (entry.kind) {
+                            "part" -> IosOrange
+                            "heading" -> IosGreen
+                            else -> IosBlue
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(dotCol)
+                            )
+                            Text(
+                                text = entry.title,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (entry.kind == "part") FontWeight.ExtraBold else FontWeight.Medium,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
             Row(

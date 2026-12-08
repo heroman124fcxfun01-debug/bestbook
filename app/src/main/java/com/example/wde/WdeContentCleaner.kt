@@ -15,7 +15,8 @@ data class CleanedWebChapter(
     val title: String,
     val paragraphs: List<String>,
     val removedJunkCount: Int,
-    val nextChapterUrl: String = ""
+    val nextChapterUrl: String = "",
+    val detectedHeadings: List<String> = emptyList()
 )
 
 /**
@@ -180,6 +181,7 @@ object WdeContentCleaner {
 
         val cleanTitle = cleanChapterTitle(rawChapTitle, chapterIndex)
         val normalizedTitleKey = normalizeForCompare(cleanTitle)
+        val extractedHeadings = extractHeadingsFromElement(clone)
         val rawParagraphs = extractParagraphsFromElement(clone)
         val kept = mutableListOf<String>()
 
@@ -209,7 +211,8 @@ object WdeContentCleaner {
             title = cleanTitle,
             paragraphs = kept,
             removedJunkCount = removedCount,
-            nextChapterUrl = nextUrl
+            nextChapterUrl = nextUrl,
+            detectedHeadings = extractedHeadings
         )
     }
 
@@ -267,10 +270,19 @@ object WdeContentCleaner {
         rawChapterTitle: String,
         rawContentHtml: String,
         rawFallbackParagraphs: List<String>,
-        chapterIndex: Int
+        chapterIndex: Int,
+        rawDetectedHeadings: List<String> = emptyList()
     ): CleanedWebChapter {
         var removedCount = 0
         val cleanTitle = cleanChapterTitle(rawChapterTitle, chapterIndex)
+        val detectedHeadingsSet = LinkedHashSet<String>()
+
+        rawDetectedHeadings.forEach { rawH ->
+            val cleanedH = cleanRawWebParagraphFast(rawH)
+            if (cleanedH != null && cleanedH.length in 2..140) {
+                detectedHeadingsSet.add(cleanedH)
+            }
+        }
 
         val candidateParagraphs: List<String> = if (rawContentHtml.isNotBlank()) {
             val doc: Document = Jsoup.parseBodyFragment(rawContentHtml)
@@ -284,6 +296,7 @@ object WdeContentCleaner {
                     removedCount++
                 }
             }
+            extractHeadingsFromElement(doc.body()).forEach { detectedHeadingsSet.add(it) }
             extractParagraphsFromElement(doc.body())
         } else {
             rawFallbackParagraphs
@@ -317,7 +330,8 @@ object WdeContentCleaner {
         return CleanedWebChapter(
             title = cleanTitle,
             paragraphs = cleanedParagraphs,
-            removedJunkCount = removedCount
+            removedJunkCount = removedCount,
+            detectedHeadings = detectedHeadingsSet.toList()
         )
     }
 
@@ -543,6 +557,30 @@ object WdeContentCleaner {
         walk(root)
         flushBuffer()
         return result
+    }
+
+    private val largeInlineFontSizeRegex = Regex(
+        """(?i)font-size\s*:\s*(?:(?:2[0-9]|[3-9]\d)(?:\.\d+)?px|(?:1\.[2-9]|[2-9](?:\.\d+)?)(?:em|rem)|(?:1[2-9]\d|[2-9]\d\d)%|x-large|xx-large|large)"""
+    )
+
+    private fun extractHeadingsFromElement(root: Element): List<String> {
+        val found = LinkedHashSet<String>()
+        val nodes = root.select("h1, h2, h3, h4, [data-wde-heading='1'], [style*='font-size'], center > b, center > strong")
+        for (el in nodes) {
+            val tag = el.tagName().lowercase()
+            val isExplicitHeading = tag in setOf("h1", "h2", "h3", "h4") ||
+                el.attr("data-wde-heading") == "1" ||
+                (tag in setOf("b", "strong") && el.parent()?.tagName()?.equals("center", ignoreCase = true) == true)
+            val hasLargeInlineStyle = !isExplicitHeading && largeInlineFontSizeRegex.containsMatchIn(el.attr("style"))
+            if (!isExplicitHeading && !hasLargeInlineStyle) continue
+            val rawTxt = el.text().trim()
+            if (rawTxt.length !in 2..140) continue
+            val cleaned = cleanRawWebParagraphFast(rawTxt) ?: continue
+            if (cleaned.length in 2..140) {
+                found.add(cleaned)
+            }
+        }
+        return found.toList()
     }
 
     private fun normalizeForCompare(text: String): String {

@@ -394,8 +394,67 @@ object WdeDomExtractorJs {
 
             var contentHtml = '';
             var fallbackParagraphs = [];
+            var detectedHeadings = [];
             if (bestContainer) {
+              // Tự động đo cỡ chữ thân bài và phát hiện các mục đề chữ to (h1..h4, fontSize >= 1.22x, chữ đậm nổi bật)
+              var markedLiveHeadings = [];
+              try {
+                var bodyFontSizes = [];
+                var sampleNodes = bestContainer.querySelectorAll('p, div');
+                for (var si = 0; si < sampleNodes.length && bodyFontSizes.length < 40; si++) {
+                  var sn = sampleNodes[si];
+                  if (!isVisible(sn)) continue;
+                  var sTxt = (sn.innerText || '').trim();
+                  if (sTxt.length >= 45 && sTxt.length <= 1200 && sn.querySelectorAll('p, div').length === 0) {
+                    var sFs = parseFloat(window.getComputedStyle(sn).fontSize || '0');
+                    if (sFs >= 10 && sFs <= 36) bodyFontSizes.push(sFs);
+                  }
+                }
+                bodyFontSizes.sort(function(a, b) { return a - b; });
+                var medianBodyFs = bodyFontSizes.length > 0
+                  ? bodyFontSizes[Math.floor(bodyFontSizes.length / 2)]
+                  : (parseFloat(window.getComputedStyle(bestContainer).fontSize || '16') || 16);
+
+                var seenHeadings = {};
+                var headingNodes = bestContainer.querySelectorAll('h1, h2, h3, h4, p, div, strong, b, span, header');
+                for (var hi = 0; hi < headingNodes.length && detectedHeadings.length < 40; hi++) {
+                  var hn = headingNodes[hi];
+                  if (!isVisible(hn)) continue;
+                  var hTag = (hn.tagName || '').toLowerCase();
+                  if ((hTag === 'div' || hTag === 'header') && hn.querySelectorAll('p, div, h1, h2, h3, h4').length > 1) continue;
+                  var hTxt = (hn.innerText || hn.textContent || '').replace(/\s+/g, ' ').trim();
+                  if (hTxt.length < 2 || hTxt.length > 130) continue;
+                  var hSt = window.getComputedStyle(hn);
+                  if (!hSt) continue;
+                  var hFs = parseFloat(hSt.fontSize || '0') || 0;
+                  var hWeightNum = parseInt(hSt.fontWeight || '400', 10);
+                  var isBold = (!isNaN(hWeightNum) && hWeightNum >= 600) || hSt.fontWeight === 'bold' || hTag === 'strong' || hTag === 'b';
+                  var isCentered = hSt.textAlign === 'center';
+
+                  var isBigHeading =
+                    (hTag === 'h1' || hTag === 'h2' || hTag === 'h3' || hTag === 'h4') ||
+                    (hFs >= medianBodyFs * 1.22 && hFs >= 17) ||
+                    (hFs >= medianBodyFs * 1.12 && isBold && hTxt.length <= 90) ||
+                    (isBold && isCentered && hTxt.length <= 85 && hFs >= medianBodyFs * 1.02);
+
+                  if (isBigHeading) {
+                    var hKey = hTxt.toLowerCase();
+                    if (!seenHeadings[hKey]) {
+                      seenHeadings[hKey] = true;
+                      detectedHeadings.push(hTxt);
+                      try {
+                        hn.setAttribute('data-wde-heading', '1');
+                        markedLiveHeadings.push(hn);
+                      } catch (e) {}
+                    }
+                  }
+                }
+              } catch (e) {}
+
               var clone = bestContainer.cloneNode(true);
+              for (var mh = 0; mh < markedLiveHeadings.length; mh++) {
+                try { markedLiveHeadings[mh].removeAttribute('data-wde-heading'); } catch (e) {}
+              }
               var junkNodes = clone.querySelectorAll(
                 'script, style, noscript, iframe, ins, form, button, input, select, nav, header, footer, aside, svg, canvas, [hidden], [aria-hidden="true"], .ads, .ad, .advert, .banner, .quangcao, .comment, .comments, .chapter-nav, .navigation, .pagination, .share, .social, .rating, .report'
               );
@@ -503,7 +562,39 @@ object WdeDomExtractorJs {
               return false;
             }
 
-            // --- Strategy 1: Explicit known Next-Chapter selectors (preferring bottom-most visible one) ---
+            function isInsideExcludedChrome(el) {
+              if (!el || !el.closest) return false;
+              return !!el.closest('header, nav, aside, [role="banner"], [role="navigation"], [role="complementary"]');
+            }
+
+            function hasStrictNextChapterWords(visibleTxt, curNum) {
+              if (!visibleTxt) return false;
+              var lowTxt = visibleTxt.toLowerCase();
+              if (/(chương\s*sau|chuong\s*sau|chương\s*tiếp(?:\s*theo)?|chuong\s*tiep(?:\s*theo)?|chương\s*kế(?:\s*tiếp)?|chuong\s*ke(?:\s*tiep)?|tiếp\s*theo|tiep\s*theo|trang\s*sau|trang\s*tiếp|trang\s*tiep|next\s*chapter|next\s*page|\bnext\b|chap\s*sau|chap\s*tiếp|chap\s*tiep|tập\s*sau|tập\s*tiếp|phần\s*sau|phần\s*tiếp|đọc\s*tiếp|xem\s*tiếp)/i.test(lowTxt)) {
+                return true;
+              }
+              if (curNum > 0) {
+                var numM = lowTxt.match(/(?:chương|chuong|chapter|chap|hồi|hoi|tập|tap|trang|page)\s*[:.#\-_]?\s*(\d{1,5})/i);
+                if (numM && parseInt(numM[1], 10) === curNum + 1) return true;
+              }
+              return false;
+            }
+
+            function isIconOnlyButtonWithoutNextText(el, visibleTxt, curNum) {
+              var hasSvgOrImg = !!(el && el.querySelector && el.querySelector('svg, img'));
+              var hasLettersOrDigits = /[\p{L}\d]/u.test(visibleTxt || '');
+              if (hasSvgOrImg && !hasStrictNextChapterWords(visibleTxt, curNum)) return true;
+              if (!hasLettersOrDigits && !hasStrictNextChapterWords(visibleTxt, curNum)) return true;
+              return false;
+            }
+
+            var curChapNumForSelectors = -1;
+            var curChapSelMatch = (chapterTitle + ' ' + docTitle + ' ' + curUrl).match(/(?:chương|chuong|chapter|chap|hồi|hoi|tập|tap|trang|page)[\s:\-_\/=]*(\d+)/i);
+            if (curChapSelMatch) {
+              curChapNumForSelectors = parseInt(curChapSelMatch[1], 10);
+            }
+
+            // --- Strategy 1: Explicit known Next-Chapter selectors (preferring bottom-most visible one, excluding header/nav/aside & icon-only SVG/IMG) ---
             var nextSelectors = [
               'a#next_chap', 'a#next-chap', 'a#nextChap', 'a#btn-next', 'a#next_chapter', 'a#next-chapter',
               'a.next-chap', 'a.btn-next', 'a.chap-next', 'a.next_chap', 'a.next-chapter', 'a.next_page', 'a[rel="next"]',
@@ -524,6 +615,9 @@ object WdeDomExtractorJs {
               var matchedNodes = doc.querySelectorAll(nextSelectors[ns]);
               for (var mn = 0; mn < matchedNodes.length; mn++) {
                 var nEl = matchedNodes[mn];
+                if (isInsideExcludedChrome(nEl)) continue;
+                var nVisibleText = (nEl.innerText || nEl.textContent || '').replace(/\s+/g, ' ').trim();
+                if (isIconOnlyButtonWithoutNextText(nEl, nVisibleText, curChapNumForSelectors)) continue;
                 if (isElementDisabled(nEl)) {
                   if (isVisible(nEl)) nextDisabled = true;
                   continue;
@@ -536,7 +630,7 @@ object WdeDomExtractorJs {
                   el: nEl,
                   href: nHref,
                   score: 200 + visBonus + Math.round(yRatio * 30) + (hasPrevOrTocSibling(nEl) ? 30 : 0) + (nHref ? 20 : 0),
-                  label: (nEl.innerText || nEl.getAttribute('title') || nEl.getAttribute('aria-label') || 'Chương tiếp').trim()
+                  label: (nVisibleText || 'Chương tiếp').trim()
                 });
               }
             }
@@ -604,11 +698,13 @@ object WdeDomExtractorJs {
               for (var ci = 0; ci < candidateSet.length; ci++) {
                 var c = candidateSet[ci];
                 if (!isVisible(c)) continue;
-                var rawLabel = (c.innerText || c.textContent || c.getAttribute('title') || c.getAttribute('aria-label') || c.value || '').replace(/\s+/g, ' ').trim();
+                if (isInsideExcludedChrome(c)) continue;
+                var rawLabel = (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim();
                 var low = rawLabel.toLowerCase();
                 var iconSig = getElementIconSignal(c);
 
-                if (rawLabel.length > 48) continue;
+                if (!rawLabel || rawLabel.length > 48) continue;
+                if (isIconOnlyButtonWithoutNextText(c, rawLabel, curNumFromPage)) continue;
                 if (low && prevReject.test(low)) continue;
                 if (iconRejectRegex.test(iconSig) && !/next|sau|tiếp|tiep|kế/.test(low)) continue;
 
@@ -616,7 +712,7 @@ object WdeDomExtractorJs {
                 var cTag = (c.tagName || '').toLowerCase();
                 var isNativeInteractive = (cTag === 'a' || cTag === 'button' || cTag === 'input' || c.getAttribute('role') === 'button' || !!c.getAttribute('onclick') || c.hasAttribute('tabindex'));
                 var vertRatio = getPageVerticalRatio(c);
-                var inNavOrFooter = !!(c.closest && c.closest('nav, footer, [class*="nav"], [class*="footer"], [class*="bottom"], [class*="pag"], [class*="chap"], [class*="ctrl"], [class*="action"]'));
+                var inNavOrFooter = !!(c.closest && c.closest('footer, [class*="footer"], [class*="bottom"], [class*="pag"], [class*="chap"], [class*="ctrl"], [class*="action"]'));
                 if (!isNativeInteractive) {
                   var looksClickable = inNavOrFooter || hasPrevOrTocSibling(c);
                   if (!looksClickable) {
@@ -639,14 +735,6 @@ object WdeDomExtractorJs {
                       sc = Math.max(sc, 114 - ep);
                     }
                   }
-                  if (sc === 0) {
-                    for (var ap = 0; ap < arrowPhrases.length; ap++) {
-                      if (low === arrowPhrases[ap]) {
-                        sc = 74;
-                        break;
-                      }
-                    }
-                  }
                   // Khớp nút dạng "Chương <N+1>" / "Trang <N+1>" ở cuối trang
                   if (sc === 0 && curNumFromPage > 0) {
                     var btnNumMatch = low.match(/(?:chương|chuong|chapter|chap|trang|page)\s*[:#\-]?\s*(\d+)/i);
@@ -666,14 +754,11 @@ object WdeDomExtractorJs {
                   }
                 }
 
-                // Icon-only button detection (e.g. <a class="btn"><i class="fa fa-chevron-right"></i></a>)
-                if (sc === 0 && rawLabel.length <= 3 && iconRightRegex.test(iconSig)) {
-                  sc = 78;
-                }
-
                 if (sc === 0) continue;
 
                 var clickTarget = (c.closest && c.closest('a, button, [role="button"]')) || c;
+                if (isInsideExcludedChrome(clickTarget)) continue;
+                if (isIconOnlyButtonWithoutNextText(clickTarget, (clickTarget.innerText || clickTarget.textContent || '').replace(/\s+/g, ' ').trim(), curNumFromPage)) continue;
                 if (isElementDisabled(clickTarget)) {
                   if (sc >= 95) nextDisabled = true;
                   continue;
@@ -893,6 +978,7 @@ object WdeDomExtractorJs {
               chapterTitle: chapterTitle,
               contentHtml: contentHtml,
               fallbackParagraphs: fallbackParagraphs,
+              detectedHeadings: detectedHeadings,
               hasNextElement: !!nextElement,
               hasNextSelect: !!nextSelectEl,
               nextSelectIndex: nextSelectIndex,
@@ -995,52 +1081,330 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
-     * Mô phỏng cử chỉ lướt ngón tay mượt nhiều bước (touchstart -> 6 bước touchmove -> touchend kèm PointerEvent)
-     * kéo ngang từ 85% chiều rộng sang 15% chiều rộng tại giữa màn hình (50% chiều cao) trong 250ms.
-     * Dùng chung cho cả Chế độ Quét truyện và Chế độ Đọc trực tiếp WebView để không kích hoạt nhầm click vào link.
+     * Tính tọa độ vùng vuốt ngang an toàn giữa vùng chữ (mặc định 72% → 28% chiều rộng tại 55% chiều cao,
+     * tránh xa vùng 20% sát mép đặt icon/thanh công cụ).
+     * Kiểm tra `elementFromPoint` tại điểm xuất phát: nếu đang đè lên `<button>`, `<a>`, `<svg>`, `<header>`,
+     * `<footer>` hoặc thanh công cụ nổi thì tự động dịch điểm xuất phát vào tâm khung văn bản.
+     */
+    val COMPUTE_SAFE_SWIPE_COORDS_JS: String = """
+        (function() {
+          try {
+            if (window.__wdeRebindIframeFn) {
+              try { window.__wdeRebindIframeFn(); } catch (e0) {}
+            }
+            var vw = Math.max(1, window.innerWidth || 360);
+            var vh = Math.max(1, window.innerHeight || 640);
+
+            var boxLeft = 0;
+            var boxRight = vw;
+            var boxTop = 0;
+            var boxBottom = vh;
+            var activeFrame = (window.__wdeActiveIframe && window.__wdeActiveIframe.isConnected) ? window.__wdeActiveIframe : null;
+            if (activeFrame) {
+              try {
+                var fr = activeFrame.getBoundingClientRect();
+                if (fr && fr.width >= 120 && fr.height >= 150) {
+                  boxLeft = Math.max(0, fr.left);
+                  boxRight = Math.min(vw, fr.right);
+                  boxTop = Math.max(0, fr.top);
+                  boxBottom = Math.min(vh, fr.bottom);
+                }
+              } catch (eFr) {}
+            }
+            var boxW = Math.max(120, boxRight - boxLeft);
+            var boxH = Math.max(150, boxBottom - boxTop);
+
+            var toolbarMetaRegex = /(?:^|[\s_\-])(toolbar|topbar|bottombar|appbar|header|footer|navbar|menubar|controls|floating|fab|action[-_]?bar|reader[-_]?bar|reader[-_]?menu|icon[-_]?btn)(?:$|[\s_\-])/i;
+
+            function isForbiddenSwipePoint(el, docRef) {
+              if (!el || el.nodeType !== 1) return false;
+              var cur = el;
+              for (var d = 0; d < 6 && cur && cur !== docRef.body && cur !== docRef.documentElement; d++) {
+                var tag = (cur.tagName || '').toLowerCase();
+                if (tag === 'button' || tag === 'a' || tag === 'svg' || tag === 'header' || tag === 'footer' || tag === 'nav' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'label') {
+                  return true;
+                }
+                var role = (cur.getAttribute && (cur.getAttribute('role') || '').toLowerCase()) || '';
+                if (role === 'button' || role === 'link' || role === 'toolbar' || role === 'menubar' || role === 'navigation' || role === 'menuitem' || role === 'tab') {
+                  return true;
+                }
+                try {
+                  var winRef = docRef.defaultView || window;
+                  var st = winRef.getComputedStyle(cur);
+                  if (st && (st.position === 'fixed' || st.position === 'sticky')) {
+                    var r = cur.getBoundingClientRect();
+                    var meta = ((cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '')).toLowerCase();
+                    if ((r && r.height > 0 && r.height < vh * 0.28) || toolbarMetaRegex.test(meta)) {
+                      return true;
+                    }
+                  }
+                } catch (eSt) {}
+                cur = cur.parentElement;
+              }
+              return false;
+            }
+
+            function hitTestForbidden(px, py) {
+              var hit = document.elementFromPoint(px, py);
+              if (!hit) return false;
+              if (hit.tagName && hit.tagName.toLowerCase() === 'iframe') {
+                try {
+                  var ir = hit.getBoundingClientRect();
+                  var iDoc = hit.contentDocument || (hit.contentWindow && hit.contentWindow.document);
+                  if (iDoc) {
+                    var innerHit = iDoc.elementFromPoint(Math.round(px - ir.left), Math.round(py - ir.top));
+                    return isForbiddenSwipePoint(innerHit, iDoc);
+                  }
+                } catch (eIf) {}
+                return false;
+              }
+              return isForbiddenSwipePoint(hit, document);
+            }
+
+            function findTextBoxCenter() {
+              var docToScan = document;
+              var offsetX = 0;
+              var offsetY = 0;
+              if (activeFrame && window.__wdeActiveDoc && window.__wdeActiveDoc.body) {
+                try {
+                  var fr2 = activeFrame.getBoundingClientRect();
+                  docToScan = window.__wdeActiveDoc;
+                  offsetX = fr2.left;
+                  offsetY = fr2.top;
+                } catch (eIf2) {}
+              }
+              var selectors = ['#chapter-c', '#chapter-content', '.chapter-c', '.chapter-content', '#vung_doc', '.reading-content', '.nh-read__content', '.chapter-body', 'article', 'main', 'p'];
+              var bestRect = null;
+              var bestScore = 0;
+              for (var s = 0; s < selectors.length; s++) {
+                var nodes = docToScan.querySelectorAll(selectors[s]);
+                for (var i = 0; i < nodes.length && i < 20; i++) {
+                  var n = nodes[i];
+                  var txtLen = (n.innerText || n.textContent || '').trim().length;
+                  if (txtLen < 30) continue;
+                  var r = n.getBoundingClientRect();
+                  if (!r || r.width < 100 || r.height < 40) continue;
+                  var visTop = Math.max(vh * 0.20, r.top + offsetY);
+                  var visBot = Math.min(vh * 0.80, r.bottom + offsetY);
+                  var visH = Math.max(0, visBot - visTop);
+                  if (visH < 24) continue;
+                  var score = visH * Math.min(r.width, vw) + Math.min(txtLen, 2000);
+                  if (score > bestScore) {
+                    bestScore = score;
+                    bestRect = {
+                      left: Math.max(vw * 0.20, r.left + offsetX),
+                      right: Math.min(vw * 0.80, r.right + offsetX),
+                      top: visTop,
+                      bottom: visBot
+                    };
+                  }
+                }
+                if (bestRect) break;
+              }
+              if (bestRect) {
+                return {
+                  cx: (bestRect.left + bestRect.right) / 2,
+                  cy: (bestRect.top + bestRect.bottom) / 2,
+                  rightSafe: Math.max(vw * 0.22, Math.min(vw * 0.78, bestRect.right - 12)),
+                  leftSafe: Math.max(vw * 0.20, Math.min(vw * 0.78, bestRect.left + 12))
+                };
+              }
+              return { cx: boxLeft + boxW * 0.50, cy: boxTop + boxH * 0.55, rightSafe: boxLeft + boxW * 0.72, leftSafe: boxLeft + boxW * 0.28 };
+            }
+
+            // Mặc định thu hẹp vào vùng chữ an toàn: 72% -> 28% chiều rộng, 55% chiều cao
+            var startX = Math.round(boxLeft + boxW * 0.72);
+            var endX = Math.round(boxLeft + boxW * 0.28);
+            var y = Math.round(boxTop + boxH * 0.55);
+            var shifted = false;
+
+            if (hitTestForbidden(startX, y)) {
+              shifted = true;
+              var tc = findTextBoxCenter();
+              y = Math.round(Math.max(vh * 0.22, Math.min(vh * 0.78, tc.cy)));
+              var tryXs = [
+                Math.round(tc.cx + Math.min(boxW * 0.22, 90)),
+                Math.round(tc.rightSafe),
+                Math.round(tc.cx),
+                Math.round(boxLeft + boxW * 0.65),
+                Math.round(boxLeft + boxW * 0.55)
+              ];
+              var foundSafe = false;
+              for (var t = 0; t < tryXs.length; t++) {
+                var candX = Math.max(Math.round(vw * 0.22), Math.min(Math.round(vw * 0.78), tryXs[t]));
+                if (!hitTestForbidden(candX, y)) {
+                  startX = candX;
+                  foundSafe = true;
+                  break;
+                }
+              }
+              if (!foundSafe) {
+                startX = Math.max(Math.round(vw * 0.50), Math.min(Math.round(vw * 0.76), Math.round(tc.cx)));
+              }
+            }
+
+            // Đảm bảo quãng đường kéo tối thiểu 160px trong vùng an toàn (tránh nhận nhầm thành Tap mở menu)
+            var minDist = Math.min(160, Math.round(vw * 0.64));
+            if (startX - endX < minDist) {
+              endX = startX - minDist;
+              if (endX < Math.round(vw * 0.16)) {
+                endX = Math.round(vw * 0.16);
+                startX = Math.min(Math.round(vw * 0.80), endX + minDist);
+              }
+            }
+
+            return JSON.stringify({
+              startRelX: Math.max(0.16, Math.min(0.80, startX / vw)),
+              endRelX: Math.max(0.16, Math.min(0.80, endX / vw)),
+              relY: Math.max(0.20, Math.min(0.80, y / vh)),
+              distanceCssPx: Math.abs(startX - endX),
+              shifted: shifted
+            });
+          } catch (e) {
+            return JSON.stringify({ startRelX: 0.72, endRelX: 0.28, relY: 0.55, distanceCssPx: 160, shifted: false });
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Mô phỏng cử chỉ vuốt ngang an toàn (dự phòng JS khi WebView chạy nền/chưa gắn cửa sổ):
+     * - Thu hẹp vào vùng chữ giữa màn hình: 72% → 28% chiều rộng tại 55% chiều cao (tránh 20% mép ngoài).
+     * - Kiểm tra `elementFromPoint` tại điểm xuất phát: nếu đè lên button/a/svg/header/footer/thanh công cụ nổi
+     *   thì tự động dịch vào tâm khung văn bản.
+     * - Chuỗi `touchstart` -> 8 bước `touchmove` -> `touchend` (kèm PointerEvent) trong đúng 300ms,
+     *   quãng đường kéo tối thiểu 160px, tuyệt đối KHÔNG phát sự kiện `click`.
      */
     val SWIPE_RIGHT_TO_LEFT_JS: String = """
         (function() {
           try {
-            var vw = window.innerWidth || 360;
-            var vh = window.innerHeight || 640;
-            var startX = Math.round(vw * 0.85);
-            var endX = Math.round(vw * 0.15);
-            var y = Math.round(vh * 0.50);
-            var target = document.elementFromPoint(Math.round(vw * 0.50), y) || document.body;
+            if (window.__wdeRebindIframeFn) {
+              try { window.__wdeRebindIframeFn(); } catch (e0) {}
+            }
+            var vw = Math.max(1, window.innerWidth || 360);
+            var vh = Math.max(1, window.innerHeight || 640);
+            var toolbarMetaRegex = /(?:^|[\s_\-])(toolbar|topbar|bottombar|appbar|header|footer|navbar|menubar|controls|floating|fab|action[-_]?bar|reader[-_]?bar|reader[-_]?menu|icon[-_]?btn)(?:$|[\s_\-])/i;
+
+            function isForbidden(el, docRef) {
+              if (!el || el.nodeType !== 1) return false;
+              var cur = el;
+              for (var d = 0; d < 6 && cur && cur !== docRef.body && cur !== docRef.documentElement; d++) {
+                var tag = (cur.tagName || '').toLowerCase();
+                if (tag === 'button' || tag === 'a' || tag === 'svg' || tag === 'header' || tag === 'footer' || tag === 'nav' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'label') return true;
+                var role = (cur.getAttribute && (cur.getAttribute('role') || '').toLowerCase()) || '';
+                if (role === 'button' || role === 'link' || role === 'toolbar' || role === 'menubar' || role === 'navigation' || role === 'menuitem' || role === 'tab') return true;
+                try {
+                  var winRef = docRef.defaultView || window;
+                  var st = winRef.getComputedStyle(cur);
+                  if (st && (st.position === 'fixed' || st.position === 'sticky')) {
+                    var r = cur.getBoundingClientRect();
+                    var meta = ((cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '')).toLowerCase();
+                    if ((r && r.height > 0 && r.height < vh * 0.28) || toolbarMetaRegex.test(meta)) return true;
+                  }
+                } catch (eSt) {}
+                cur = cur.parentElement;
+              }
+              return false;
+            }
+
+            var targetWin = window;
+            var targetDoc = document;
+            var frameOffsetX = 0;
+            var frameOffsetY = 0;
+            var activeFrame = (window.__wdeActiveIframe && window.__wdeActiveIframe.isConnected) ? window.__wdeActiveIframe : null;
+            if (activeFrame && window.__wdeActiveDoc && window.__wdeActiveWin) {
+              try {
+                var fr = activeFrame.getBoundingClientRect();
+                if (fr && fr.width >= 120 && fr.height >= 150) {
+                  targetWin = window.__wdeActiveWin;
+                  targetDoc = window.__wdeActiveDoc;
+                  frameOffsetX = fr.left;
+                  frameOffsetY = fr.top;
+                  vw = Math.max(1, targetWin.innerWidth || fr.width);
+                  vh = Math.max(1, targetWin.innerHeight || fr.height);
+                }
+              } catch (eIf) {}
+            }
+
+            var startX = Math.round(vw * 0.72);
+            var endX = Math.round(vw * 0.28);
+            var y = Math.round(vh * 0.55);
+
+            var startEl = targetDoc.elementFromPoint(startX, y);
+            if (isForbidden(startEl, targetDoc)) {
+              var textSelectors = ['#chapter-c', '#chapter-content', '.chapter-c', '.chapter-content', '#vung_doc', '.reading-content', '.nh-read__content', 'article', 'main', 'p'];
+              var textBox = null;
+              for (var s = 0; s < textSelectors.length; s++) {
+                var cand = targetDoc.querySelector(textSelectors[s]);
+                if (cand && (cand.innerText || '').trim().length >= 30) {
+                  var cr = cand.getBoundingClientRect();
+                  if (cr && cr.width >= 100 && cr.height >= 40) {
+                    textBox = cr;
+                    break;
+                  }
+                }
+              }
+              if (textBox) {
+                y = Math.round(Math.max(vh * 0.22, Math.min(vh * 0.78, (Math.max(vh * 0.20, textBox.top) + Math.min(vh * 0.80, textBox.bottom)) / 2)));
+                startX = Math.round(Math.max(vw * 0.50, Math.min(vw * 0.78, (textBox.left + textBox.right) / 2 + Math.min(vw * 0.18, 80))));
+              } else {
+                startX = Math.round(vw * 0.65);
+              }
+            }
+
+            // Đảm bảo quãng đường kéo tối thiểu 160px trong 300ms để không bị nhận nhầm thành Tap mở menu
+            var minDist = Math.min(160, Math.round(vw * 0.64));
+            if (startX - endX < minDist) {
+              endX = startX - minDist;
+              if (endX < Math.round(vw * 0.16)) {
+                endX = Math.round(vw * 0.16);
+                startX = Math.min(Math.round(vw * 0.80), endX + minDist);
+              }
+            }
+
+            var target = targetDoc.elementFromPoint(startX, y);
+            if (!target || isForbidden(target, targetDoc)) {
+              target = targetDoc.querySelector('#chapter-c, #chapter-content, .chapter-c, .chapter-content, .reading-content, article, main') || targetDoc.body;
+            }
             if (!target) return 'NO_TARGET';
+
+            var TouchCtor = targetWin.Touch || window.Touch;
+            var TouchEvCtor = targetWin.TouchEvent || window.TouchEvent;
+            var PtrEvCtor = targetWin.PointerEvent || window.PointerEvent;
+
             function makeTouch(x) {
               try {
-                if (typeof Touch === 'function') {
-                  return new Touch({
+                if (typeof TouchCtor === 'function') {
+                  return new TouchCtor({
                     identifier: 1,
                     target: target,
                     clientX: x,
                     clientY: y,
-                    pageX: x + (window.scrollX || 0),
-                    pageY: y + (window.scrollY || 0),
-                    screenX: x,
-                    screenY: y,
+                    pageX: x + (targetWin.scrollX || 0),
+                    pageY: y + (targetWin.scrollY || 0),
+                    screenX: x + frameOffsetX,
+                    screenY: y + frameOffsetY,
                     radiusX: 10,
                     radiusY: 10,
-                    force: 0.6
+                    force: 0.65
                   });
                 }
               } catch (e) {}
               return null;
             }
-            var steps = 6;
-            var stepDelayMs = Math.round(250 / (steps + 1));
+
+            // Đúng 8 bước touchmove trong tổng thời gian 300ms, tuyệt đối KHÔNG phát sự kiện click
+            var steps = 8;
+            var stepDelayMs = Math.round(300 / (steps + 1));
             var startTouch = makeTouch(startX);
             try {
-              target.dispatchEvent(new PointerEvent('pointerdown', {
+              target.dispatchEvent(new PtrEvCtor('pointerdown', {
                 bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
-                clientX: startX, clientY: y, screenX: startX, screenY: y, buttons: 1
+                clientX: startX, clientY: y, screenX: startX + frameOffsetX, screenY: y + frameOffsetY, buttons: 1
               }));
             } catch (e) {}
             if (startTouch) {
               try {
-                target.dispatchEvent(new TouchEvent('touchstart', {
+                target.dispatchEvent(new TouchEvCtor('touchstart', {
                   bubbles: true, cancelable: true, touches: [startTouch], targetTouches: [startTouch], changedTouches: [startTouch]
                 }));
               } catch (e) {}
@@ -1048,17 +1412,18 @@ object WdeDomExtractorJs {
             function emitStep(i) {
               if (i <= steps) {
                 var progress = i / steps;
-                var curX = Math.round(startX + (endX - startX) * progress);
+                var eased = 1 - Math.pow(1 - progress, 2);
+                var curX = Math.round(startX + (endX - startX) * eased);
                 try {
-                  target.dispatchEvent(new PointerEvent('pointermove', {
+                  target.dispatchEvent(new PtrEvCtor('pointermove', {
                     bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
-                    clientX: curX, clientY: y, screenX: curX, screenY: y, buttons: 1
+                    clientX: curX, clientY: y, screenX: curX + frameOffsetX, screenY: y + frameOffsetY, buttons: 1
                   }));
                 } catch (e) {}
                 var moveTouch = makeTouch(curX);
                 if (moveTouch) {
                   try {
-                    target.dispatchEvent(new TouchEvent('touchmove', {
+                    target.dispatchEvent(new TouchEvCtor('touchmove', {
                       bubbles: true, cancelable: true, touches: [moveTouch], targetTouches: [moveTouch], changedTouches: [moveTouch]
                     }));
                   } catch (e) {}
@@ -1068,21 +1433,21 @@ object WdeDomExtractorJs {
                 var endTouch = makeTouch(endX);
                 if (endTouch) {
                   try {
-                    target.dispatchEvent(new TouchEvent('touchend', {
+                    target.dispatchEvent(new TouchEvCtor('touchend', {
                       bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [endTouch]
                     }));
                   } catch (e) {}
                 }
                 try {
-                  target.dispatchEvent(new PointerEvent('pointerup', {
+                  target.dispatchEvent(new PtrEvCtor('pointerup', {
                     bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
-                    clientX: endX, clientY: y, screenX: endX, screenY: y, buttons: 0
+                    clientX: endX, clientY: y, screenX: endX + frameOffsetX, screenY: y + frameOffsetY, buttons: 0
                   }));
                 } catch (e) {}
               }
             }
             setTimeout(function() { emitStep(1); }, stepDelayMs);
-            return 'SWIPED_RTL_250MS';
+            return 'SWIPED_SAFE_72_28_300MS';
           } catch (e) {
             return 'ERROR';
           }
@@ -1199,7 +1564,9 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
-     * Dự phòng gửi phím mũi tên phải (ArrowRight) tới cả trang chính lẫn thẻ <iframe> đang hiển thị mới nhất.
+     * Ưu tiên phím mũi tên phải (Zero-Touch ArrowRight):
+     * Gửi sự kiện bàn phím `ArrowRight` vào cả `document`, `window` (lan truyền 1 lần tránh nhảy 2 trang)
+     * và bên trong thẻ `<iframe>` đang hiển thị mới nhất mà KHÔNG chạm vào màn hình.
      */
     val PRESS_ARROW_RIGHT_JS: String = """
         (function() {
@@ -1208,14 +1575,27 @@ object WdeDomExtractorJs {
               try { window.__wdeRebindIframeFn(); } catch (e0) {}
             }
             var evInit = { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: true, cancelable: true };
-            document.dispatchEvent(new KeyboardEvent('keydown', evInit));
-            window.dispatchEvent(new KeyboardEvent('keydown', evInit));
-            document.dispatchEvent(new KeyboardEvent('keyup', evInit));
+            var activeEl = document.activeElement;
+            var activeTag = activeEl && activeEl.tagName ? activeEl.tagName.toLowerCase() : '';
+            var isTextInput = (activeTag === 'input' || activeTag === 'textarea' || (activeEl && activeEl.isContentEditable));
+            // Phát trên document.body (hoặc document) với bubbles=true để kích hoạt đúng 1 lần trên cả body -> document -> window
+            var mainTarget = (!isTextInput && activeEl && activeEl !== document.body && activeEl !== document.documentElement)
+              ? activeEl
+              : (document.body || document);
+            mainTarget.dispatchEvent(new KeyboardEvent('keydown', evInit));
+            mainTarget.dispatchEvent(new KeyboardEvent('keyup', evInit));
+            // Phát riêng lên window với bubbles=false CHỈ khi mainTarget là document/window không nổi bọt, hoặc phát vào iframe đang hiển thị
+            if (mainTarget === document) {
+              window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: false, cancelable: true }));
+              window.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: false, cancelable: true }));
+            }
             if (window.__wdeActiveDoc && window.__wdeActiveWin) {
               try {
-                window.__wdeActiveDoc.dispatchEvent(new window.__wdeActiveWin.KeyboardEvent('keydown', evInit));
-                window.__wdeActiveWin.dispatchEvent(new window.__wdeActiveWin.KeyboardEvent('keydown', evInit));
-                window.__wdeActiveDoc.dispatchEvent(new window.__wdeActiveWin.KeyboardEvent('keyup', evInit));
+                var iDoc = window.__wdeActiveDoc;
+                var iWin = window.__wdeActiveWin;
+                var iTarget = iDoc.body || iDoc;
+                iTarget.dispatchEvent(new iWin.KeyboardEvent('keydown', evInit));
+                iTarget.dispatchEvent(new iWin.KeyboardEvent('keyup', evInit));
               } catch (eIf) {}
             }
             return 'KEY_SENT';
@@ -1233,13 +1613,53 @@ object WdeDomExtractorJs {
             }
             var loc = window.location.href || '';
             var title = (document.title || '').trim();
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
+            var sx = Math.round(window.scrollX || window.pageXOffset || 0);
+            var sy = Math.round(window.scrollY || window.pageYOffset || 0);
+
+            // Chữ ký dịch chuyển ngang (scrollLeft / CSS transform) và ảnh/canvas hiển thị giữa màn hình
+            var visualSig = '|sx=' + sx + '|sy=' + sy;
+            try {
+              var midEl = document.elementFromPoint(Math.round(vw * 0.50), Math.round(vh * 0.55));
+              var anc = midEl;
+              for (var d = 0; d < 7 && anc && anc !== document.documentElement; d++) {
+                var asl = Math.round(anc.scrollLeft || 0);
+                if (asl !== 0) visualSig += '|sl' + d + '=' + asl;
+                var ast = window.getComputedStyle ? window.getComputedStyle(anc) : null;
+                if (ast && ast.transform && ast.transform !== 'none') visualSig += '|tr' + d + '=' + ast.transform;
+                anc = anc.parentElement;
+              }
+              if (midEl && midEl.tagName && midEl.tagName.toLowerCase() === 'img') {
+                visualSig += '|img=' + (midEl.currentSrc || midEl.src || '').slice(-80);
+              }
+              var canvases = document.querySelectorAll('canvas');
+              for (var ci = 0; ci < canvases.length && ci < 2; ci++) {
+                var cv = canvases[ci];
+                var cr = cv.getBoundingClientRect ? cv.getBoundingClientRect() : null;
+                if (cr && cr.width >= 150 && cr.height >= 150 && cr.bottom > 0 && cr.top < vh) {
+                  try {
+                    var cCtx = cv.getContext && cv.getContext('2d');
+                    if (cCtx) {
+                      var px = cCtx.getImageData(Math.floor(cv.width * 0.45), Math.floor(cv.height * 0.45), 6, 6).data;
+                      var cSum = 0;
+                      for (var p = 0; p < px.length; p += 4) cSum = ((cSum * 31) + px[p] + px[p + 1] + px[p + 2]) >>> 0;
+                      visualSig += '|cv' + ci + '=' + cSum;
+                    }
+                  } catch (eCv) {}
+                }
+              }
+            } catch (eVis) {}
+
             var iframeDoc = (window.__wdeActiveIframe && window.__wdeActiveIframe.isConnected) ? window.__wdeActiveDoc : null;
             if (iframeDoc && iframeDoc.body) {
               try {
                 var ifText = (iframeDoc.body.innerText || '').trim();
                 var ifHref = (window.__wdeActiveWin && window.__wdeActiveWin.location) ? (window.__wdeActiveWin.location.href || '') : '';
+                var ifSx = Math.round((window.__wdeActiveWin && window.__wdeActiveWin.scrollX) || 0);
+                var ifSy = Math.round((window.__wdeActiveWin && window.__wdeActiveWin.scrollY) || 0);
                 if (ifText.length > 40) {
-                  return loc + '::IF::' + ifHref + '###' + title + '###' + ifText.slice(0, 180) + '|' + ifText.slice(-120) + '|' + ifText.length;
+                  return loc + '::IF::' + ifHref + '###' + title + '###' + ifText.slice(0, 180) + '|' + ifText.slice(-120) + '|' + ifText.length + '|ifx=' + ifSx + '|ify=' + ifSy + visualSig;
                 }
               } catch (eIf) {}
             }
@@ -1248,11 +1668,11 @@ object WdeDomExtractorJs {
               var el = document.querySelector(selectors[i]);
               if (el && (el.innerText || '').trim().length > 120) {
                 var t = (el.innerText || '').trim();
-                return loc + '###' + title + '###' + t.slice(0, 180) + '|' + t.slice(-120) + '|' + t.length;
+                return loc + '###' + title + '###' + t.slice(0, 180) + '|' + t.slice(-120) + '|' + t.length + visualSig;
               }
             }
             var bt = (document.body ? document.body.innerText : '').trim();
-            return loc + '###' + title + '###' + bt.slice(0, 180) + '|' + bt.slice(-120) + '|' + bt.length;
+            return loc + '###' + title + '###' + bt.slice(0, 180) + '|' + bt.slice(-120) + '|' + bt.length + visualSig;
           } catch (e) {
             return '';
           }
@@ -1931,7 +2351,20 @@ object WdeDomExtractorJs {
 
             var candidates = document.querySelectorAll('a, button, [role="button"], [onclick], .btn');
             var prevNoiseRegex = /(chương trước|chuong truoc|trang trước|trang truoc|prev|previous|trở lại|tro lai|quay lại|quay lai|«|←|mục lục|muc luc|danh sách|danh sach|bình luận|comment|đăng nhập|login)/i;
-            var nextKwRegex = /(chương sau|chuong sau|chương tiếp|chuong tiep|tiếp theo|tiep theo|trang sau|trang tiếp|next|»|→)/i;
+            var explicitNextTextRegex = /(chương\s*sau|chuong\s*sau|chương\s*tiếp(?:\s*theo)?|chuong\s*tiep(?:\s*theo)?|chương\s*kế(?:\s*tiếp)?|chuong\s*ke(?:\s*tiep)?|tiếp\s*theo|tiep\s*theo|trang\s*sau|trang\s*tiếp|trang\s*tiep|next\s*chapter|next\s*page|\bnext\b|chap\s*sau|chap\s*tiếp|chap\s*tiep|tập\s*sau|tập\s*tiếp|phần\s*sau|phần\s*tiếp)/i;
+
+            function isInsideExcludedChrome(el) {
+              if (!el || !el.closest) return false;
+              return !!el.closest('header, nav, aside, [role="banner"], [role="navigation"], [role="complementary"]');
+            }
+
+            function isBlockedIconOnlyButton(el, visibleTxt, chapNumInText) {
+              var hasIcon = !!(el && el.querySelector && el.querySelector('svg, img'));
+              var hasExplicitWord = explicitNextTextRegex.test(visibleTxt) || chapNumInText > 0;
+              if (hasIcon && !hasExplicitWord) return true;
+              if (!hasExplicitWord) return true;
+              return false;
+            }
 
             var bestChapExact = null;
             var bestChapExactY = -1;
@@ -1944,9 +2377,17 @@ object WdeDomExtractorJs {
             for (var i = 0; i < candidates.length; i++) {
               var el = candidates[i];
               if (!isVisible(el) || isDisabled(el)) continue;
-              var rawLabel = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+              // Chặn tuyệt đối các phần tử nằm trong <header>, <nav>, <aside>
+              if (isInsideExcludedChrome(el)) continue;
+
+              // Chỉ lấy chữ hiển thị thực sự (KHÔNG dùng aria-label/title để tránh bấm nhầm nút icon <svg>/<img>)
+              var rawLabel = norm(el.innerText || el.textContent || '');
               if (!rawLabel || rawLabel.length > 64) continue;
               if (prevNoiseRegex.test(rawLabel)) continue;
+
+              var textChapNum = extractChapterNum(rawLabel);
+              // Loại bỏ hoàn toàn nút chỉ chứa icon <svg>/<img> hoặc không có chữ chuyển chương / Chương N+1
+              if (isBlockedIconOnlyButton(el, rawLabel, textChapNum)) continue;
 
               var href = '';
               if (el.tagName && el.tagName.toLowerCase() === 'a') {
@@ -1968,8 +2409,8 @@ object WdeDomExtractorJs {
               var nearBottom = absY >= docH * 0.45 || rect.top >= (window.innerHeight || 640) * 0.35;
 
               // (b) Kiểm tra link có số chương kế tiếp Chương N+1 hoặc số chương lớn nhất ở cuối trang
-              var num = extractChapterNum(rawLabel);
-              if (num < 0 && href) num = extractChapterNum(href);
+              var num = textChapNum;
+              if (num < 0 && href && explicitNextTextRegex.test(rawLabel)) num = extractChapterNum(href);
               if (num > 0 && nearBottom) {
                 if (currentChapNum > 0 && num === currentChapNum + 1) {
                   if (absY >= bestChapExactY) {
@@ -1985,8 +2426,8 @@ object WdeDomExtractorJs {
                 }
               }
 
-              // (c) Kiểm tra từ khóa chuyển chương nằm gần đáy trang nhất
-              if (nextKwRegex.test(rawLabel)) {
+              // (c) Kiểm tra từ khóa chuyển chương rõ ràng nằm gần đáy trang nhất
+              if (explicitNextTextRegex.test(rawLabel)) {
                 if (absY >= bestKeywordY) {
                   bestKeywordY = absY;
                   bestKeyword = el;

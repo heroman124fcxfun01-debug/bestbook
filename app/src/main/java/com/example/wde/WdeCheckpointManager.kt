@@ -98,6 +98,8 @@ object WdeCheckpointManager {
                     checkpoint.chapters.forEach { ch ->
                         val paraArr = JSONArray()
                         ch.paragraphs.forEach { paraArr.put(it) }
+                        val headingsArr = JSONArray()
+                        ch.detectedHeadings.forEach { headingsArr.put(it) }
                         chaptersArr.put(
                             JSONObject().apply {
                                 put("index", ch.index)
@@ -105,10 +107,31 @@ object WdeCheckpointManager {
                                 put("title", ch.title)
                                 put("scrapedAtMillis", ch.scrapedAtMillis)
                                 put("paragraphs", paraArr)
+                                if (headingsArr.length() > 0) {
+                                    put("detectedHeadings", headingsArr)
+                                }
                             }
                         )
                     }
                     put("chapters", chaptersArr)
+
+                    // Tự động đính kèm Mục lục ngay vào bản lưu tạm
+                    val effectiveToc = checkpoint.autoTocEntries.ifEmpty {
+                        WdeAutoTocBuilder.buildPreviewToc(checkpoint.chapters, checkpoint.bookTitle)
+                    }
+                    val tocArr = JSONArray()
+                    effectiveToc.forEach { entry ->
+                        tocArr.put(
+                            JSONObject().apply {
+                                put("index", entry.index)
+                                put("title", entry.title)
+                                put("sourceChapterIndex", entry.sourceChapterIndex)
+                                put("paragraphIndex", entry.paragraphIndex)
+                                put("kind", entry.kind)
+                            }
+                        )
+                    }
+                    put("autoTocEntries", tocArr)
                 }
 
                 val target = checkpointFile(context)
@@ -150,6 +173,15 @@ object WdeCheckpointManager {
                                 }
                             }
                         }
+                        val headingsArr = c.optJSONArray("detectedHeadings")
+                        val detectedHeadings = buildList {
+                            if (headingsArr != null) {
+                                for (hIdx in 0 until headingsArr.length()) {
+                                    val hTxt = headingsArr.optString(hIdx).trim()
+                                    if (hTxt.isNotEmpty()) add(hTxt)
+                                }
+                            }
+                        }
                         if (paragraphs.isNotEmpty()) {
                             add(
                                 WdeScrapedChapter(
@@ -157,7 +189,8 @@ object WdeCheckpointManager {
                                     sourceUrl = c.optString("sourceUrl"),
                                     title = c.optString("title", "Chương ${size + 1}"),
                                     paragraphs = paragraphs,
-                                    scrapedAtMillis = c.optLong("scrapedAtMillis", System.currentTimeMillis())
+                                    scrapedAtMillis = c.optLong("scrapedAtMillis", System.currentTimeMillis()),
+                                    detectedHeadings = detectedHeadings
                                 )
                             )
                         }
@@ -237,10 +270,34 @@ object WdeCheckpointManager {
                     }
                 }
 
+                val resolvedBookTitle = obj.optString("bookTitle").trim().ifBlank { "Truyện Web EPUB" }
+                val tocArr = obj.optJSONArray("autoTocEntries")
+                val parsedAutoToc = buildList {
+                    if (tocArr != null) {
+                        for (tIdx in 0 until tocArr.length()) {
+                            val tObj = tocArr.optJSONObject(tIdx) ?: continue
+                            val tTitle = tObj.optString("title").trim()
+                            if (tTitle.isNotEmpty()) {
+                                add(
+                                    WdeAutoTocItem(
+                                        index = tObj.optInt("index", size),
+                                        title = tTitle,
+                                        sourceChapterIndex = tObj.optInt("sourceChapterIndex", size),
+                                        paragraphIndex = tObj.optInt("paragraphIndex", 0),
+                                        kind = tObj.optString("kind", "chapter").ifBlank { "chapter" }
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }.ifEmpty {
+                    WdeAutoTocBuilder.buildPreviewToc(chapters, resolvedBookTitle)
+                }
+
                 val fallbackResumeUrl = remainingLinks.firstOrNull()?.url
                     ?: chapters.lastOrNull()?.sourceUrl.orEmpty()
                 WdeScanCheckpoint(
-                    bookTitle = obj.optString("bookTitle").trim().ifBlank { "Truyện Web EPUB" },
+                    bookTitle = resolvedBookTitle,
                     bookAuthor = obj.optString("bookAuthor").trim().ifBlank { "Sưu tầm Web" },
                     bookGenre = obj.optString("bookGenre").trim(),
                     bookCoverUrl = obj.optString("bookCoverUrl").trim(),
@@ -252,7 +309,8 @@ object WdeCheckpointManager {
                     config = config,
                     savedAtMillis = obj.optLong("savedAtMillis", target.lastModified()),
                     stopReason = obj.optString("stopReason").trim(),
-                    remainingChapterLinks = remainingLinks
+                    remainingChapterLinks = remainingLinks,
+                    autoTocEntries = parsedAutoToc
                 )
             }.onFailure { err ->
                 Log.e(CHECKPOINT_TAG, "Failed to load WDE checkpoint", err)

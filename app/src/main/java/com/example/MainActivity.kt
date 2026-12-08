@@ -1689,6 +1689,7 @@ private fun EpubCleanNavHost(
                 initialGenre = wdeState.bookGenre.ifBlank { detected?.genre.orEmpty() },
                 initialCoverUrl = wdeState.bookCoverUrl.ifBlank { detected?.coverUrl.orEmpty() },
                 chapterCount = wdeState.scrapedChapterCount,
+                autoTocPreview = wdeState.autoTocPreview,
                 onDismiss = {
                     showGlobalWdeSaveDialog = false
                     WdeScraperEngine.dismissReadyToSaveDialog()

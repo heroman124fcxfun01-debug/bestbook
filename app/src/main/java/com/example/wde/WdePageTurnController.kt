@@ -26,14 +26,14 @@ enum class WdeLivePageTurnMode(
 ) {
     /**
      * Chế độ 1 (mặc định cho sách lật trang):
-     * Vuốt cảm ứng gốc Android Native (MotionEvent `isTrusted = true`) kéo ngang 85% → 15%
-     * chiều rộng màn hình trong 250ms, kèm dự phòng phím ArrowRight gốc & tự gắn lại iframe.
+     * Ưu tiên phím mũi tên phải (Zero-Touch ArrowRight) chờ 600ms; chỉ khi trang chưa đổi
+     * mới vuốt cảm ứng an toàn trong vùng chữ giữa màn hình (72% → 28% ở 55% chiều cao, 300ms).
      */
     HORIZONTAL_SWIPE(
         key = "horizontal_swipe",
         label = "Vuốt ngang sang trang",
         shortLabel = "Vuốt ngang",
-        description = "Vuốt cảm ứng Android gốc 85% → 15% trong 250ms + dự phòng ArrowRight"
+        description = "Ưu tiên phím ArrowRight (600ms) → vuốt an toàn 72% → 28% trong 300ms"
     ),
 
     /**
@@ -93,10 +93,31 @@ object WdePageTurnController {
     }
 
     /**
-     * Chế độ 1 (Ưu tiên Native Android Touch):
-     * Bắn trực tiếp chuỗi `MotionEvent` chuẩn cảm ứng ngón tay (`TOOL_TYPE_FINGER`, `SOURCE_TOUCHSCREEN`)
-     * kéo ngang từ 85% sang 15% chiều rộng màn hình (hoặc khung `<iframe>` đang hiển thị) trong đúng 250ms.
-     * Tạo sự kiện cảm ứng thật (`isTrusted = true`) trên Chromium WebView, chống web chặn vuốt JS!
+     * Tọa độ vuốt an toàn đã kiểm tra `elementFromPoint` (tránh `<button>`, `<a>`, `<svg>`, `<header>`, `<footer>`, thanh công cụ nổi).
+     */
+    private data class SafeSwipePlan(
+        val startRelX: Float = 0.72f,
+        val endRelX: Float = 0.28f,
+        val relY: Float = 0.55f
+    )
+
+    private suspend fun computeSafeSwipePlan(webView: WebView): SafeSwipePlan = withContext(Dispatchers.Main) {
+        val raw = evaluateJsSuspend(webView, WdeDomExtractorJs.COMPUTE_SAFE_SWIPE_COORDS_JS)
+        val obj = parseJsonObject(raw) ?: return@withContext SafeSwipePlan()
+        SafeSwipePlan(
+            startRelX = obj.optDouble("startRelX", 0.72).toFloat().coerceIn(0.16f, 0.80f),
+            endRelX = obj.optDouble("endRelX", 0.28).toFloat().coerceIn(0.16f, 0.80f),
+            relY = obj.optDouble("relY", 0.55).toFloat().coerceIn(0.20f, 0.80f)
+        )
+    }
+
+    /**
+     * Dự phòng vuốt ngang an toàn chống nhận nhầm thành Tap mở menu:
+     * - Thu hẹp vùng vuốt vào vùng chữ giữa màn hình: `72% -> 28%` chiều rộng, tại `55%` chiều cao
+     *   (tránh xa vùng 20% sát mép trên, mép dưới và hai cạnh bên nơi đặt icon).
+     * - Trước khi bắt đầu vuốt, chạy `elementFromPoint` kiểm tra nếu đang đè lên `<button>`, `<a>`, `<svg>`,
+     *   `<header>`, `<footer>` hoặc thanh công cụ nổi -> tự động dịch điểm xuất phát vào tâm khung văn bản.
+     * - Kéo 8 bước mượt trong đúng `300ms` với quãng đường tối thiểu `160px`, KHÔNG phát sự kiện `click`.
      */
     suspend fun dispatchSmoothHorizontalSwipe(
         webView: WebView,
@@ -106,26 +127,29 @@ object WdePageTurnController {
         val w = webView.width
         val h = webView.height
         if (w < 80 || h < 80 || !webView.isAttachedToWindow) {
-            // Chỉ dùng JS dự phòng khi WebView chưa gắn vào cửa sổ hiển thị
+            // Dùng JS mô phỏng vuốt an toàn 72% -> 28% (8 bước touchmove trong 300ms, không click)
             evaluateJsSuspend(webView, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)
-            delay(270L)
+            delay(320L)
             return@withContext
         }
 
-        val leftPx = if (iframeBounds != null) w * iframeBounds.relLeft else 0f
-        val rightPx = if (iframeBounds != null) w * iframeBounds.relRight else w.toFloat()
-        val topPx = if (iframeBounds != null) h * iframeBounds.relTop else 0f
-        val bottomPx = if (iframeBounds != null) h * iframeBounds.relBottom else h.toFloat()
+        val safePlan = computeSafeSwipePlan(webView)
+        val density = webView.resources?.displayMetrics?.density?.coerceAtLeast(1f) ?: 1f
+        val minDragPx = (160f * density).coerceAtMost(w * 0.64f)
 
-        val activeW = (rightPx - leftPx).coerceAtLeast(w * 0.5f)
-        val activeH = (bottomPx - topPx).coerceAtLeast(h * 0.5f)
-
-        val startX = (leftPx + activeW * 0.85f).coerceIn(w * 0.10f, w * 0.94f)
-        val endX = (leftPx + activeW * 0.15f).coerceIn(w * 0.06f, w * 0.90f)
-        val baseY = (topPx + activeH * 0.50f).coerceIn(h * 0.18f, h * 0.82f)
+        var startX = (w * safePlan.startRelX).coerceIn(w * 0.20f, w * 0.80f)
+        var endX = (w * safePlan.endRelX).coerceIn(w * 0.16f, w * 0.80f)
+        if (startX - endX < minDragPx) {
+            endX = startX - minDragPx
+            if (endX < w * 0.16f) {
+                endX = w * 0.16f
+                startX = (endX + minDragPx).coerceAtMost(w * 0.80f)
+            }
+        }
+        val baseY = (h * safePlan.relY).coerceIn(h * 0.20f, h * 0.80f)
 
         val steps = 8
-        val stepDelayMs = 28L // 8 bước * 28ms + 26ms thả tay = 250ms
+        val stepDelayMs = 34L // 8 bước * 34ms + 28ms thả tay = đúng 300ms
 
         val pointerProps = arrayOf(
             MotionEvent.PointerProperties().apply {
@@ -167,7 +191,7 @@ object WdePageTurnController {
             val t = s / steps.toFloat()
             val eased = 1f - (1f - t) * (1f - t) * (1f - t) // Cubic ease-out tự nhiên như ngón tay thật
             pointerCoords[0].x = startX + (endX - startX) * eased
-            pointerCoords[0].y = baseY + sin(t * Math.PI).toFloat() * 3.5f
+            pointerCoords[0].y = baseY + sin(t * Math.PI).toFloat() * 2.5f
             pointerCoords[0].pressure = 0.75f
             val moveEv = MotionEvent.obtain(
                 downTime,
@@ -189,7 +213,7 @@ object WdePageTurnController {
             moveEv.recycle()
         }
 
-        delay(26L)
+        delay(28L)
         pointerCoords[0].x = endX
         pointerCoords[0].y = baseY
         pointerCoords[0].pressure = 0f
@@ -218,28 +242,43 @@ object WdePageTurnController {
     }
 
     /**
-     * Dự phòng phím mũi tên phải (ArrowRight):
-     * Bắn phím gốc Android `KeyEvent.KEYCODE_DPAD_RIGHT` (`isTrusted = true`) trực tiếp vào WebView,
-     * đồng thời gửi dự phòng JS `ArrowRight` tới cả trang chính và thẻ `<iframe>` đang hoạt động.
+     * Ưu tiên phím mũi tên phải (Zero-Touch ArrowRight):
+     * - Chỉ gửi sự kiện bàn phím `ArrowRight` vào `window`, `document` và bên trong `<iframe>` đang hiển thị
+     *   mà KHÔNG chạm vào màn hình (không bao giờ đụng nhầm icon hay thanh công cụ).
+     * - Nếu `<iframe>` là cross-origin (JS không chạm vào được bên trong) thì bổ sung `KeyEvent.KEYCODE_DPAD_RIGHT` gốc.
      */
-    suspend fun dispatchArrowRightFallback(webView: WebView) = withContext(Dispatchers.Main) {
-        runCatching {
-            val now = SystemClock.uptimeMillis()
-            val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
-            val up = KeyEvent(now, now + 35L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
-            webView.dispatchKeyEvent(down)
-            delay(35L)
-            webView.dispatchKeyEvent(up)
-        }
+    suspend fun dispatchZeroTouchArrowRight(
+        webView: WebView,
+        iframeBounds: ActiveIframeBounds? = null
+    ) = withContext(Dispatchers.Main) {
         evaluateJsSuspend(webView, WdeDomExtractorJs.PRESS_ARROW_RIGHT_JS)
+        if (iframeBounds != null && !iframeBounds.sameOrigin) {
+            runCatching {
+                val now = SystemClock.uptimeMillis()
+                val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
+                val up = KeyEvent(now, now + 35L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
+                webView.dispatchKeyEvent(down)
+                delay(35L)
+                webView.dispatchKeyEvent(up)
+            }
+        }
     }
 
     /**
-     * Thực hiện chuyển trang đầy đủ cho Chế độ 1:
+     * Dự phòng phím mũi tên phải (ArrowRight) — tương thích với các lời gọi cũ.
+     */
+    suspend fun dispatchArrowRightFallback(webView: WebView) = withContext(Dispatchers.Main) {
+        val activeIframe = rebindActiveIframe(webView)
+        dispatchZeroTouchArrowRight(webView, activeIframe)
+    }
+
+    /**
+     * Thực hiện chuyển trang an toàn cho Chế độ 1 (Zero-Touch ArrowRight trước -> Vuốt an toàn sau):
      * 1. Quét & gắn tham chiếu `<iframe>` đang hiển thị mới nhất.
-     * 2. Vuốt cảm ứng gốc Android (`MotionEvent` 85% -> 15% trong 250ms, `isTrusted = true`).
-     * 3. Quét lại `<iframe>` (phòng trường hợp đổi chương thay thế thẻ `<iframe>`).
-     * 4. Nếu trang/DOM chưa đổi và cho phép dự phòng -> bắn phím `ArrowRight` gốc + JS rồi gắn lại `<iframe>`.
+     * 2. Gửi CHỈ phím mũi tên phải `ArrowRight` (vào `window`, `document` và `<iframe>` đang hiển thị) — KHÔNG chạm màn hình.
+     * 3. Chờ đủ `600ms` rồi kiểm tra nội dung trang đã đổi chưa.
+     * 4. CHỈ KHI sau `600ms` nội dung trang vẫn chưa đổi -> mới thực hiện thao tác vuốt cảm ứng an toàn dự phòng
+     *    (`72% -> 28%` tại `55%` chiều cao, kiểm tra `elementFromPoint`, tối thiểu `160px` trong `300ms`, không phát `click`).
      */
     suspend fun performHorizontalSwipePageTurn(
         webView: WebView,
@@ -248,25 +287,26 @@ object WdePageTurnController {
         val activeIframe = rebindActiveIframe(webView)
         val beforeProbe = evaluateJsSuspend(webView, WdeDomExtractorJs.CONTENT_HASH_PROBE_JS)
 
+        // Bước 1: Zero-Touch ArrowRight (không chạm màn hình)
+        if (withArrowRightFallback) {
+            dispatchZeroTouchArrowRight(webView, activeIframe)
+            delay(600L)
+            rebindActiveIframe(webView)
+            val afterKeyProbe = evaluateJsSuspend(webView, WdeDomExtractorJs.CONTENT_HASH_PROBE_JS)
+            if (afterKeyProbe.isNotBlank() && beforeProbe.isNotBlank() && afterKeyProbe != beforeProbe) {
+                return@withContext "ZERO_TOUCH_ARROW_RIGHT"
+            }
+        }
+
+        // Bước 2: Sau 600ms nội dung chưa đổi -> mới thực hiện vuốt cảm ứng an toàn (72% -> 28% tại 55%, >=160px, 300ms)
         dispatchSmoothHorizontalSwipe(
             webView = webView,
             alsoDispatchJsTouch = false,
             iframeBounds = activeIframe
         )
-        delay(240L)
+        delay(220L)
         rebindActiveIframe(webView)
-
-        if (withArrowRightFallback) {
-            val afterProbe = evaluateJsSuspend(webView, WdeDomExtractorJs.CONTENT_HASH_PROBE_JS)
-            if (afterProbe.isNotBlank() && afterProbe == beforeProbe) {
-                // Dự phòng phím ArrowRight gốc Android + JS (không gửi JS touch giả gây xung đột)
-                dispatchArrowRightFallback(webView)
-                delay(220L)
-                rebindActiveIframe(webView)
-                return@withContext "NATIVE_SWIPE_AND_ARROW_RIGHT"
-            }
-        }
-        "NATIVE_SWIPE_85_15"
+        "SAFE_SWIPE_72_28_FALLBACK"
     }
 
     /**

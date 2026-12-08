@@ -547,15 +547,14 @@ object WdeLiveReaderEngine {
             data class RetryStep(
                 val attemptIndex: Int,
                 val shouldReTurn: Boolean,
-                val forceArrowRightFallback: Boolean,
                 val waitMs: Long,
                 val label: String
             )
             val retryPlan = listOf(
-                RetryStep(1, shouldReTurn = false, forceArrowRightFallback = false, waitMs = 1_500L, label = "1.5s"),
-                RetryStep(2, shouldReTurn = true, forceArrowRightFallback = false, waitMs = 3_000L, label = "3s"),
-                RetryStep(3, shouldReTurn = true, forceArrowRightFallback = true, waitMs = 4_500L, label = "4.5s"),
-                RetryStep(4, shouldReTurn = true, forceArrowRightFallback = true, waitMs = 2_000L, label = "2s")
+                RetryStep(1, shouldReTurn = false, waitMs = 1_500L, label = "1.5s"),
+                RetryStep(2, shouldReTurn = true, waitMs = 3_000L, label = "3s"),
+                RetryStep(3, shouldReTurn = true, waitMs = 4_500L, label = "4.5s"),
+                RetryStep(4, shouldReTurn = true, waitMs = 2_000L, label = "2s")
             )
 
             for (step in retryPlan) {
@@ -578,9 +577,6 @@ object WdeLiveReaderEngine {
                     val activeMode = _state.value.pageTurnMode
                     val latestTarget = WdeScraperEngine.state.value.savedNextTargetForHost
                     WdePageTurnController.performPageTurn(webView, activeMode, latestTarget)
-                    if (step.forceArrowRightFallback && activeMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) {
-                        WdePageTurnController.dispatchArrowRightFallback(webView)
-                    }
                 }
 
                 // Ở lần thử thứ 4, đảm bảo tổng thời gian chờ luôn vượt 10 giây trước khi kết luận cuối sách

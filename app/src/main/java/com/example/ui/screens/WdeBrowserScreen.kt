@@ -151,7 +151,9 @@ import com.example.ui.theme.ReaderDarkPaper
 import com.example.ui.theme.ReaderFontRegistry
 import com.example.ui.theme.ReaderWhiteInk
 import com.example.ui.theme.ReaderWhitePaper
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.wde.WdeCustomNextTarget
+import com.example.wde.WdeLiveReaderEngine
 import com.example.wde.WdeScrapePhase
 import com.example.wde.WdeScrapedChapterSummary
 import com.example.wde.WdeScraperEngine
@@ -232,6 +234,7 @@ fun WdeBrowserScreen(
     // Toàn bộ icon chức năng WDE được gộp gọn trong menu nút Home ảo (AssistiveTouch)
     var isAssistiveMenuOpen by remember { mutableStateOf(false) }
     var showResultsPopup by remember { mutableStateOf(false) }
+    val liveReaderState by WdeLiveReaderEngine.state.collectAsStateWithLifecycle()
 
     // Sync address bar whenever WebView navigates to a new URL
     LaunchedEffect(wdeState.currentUrl) {
@@ -272,6 +275,8 @@ fun WdeBrowserScreen(
     // Back button closes dialogs/popups/menus first, then navigates WebView history, then exits browser
     BackHandler {
         when {
+            liveReaderState.isBlackScreenSaver -> WdeLiveReaderEngine.setBlackScreenSaver(false)
+            liveReaderState.isPickingNextButton -> WdeLiveReaderEngine.setPickingNextButton(false)
             wdeState.phase == WdeScrapePhase.READY_TO_SAVE -> WdeScraperEngine.dismissReadyToSaveDialog()
             showContinueScanDialog -> showContinueScanDialog = false
             showScanConfigDialog -> showScanConfigDialog = false
@@ -286,6 +291,7 @@ fun WdeBrowserScreen(
     var hostContainer by remember { mutableStateOf<FrameLayout?>(null) }
     DisposableEffect(Unit) {
         onDispose {
+            WdeLiveReaderEngine.exitLiveReader()
             hostContainer?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
         }
     }
@@ -1185,12 +1191,51 @@ fun WdeBrowserScreen(
             }
 
             // =====================================================================
+            // 2g-bis. LỚP ĐỌC TRỰC TIẾP WEBVIEW (LIVE READER + VISION OCR + PHỤ ĐỀ)
+            // =====================================================================
+            WdeLiveReaderOverlay(
+                liveState = liveReaderState,
+                savedNextTarget = wdeState.savedNextTargetForHost,
+                isDarkSurface = isDarkDroplet,
+                onTogglePlayPause = { WdeLiveReaderEngine.togglePlayPauseSpeaking(context) },
+                onStopSpeaking = { WdeLiveReaderEngine.stopSpeaking() },
+                onManualNextPage = { WdeLiveReaderEngine.triggerManualNextPage() },
+                onSelectPageTurnMode = { mode -> WdeLiveReaderEngine.setPageTurnMode(mode) },
+                onStartPickNextButton = { WdeLiveReaderEngine.setPickingNextButton(true) },
+                onCancelPickNextButton = { WdeLiveReaderEngine.setPickingNextButton(false) },
+                onPickNextButtonCoordinate = { relX, relY ->
+                    WdeScraperEngine.inspectPointForNextTarget(context, relX, relY) { target ->
+                        WdeScraperEngine.saveCustomNextTarget(context, target)
+                        WdeLiveReaderEngine.setPickingNextButton(false)
+                    }
+                },
+                onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
+                onToggleAutoTurnTimer = { enabled -> WdeLiveReaderEngine.toggleAutoTurnTimer(context, enabled) },
+                onChangeAutoTurnInterval = { sec -> WdeLiveReaderEngine.setAutoTurnIntervalSec(sec) },
+                onOpenStylePopover = {
+                    if (!wdeState.webReaderEnabled) {
+                        WdeScraperEngine.setWebReaderEnabled(
+                            context = context,
+                            enabled = true,
+                            readerPrefs = readerPrefs,
+                            customFonts = customFonts
+                        )
+                    }
+                    showWebReaderPopover = !showWebReaderPopover
+                },
+                onSetControlsVisible = { visible -> WdeLiveReaderEngine.setControlsVisible(visible) },
+                onSetBlackScreenSaver = { enabled -> WdeLiveReaderEngine.setBlackScreenSaver(enabled) },
+                onExitLiveReader = { WdeLiveReaderEngine.exitLiveReader() }
+            )
+
+            // =====================================================================
             // 2h. BẢNG ICON KÍNH LỎNG MỞ RA TỪ NÚT HOME ẢO (Gộp gọn toàn bộ công cụ WDE)
             // =====================================================================
             val canContinueScan = !isScanningOrPaused && !isBusyBuilding
             val hasCollectedChapters = wdeState.scrapedChapterCount > 0
             val canSaveNow = hasCollectedChapters && !isScanningOrPaused && !isBusyBuilding
             val readerActive = wdeState.webReaderEnabled
+            val liveReaderActive = liveReaderState.isLiveReaderActive
             val scanAccent = if (isScanningOrPaused) IosRed else IosBlue
 
             if (isAssistiveMenuOpen) {
@@ -1413,6 +1458,44 @@ fun WdeBrowserScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    // Row 3: Đọc sách (Live Reader + Vision OCR + TTS gối đầu 2 trang)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        WdeAssistivePadActionItem(
+                            icon = Icons.Rounded.AutoStories,
+                            label = if (liveReaderActive) "Đọc sách ✓" else "Đọc sách",
+                            contentDescription = "Đọc sách trực tiếp WebView (Live Reader + Vision OCR)",
+                            accentColor = if (liveReaderActive) IosGreen else IosBlue,
+                            isDarkDroplet = isDarkDroplet,
+                            dropletInk = dropletInk,
+                            testTagName = "wde_live_reader_button",
+                            onClick = {
+                                focusManager.clearFocus()
+                                isAssistiveMenuOpen = false
+                                showResultsPopup = false
+                                showWebReaderPopover = false
+                                if (!liveReaderActive) {
+                                    WdeScraperEngine.setWebReaderEnabled(
+                                        context = context,
+                                        enabled = true,
+                                        readerPrefs = readerPrefs,
+                                        customFonts = customFonts
+                                    )
+                                    isTopBarVisible = false
+                                    WdeLiveReaderEngine.setLiveReaderActive(true)
+                                } else if (!liveReaderState.areControlsVisible) {
+                                    WdeLiveReaderEngine.setControlsVisible(true)
+                                } else {
+                                    WdeLiveReaderEngine.exitLiveReader()
+                                }
+                            },
+                            modifier = Modifier.width(104.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1425,20 +1508,29 @@ fun WdeBrowserScreen(
     } else {
         isSystemInDarkTheme()
     }
-    AssistiveFloatingButton(
-        isControlsVisible = isAssistiveMenuOpen,
-        onClick = {
-            focusManager.clearFocus()
-            val nextOpen = !isAssistiveMenuOpen
-            isAssistiveMenuOpen = nextOpen
-            if (nextOpen) {
-                showWebReaderPopover = false
-                showResultsPopup = false
-            }
-        },
-        isDarkSurface = isDarkAssistive,
-        initialVerticalFraction = 0.62f,
-        testTagName = "wde_assistive_floating_button"
+    if (!liveReaderState.isBlackScreenSaver) {
+        AssistiveFloatingButton(
+            isControlsVisible = isAssistiveMenuOpen,
+            onClick = {
+                focusManager.clearFocus()
+                val nextOpen = !isAssistiveMenuOpen
+                isAssistiveMenuOpen = nextOpen
+                if (nextOpen) {
+                    showWebReaderPopover = false
+                    showResultsPopup = false
+                }
+            },
+            isDarkSurface = isDarkAssistive,
+            initialVerticalFraction = 0.62f,
+            testTagName = "wde_assistive_floating_button"
+        )
+    }
+
+    // Chế độ "Màn hình đen tiết kiệm pin" (#000000 OLED) phủ toàn màn hình
+    WdeBlackBatterySaverOverlay(
+        liveState = liveReaderState,
+        onTogglePlayPause = { WdeLiveReaderEngine.togglePlayPauseSpeaking(context) },
+        onUnlock = { WdeLiveReaderEngine.setBlackScreenSaver(false) }
     )
     }
 

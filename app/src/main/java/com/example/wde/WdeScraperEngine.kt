@@ -670,6 +670,8 @@ object WdeScraperEngine {
     /**
      * Gắn WebView sống vào một FrameLayout hiển thị (hoặc khung giữ nền 1dp khi thu nhỏ).
      */
+    fun getActiveWebView(): WebView? = webView
+
     fun attachWebView(context: Context, container: FrameLayout) {
         val wv = obtainWebView(context)
         val currentParent = wv.parent as? ViewGroup
@@ -3662,49 +3664,7 @@ object WdeScraperEngine {
     }
 
     private suspend fun performLeftSwipe(wv: WebView) {
-        val w = wv.width
-        val h = wv.height
-        if (w < 80 || h < 80 || !wv.isAttachedToWindow) {
-            evaluateJsSuspend(wv, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)
-            return
-        }
-        val startX = w * 0.86f
-        val endX = w * 0.14f
-        val baseY = h * 0.50f
-        val downTime = SystemClock.uptimeMillis()
-        val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, baseY, 0).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
-        wv.dispatchTouchEvent(downEv)
-        downEv.recycle()
-
-        val steps = 12
-        for (s in 1..steps) {
-            delay(16L)
-            val t = s / steps.toFloat()
-            // Nội suy ease-out tự nhiên giống ngón tay người thật lướt sang trang
-            val eased = 1f - (1f - t) * (1f - t)
-            val curX = startX + (endX - startX) * eased
-            val curY = baseY + kotlin.math.sin(t * Math.PI).toFloat() * 4f
-            val moveEv = MotionEvent.obtain(
-                downTime,
-                SystemClock.uptimeMillis(),
-                MotionEvent.ACTION_MOVE,
-                curX,
-                curY,
-                0
-            ).apply {
-                source = InputDevice.SOURCE_TOUCHSCREEN
-            }
-            wv.dispatchTouchEvent(moveEv)
-            moveEv.recycle()
-        }
-        delay(18L)
-        val upEv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, endX, baseY, 0).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
-        wv.dispatchTouchEvent(upEv)
-        upEv.recycle()
+        WdePageTurnController.dispatchSmoothHorizontalSwipe(wv, alsoDispatchJsTouch = false)
     }
 
     private data class SmartDomProbe(

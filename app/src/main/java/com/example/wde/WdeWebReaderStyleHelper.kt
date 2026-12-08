@@ -423,6 +423,36 @@ object WdeWebReaderStyleHelper {
             }
         """.trimIndent()
 
+        val canvasOverlayCss = if (config.paperTheme == ReaderPaperTheme.DARK_NIGHT) {
+            """
+                position: fixed !important;
+                inset: 0 !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                z-index: 2147483640 !important;
+                pointer-events: none !important;
+                background-color: rgba(20, 20, 22, 0.24) !important;
+                mix-blend-mode: multiply !important;
+            """.trimIndent()
+        } else {
+            """
+                position: fixed !important;
+                inset: 0 !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                z-index: 2147483640 !important;
+                pointer-events: none !important;
+                mix-blend-mode: multiply !important;
+                opacity: 0.92 !important;
+                $paperBgCss
+            """.trimIndent()
+        }
+
+        val escapedCanvasOverlayCss = canvasOverlayCss
+            .replace("\\", "\\\\")
+            .replace("`", "\\`")
+            .replace("$", "\\$")
+
         val escapedCss = css
             .replace("\\", "\\\\")
             .replace("`", "\\`")
@@ -433,23 +463,71 @@ object WdeWebReaderStyleHelper {
               try {
                 var head = document.head || document.documentElement;
                 if (!head) return 'NO_HEAD';
+                var vw = window.innerWidth || 360;
+                var vh = window.innerHeight || 640;
+                var isCanvasOrImagePage = false;
+                try {
+                  var canvases = document.querySelectorAll('canvas');
+                  for (var ci = 0; ci < canvases.length; ci++) {
+                    var cr = canvases[ci].getBoundingClientRect ? canvases[ci].getBoundingClientRect() : null;
+                    if (cr && cr.width >= vw * 0.45 && cr.height >= vh * 0.35) {
+                      isCanvasOrImagePage = true;
+                      break;
+                    }
+                  }
+                  if (!isCanvasOrImagePage) {
+                    var bodyTextLen = ((document.body && document.body.innerText) ? document.body.innerText : '').replace(/\s+/g, ' ').trim().length;
+                    var imgs = document.querySelectorAll('img');
+                    var largeImgCount = 0;
+                    for (var ii = 0; ii < imgs.length; ii++) {
+                      var ir = imgs[ii].getBoundingClientRect ? imgs[ii].getBoundingClientRect() : null;
+                      if (ir && ir.width >= vw * 0.55 && ir.height >= vh * 0.35) largeImgCount++;
+                    }
+                    if (largeImgCount >= 1 && bodyTextLen < 220) {
+                      isCanvasOrImagePage = true;
+                    }
+                  }
+                } catch (eDet) {}
+
                 var styleEl = document.getElementById('wde-web-reader-style');
                 if (!styleEl) {
                   styleEl = document.createElement('style');
                   styleEl.id = 'wde-web-reader-style';
                   head.appendChild(styleEl);
                 }
-                styleEl.textContent = `$escapedCss`;
-                if (document.body) {
-                  var backdrop = document.getElementById('wde-paper-backdrop');
-                  if (!backdrop) {
-                    backdrop = document.createElement('div');
-                    backdrop.id = 'wde-paper-backdrop';
-                    backdrop.setAttribute('aria-hidden', 'true');
-                    document.body.insertBefore(backdrop, document.body.firstChild);
+
+                var oldBackdrop = document.getElementById('wde-paper-backdrop');
+                var oldCanvasOverlay = document.getElementById('wde-canvas-paper-overlay');
+
+                if (isCanvasOrImagePage) {
+                  // Trang sách vẽ bằng Canvas / ảnh chụp / khóa copy: giữ nguyên nội dung hiển thị
+                  // và phủ lớp kết cấu giấy ấm lên trên với pointer-events: none; mix-blend-mode: multiply;
+                  if (oldBackdrop && oldBackdrop.parentNode) oldBackdrop.parentNode.removeChild(oldBackdrop);
+                  styleEl.textContent = '#wde-canvas-paper-overlay { ' + `$escapedCanvasOverlayCss` + ' }';
+                  if (document.body) {
+                    var overlay = oldCanvasOverlay;
+                    if (!overlay) {
+                      overlay = document.createElement('div');
+                      overlay.id = 'wde-canvas-paper-overlay';
+                      overlay.setAttribute('aria-hidden', 'true');
+                      document.body.appendChild(overlay);
+                    }
                   }
+                  return 'APPLIED_CANVAS_MULTIPLY';
+                } else {
+                  if (oldCanvasOverlay && oldCanvasOverlay.parentNode) oldCanvasOverlay.parentNode.removeChild(oldCanvasOverlay);
+                  styleEl.textContent = `$escapedCss`;
+                  if (document.body) {
+                    var backdrop = oldBackdrop;
+                    if (!backdrop) {
+                      backdrop = document.createElement('div');
+                      backdrop.id = 'wde-paper-backdrop';
+                      backdrop.setAttribute('aria-hidden', 'true');
+                      document.body.insertBefore(backdrop, document.body.firstChild);
+                    }
+                  }
+                  return 'APPLIED_DOM';
                 }
-                return 'APPLIED';
               } catch (e) {
                 return 'ERR:' + (e && e.message ? e.message : String(e));
               }
@@ -464,6 +542,8 @@ object WdeWebReaderStyleHelper {
             if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
             var backdrop = document.getElementById('wde-paper-backdrop');
             if (backdrop && backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+            var canvasOverlay = document.getElementById('wde-canvas-paper-overlay');
+            if (canvasOverlay && canvasOverlay.parentNode) canvasOverlay.parentNode.removeChild(canvasOverlay);
             return 'REMOVED';
           } catch (e) {
             return 'ERR';

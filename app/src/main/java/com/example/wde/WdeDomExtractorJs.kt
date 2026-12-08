@@ -995,16 +995,17 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
-     * Mô phỏng cử chỉ lướt ngón tay mượt từ phải qua trái (86% -> 14% chiều rộng, 50% chiều cao)
-     * bằng TouchEvent + PointerEvent DOM cho các web đọc sách lật trang kể cả khi chạy ẩn.
+     * Mô phỏng cử chỉ lướt ngón tay mượt nhiều bước (touchstart -> 6 bước touchmove -> touchend kèm PointerEvent)
+     * kéo ngang từ 85% chiều rộng sang 15% chiều rộng tại giữa màn hình (50% chiều cao) trong 250ms.
+     * Dùng chung cho cả Chế độ Quét truyện và Chế độ Đọc trực tiếp WebView để không kích hoạt nhầm click vào link.
      */
     val SWIPE_RIGHT_TO_LEFT_JS: String = """
         (function() {
           try {
             var vw = window.innerWidth || 360;
             var vh = window.innerHeight || 640;
-            var startX = Math.round(vw * 0.86);
-            var endX = Math.round(vw * 0.14);
+            var startX = Math.round(vw * 0.85);
+            var endX = Math.round(vw * 0.15);
             var y = Math.round(vh * 0.50);
             var target = document.elementFromPoint(Math.round(vw * 0.50), y) || document.body;
             if (!target) return 'NO_TARGET';
@@ -1016,8 +1017,8 @@ object WdeDomExtractorJs {
                     target: target,
                     clientX: x,
                     clientY: y,
-                    pageX: x,
-                    pageY: y,
+                    pageX: x + (window.scrollX || 0),
+                    pageY: y + (window.scrollY || 0),
                     screenX: x,
                     screenY: y,
                     radiusX: 10,
@@ -1029,6 +1030,7 @@ object WdeDomExtractorJs {
               return null;
             }
             var steps = 6;
+            var stepDelayMs = Math.round(250 / (steps + 1));
             var startTouch = makeTouch(startX);
             try {
               target.dispatchEvent(new PointerEvent('pointerdown', {
@@ -1043,38 +1045,44 @@ object WdeDomExtractorJs {
                 }));
               } catch (e) {}
             }
-            for (var i = 1; i <= steps; i++) {
-              var curX = Math.round(startX + (endX - startX) * (i / steps));
-              try {
-                target.dispatchEvent(new PointerEvent('pointermove', {
-                  bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
-                  clientX: curX, clientY: y, screenX: curX, screenY: y, buttons: 1
-                }));
-              } catch (e) {}
-              var moveTouch = makeTouch(curX);
-              if (moveTouch) {
+            function emitStep(i) {
+              if (i <= steps) {
+                var progress = i / steps;
+                var curX = Math.round(startX + (endX - startX) * progress);
                 try {
-                  target.dispatchEvent(new TouchEvent('touchmove', {
-                    bubbles: true, cancelable: true, touches: [moveTouch], targetTouches: [moveTouch], changedTouches: [moveTouch]
+                  target.dispatchEvent(new PointerEvent('pointermove', {
+                    bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
+                    clientX: curX, clientY: y, screenX: curX, screenY: y, buttons: 1
+                  }));
+                } catch (e) {}
+                var moveTouch = makeTouch(curX);
+                if (moveTouch) {
+                  try {
+                    target.dispatchEvent(new TouchEvent('touchmove', {
+                      bubbles: true, cancelable: true, touches: [moveTouch], targetTouches: [moveTouch], changedTouches: [moveTouch]
+                    }));
+                  } catch (e) {}
+                }
+                setTimeout(function() { emitStep(i + 1); }, stepDelayMs);
+              } else {
+                var endTouch = makeTouch(endX);
+                if (endTouch) {
+                  try {
+                    target.dispatchEvent(new TouchEvent('touchend', {
+                      bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [endTouch]
+                    }));
+                  } catch (e) {}
+                }
+                try {
+                  target.dispatchEvent(new PointerEvent('pointerup', {
+                    bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
+                    clientX: endX, clientY: y, screenX: endX, screenY: y, buttons: 0
                   }));
                 } catch (e) {}
               }
             }
-            var endTouch = makeTouch(endX);
-            if (endTouch) {
-              try {
-                target.dispatchEvent(new TouchEvent('touchend', {
-                  bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [endTouch]
-                }));
-              } catch (e) {}
-            }
-            try {
-              target.dispatchEvent(new PointerEvent('pointerup', {
-                bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
-                clientX: endX, clientY: y, screenX: endX, screenY: y, buttons: 0
-              }));
-            } catch (e) {}
-            return 'SWIPED_RTL_JS';
+            setTimeout(function() { emitStep(1); }, stepDelayMs);
+            return 'SWIPED_RTL_250MS';
           } catch (e) {
             return 'ERROR';
           }
@@ -1685,4 +1693,257 @@ object WdeDomExtractorJs {
             })();
         """.trimIndent()
     }
+
+    /**
+     * Chế độ 2 (cuộn dọc): Cuộn mượt xuống đáy khung đọc thực tế (tự dò `window` hoặc thẻ `div` có `overflow-y: auto/scroll`).
+     */
+    val SMOOTH_SCROLL_TO_BOTTOM_JS: String = """
+        (function() {
+          try {
+            var se = document.scrollingElement || document.documentElement || document.body;
+            var docH = Math.max(
+              se ? se.scrollHeight : 0,
+              document.body ? document.body.scrollHeight : 0,
+              document.documentElement ? document.documentElement.scrollHeight : 0
+            );
+            try {
+              window.scrollTo({ top: docH, behavior: 'smooth' });
+            } catch (e1) {
+              window.scrollTo(0, docH);
+            }
+            var boxes = document.querySelectorAll('main, article, div, section');
+            var bestBox = null;
+            var bestOverflow = 0;
+            for (var i = 0; i < boxes.length; i++) {
+              var el = boxes[i];
+              var ov = el.scrollHeight - el.clientHeight;
+              if (ov > 80 && el.clientHeight >= 180 && ov > bestOverflow) {
+                var st = window.getComputedStyle(el);
+                if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay')) {
+                  bestOverflow = ov;
+                  bestBox = el;
+                }
+              }
+            }
+            if (bestBox) {
+              try {
+                bestBox.scrollTo({ top: bestOverflow, behavior: 'smooth' });
+              } catch (e2) {
+                bestBox.scrollTop = bestOverflow;
+              }
+            }
+            return JSON.stringify({ scrolled: true, hasInnerBox: !!bestBox, docH: docH });
+          } catch (e) {
+            return JSON.stringify({ scrolled: false, error: String(e) });
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Chế độ 2 (cuộn dọc): Tìm và bấm nút chuyển chương ở cuối trang theo đúng thứ tự ưu tiên:
+     * (b) Link có số chương kế tiếp `Chương N + 1` hoặc số chương lớn nhất ở cuối trang,
+     * (c) Từ khóa chuyển chương ("Chương sau", "Chương tiếp", "Tiếp theo", "Next", "»", "→") nằm gần đáy trang nhất.
+     * Cuộn nút vào giữa màn hình rồi kích hoạt click an toàn.
+     * (Mức ưu tiên (a) nút người dùng khóa thủ công được chạy trước bằng `buildClickCustomNextTargetJs`).
+     */
+    val FIND_AND_CLICK_BOTTOM_NEXT_CHAPTER_JS: String = """
+        (function() {
+          try {
+            var curUrl = window.location.href || '';
+            var curOrigin = '';
+            try { curOrigin = new URL(curUrl).origin; } catch (e) {}
+
+            function norm(s) {
+              return String(s || '').replace(/\s+/g, ' ').trim();
+            }
+            function normLower(s) {
+              return norm(s).toLowerCase();
+            }
+            function isVisible(el) {
+              if (!el || el.nodeType !== 1) return false;
+              try {
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+                var r = el.getBoundingClientRect();
+                if (!r || r.width < 12 || r.height < 12) return false;
+              } catch (e) {}
+              return true;
+            }
+            function isDisabled(el) {
+              if (!el) return true;
+              if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') return true;
+              var cls = normLower(el.className || '');
+              if (/(^|\s)(disabled|is-disabled|btn-disabled|no-next)(\s|$)/.test(cls)) return true;
+              return false;
+            }
+            function extractChapterNum(str) {
+              if (!str) return -1;
+              var m = str.match(/(?:chương|chuong|chapter|chap|hồi|hoi|tập|tap|quyển|quyen|c)\s*[:.#\-_]?\s*(\d{1,5})/i);
+              if (m && m[1]) return parseInt(m[1], 10);
+              return -1;
+            }
+
+            // Suy đoán số chương hiện tại N từ tiêu đề / H1 / URL
+            var currentChapNum = -1;
+            var h1 = document.querySelector('h1, .chapter-title, .chap-title, #chapter-title');
+            if (h1) currentChapNum = extractChapterNum(h1.innerText || h1.textContent || '');
+            if (currentChapNum < 0) currentChapNum = extractChapterNum(document.title || '');
+            if (currentChapNum < 0) currentChapNum = extractChapterNum(curUrl);
+
+            var scrollY = window.scrollY || (document.scrollingElement ? document.scrollingElement.scrollTop : 0) || 0;
+            var docH = Math.max(
+              document.body ? document.body.scrollHeight : 0,
+              document.documentElement ? document.documentElement.scrollHeight : 0,
+              window.innerHeight || 640
+            );
+
+            var candidates = document.querySelectorAll('a, button, [role="button"], [onclick], .btn');
+            var prevNoiseRegex = /(chương trước|chuong truoc|trang trước|trang truoc|prev|previous|trở lại|tro lai|quay lại|quay lai|«|←|mục lục|muc luc|danh sách|danh sach|bình luận|comment|đăng nhập|login)/i;
+            var nextKwRegex = /(chương sau|chuong sau|chương tiếp|chuong tiep|tiếp theo|tiep theo|trang sau|trang tiếp|next|»|→)/i;
+
+            var bestChapExact = null;
+            var bestChapExactY = -1;
+            var bestChapMax = null;
+            var bestChapMaxNum = -1;
+            var bestChapMaxY = -1;
+            var bestKeyword = null;
+            var bestKeywordY = -1;
+
+            for (var i = 0; i < candidates.length; i++) {
+              var el = candidates[i];
+              if (!isVisible(el) || isDisabled(el)) continue;
+              var rawLabel = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+              if (!rawLabel || rawLabel.length > 64) continue;
+              if (prevNoiseRegex.test(rawLabel)) continue;
+
+              var href = '';
+              if (el.tagName && el.tagName.toLowerCase() === 'a') {
+                href = el.href || '';
+              } else {
+                var innerA = el.querySelector && el.querySelector('a[href]');
+                if (innerA) href = innerA.href || '';
+              }
+              if (href && curOrigin) {
+                try {
+                  if (new URL(href).origin !== curOrigin) continue;
+                } catch (eU) {}
+              }
+              if (href && (href === curUrl || href === curUrl + '#')) continue;
+
+              var rect = el.getBoundingClientRect();
+              var absY = rect.top + scrollY;
+              // Ưu tiên các nút nằm nửa dưới / gần đáy trang đọc
+              var nearBottom = absY >= docH * 0.45 || rect.top >= (window.innerHeight || 640) * 0.35;
+
+              // (b) Kiểm tra link có số chương kế tiếp Chương N+1 hoặc số chương lớn nhất ở cuối trang
+              var num = extractChapterNum(rawLabel);
+              if (num < 0 && href) num = extractChapterNum(href);
+              if (num > 0 && nearBottom) {
+                if (currentChapNum > 0 && num === currentChapNum + 1) {
+                  if (absY >= bestChapExactY) {
+                    bestChapExactY = absY;
+                    bestChapExact = el;
+                  }
+                } else if (currentChapNum < 0 || num > currentChapNum) {
+                  if (num > bestChapMaxNum || (num === bestChapMaxNum && absY > bestChapMaxY)) {
+                    bestChapMaxNum = num;
+                    bestChapMaxY = absY;
+                    bestChapMax = el;
+                  }
+                }
+              }
+
+              // (c) Kiểm tra từ khóa chuyển chương nằm gần đáy trang nhất
+              if (nextKwRegex.test(rawLabel)) {
+                if (absY >= bestKeywordY) {
+                  bestKeywordY = absY;
+                  bestKeyword = el;
+                }
+              }
+            }
+
+            var chosen = bestChapExact || bestKeyword || bestChapMax;
+            var strategy = bestChapExact ? 'CHAPTER_N_PLUS_1' : (bestKeyword ? 'KEYWORD_BOTTOM' : (bestChapMax ? 'CHAPTER_MAX_BOTTOM' : 'NONE'));
+            // Nếu có số chương lớn nhất ở cuối trang và không có N+1, vẫn ưu tiên theo đúng thứ tự (b) trước (c)
+            if (!bestChapExact && bestChapMax) {
+              chosen = bestChapMax;
+              strategy = 'CHAPTER_MAX_BOTTOM';
+            }
+            if (!chosen && bestKeyword) {
+              chosen = bestKeyword;
+              strategy = 'KEYWORD_BOTTOM';
+            }
+
+            if (!chosen) {
+              return JSON.stringify({ status: 'NOT_FOUND', strategy: 'NONE' });
+            }
+
+            try {
+              chosen.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+            } catch (eSc) {
+              try { chosen.scrollIntoView(true); } catch (eSc2) {}
+            }
+
+            var cRect = chosen.getBoundingClientRect ? chosen.getBoundingClientRect() : null;
+            var cx = cRect ? Math.round(cRect.left + cRect.width / 2) : Math.round((window.innerWidth || 360) * 0.5);
+            var cy = cRect ? Math.round(cRect.top + cRect.height / 2) : Math.round((window.innerHeight || 640) * 0.5);
+            var opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+            try { chosen.focus({ preventScroll: true }); } catch (eF) {}
+            try { chosen.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e1) {}
+            try { chosen.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e2) {}
+            try { chosen.click(); } catch (e3) {
+              try { chosen.dispatchEvent(new MouseEvent('click', opts)); } catch (e4) {}
+            }
+
+            var chosenHref = '';
+            if (chosen.tagName && chosen.tagName.toLowerCase() === 'a') chosenHref = chosen.href || '';
+            return JSON.stringify({
+              status: 'CLICKED',
+              strategy: strategy,
+              label: norm(chosen.innerText || chosen.textContent || ''),
+              href: chosenHref
+            });
+          } catch (e) {
+            return JSON.stringify({ status: 'ERROR', error: String(e) });
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Dự phòng trích xuất văn bản đang hiển thị trong khung nhìn (viewport) nếu trang là DOM thuần
+     * và OCR ảnh trả về rỗng.
+     */
+    val EXTRACT_VISIBLE_VIEWPORT_TEXT_JS: String = """
+        (function() {
+          try {
+            var vh = window.innerHeight || 640;
+            var topCut = vh * 0.08;
+            var botCut = vh * 0.92;
+            var selectors = ['#chapter-c p', '#chapter-content p', '.chapter-c p', '.chapter-content p', '.reading-content p', 'article p', 'main p', 'p'];
+            var lines = [];
+            var seen = {};
+            for (var s = 0; s < selectors.length; s++) {
+              var nodes = document.querySelectorAll(selectors[s]);
+              for (var i = 0; i < nodes.length; i++) {
+                var n = nodes[i];
+                var r = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
+                if (!r || r.bottom < topCut || r.top > botCut || r.height < 6) continue;
+                var txt = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+                if (txt.length >= 4 && !seen[txt]) {
+                  seen[txt] = true;
+                  lines.push(txt);
+                }
+              }
+              if (lines.length >= 2) break;
+            }
+            if (!lines.length && document.body) {
+              var raw = (document.body.innerText || '').replace(/\s+/g, ' ').trim();
+              if (raw.length > 0) lines.push(raw.slice(0, 1200));
+            }
+            return lines.join('\n');
+          } catch (e) {
+            return '';
+          }
+        })();
+    """.trimIndent()
 }

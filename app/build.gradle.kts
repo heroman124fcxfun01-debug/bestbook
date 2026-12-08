@@ -179,6 +179,7 @@ dependencies {
   implementation(libs.onnxruntime.android)
   implementation(libs.mlkit.translate)
   implementation(libs.mlkit.language.id)
+  implementation(libs.mlkit.text.recognition)
   // implementation(libs.llama.kotlin.android)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

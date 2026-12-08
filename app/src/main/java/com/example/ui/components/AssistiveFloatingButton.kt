@@ -55,7 +55,7 @@ import kotlin.math.roundToInt
  * - Kích thước tròn `46.dp`, nằm trên lớp cao nhất (`zIndex = 100f`).
  * - Hỗ trợ kéo thả tự do (`detectDragGestures`) có giới hạn trong khung màn hình an toàn.
  * - Tự động hút nam châm (`animateIntOffsetAsState`) sát mép trái hoặc mép phải gần nhất (cách mép `12.dp`).
- * - Tự động làm mờ thông minh sau 2.5 giây không tương tác (`alpha = 0.3f`), chạm hoặc kéo lập tức sáng rõ (`alpha = 1.0f`).
+ * - Tự động làm mờ thông minh sau 2.5 giây không tương tác (`dimmedAlpha = 0.62f`), đủ đậm rõ trên mọi nền sáng/tối; chạm hoặc kéo lập tức sáng rõ (`alpha = 1.0f`).
  * - Bấm 1 lần (`onClick`) để bật/tắt toàn bộ các icon chức năng mà không xung đột với Auto Click.
  */
 @Composable
@@ -67,6 +67,7 @@ fun AssistiveFloatingButton(
     buttonSize: Dp = 46.dp,
     edgeMargin: Dp = 12.dp,
     initialVerticalFraction: Float = 0.72f,
+    dimmedAlpha: Float = 0.62f,
     testTagName: String = "assistive_floating_button"
 ) {
     val density = LocalDensity.current
@@ -132,7 +133,7 @@ fun AssistiveFloatingButton(
             interactionEpoch++
         }
 
-        // Tự động làm mờ xuống alpha = 0.3f sau 2.5 giây không tương tác
+        // Tự động làm mờ nhẹ xuống dimmedAlpha (mặc định 0.62f) sau 2.5 giây không tương tác
         LaunchedEffect(interactionEpoch, isDragging, isPressed) {
             if (isDragging || isPressed) {
                 isDimmed = false
@@ -144,7 +145,7 @@ fun AssistiveFloatingButton(
         }
 
         val animatedAlpha by animateFloatAsState(
-            targetValue = if (isDimmed && !isDragging && !isPressed) 0.3f else 1.0f,
+            targetValue = if (isDimmed && !isDragging && !isPressed) dimmedAlpha else 1.0f,
             animationSpec = tween(durationMillis = if (isDimmed) 380 else 110),
             label = "assistive_touch_alpha"
         )
@@ -263,14 +264,13 @@ private fun LiquidGlassOrbCanvas(
         val radius = size.minDimension / 2f
         val center = Offset(size.width / 2f, size.height / 2f)
 
-        // 1. Lớp nền kính lỏng mờ (Liquid Glass) dày dặn bán trong suốt
-        // Trên nền sáng bổ sung sắc kính hơi sương nhẹ để luôn nổi khối 3D rõ nét trên giấy trắng
+        // 1. Lớp nền kính lỏng mờ (Liquid Glass) tông khói đậm vừa đủ nổi rõ trên cả nền web trắng lẫn nền tối
         val glassBodyBrush = if (isDarkSurface) {
             Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.42f),
-                    Color(0xFFDCE6F4).copy(alpha = 0.24f),
-                    Color.White.copy(alpha = 0.34f)
+                    Color(0xFF3B475C).copy(alpha = 0.84f),
+                    Color(0xFF1F2735).copy(alpha = 0.88f),
+                    Color(0xFF334155).copy(alpha = 0.84f)
                 ),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
@@ -278,9 +278,9 @@ private fun LiquidGlassOrbCanvas(
         } else {
             Brush.linearGradient(
                 colors = listOf(
-                    Color(0xF0FFFFFF),
-                    Color(0xD8E8EEF6),
-                    Color(0xE8F7FAFF)
+                    Color(0xD62A3444),
+                    Color(0xE01B2432),
+                    Color(0xD6334155)
                 ),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
@@ -295,17 +295,10 @@ private fun LiquidGlassOrbCanvas(
         // 2. Lớp chiều sâu khúc xạ kính bên trong (Inner frosted depth)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = if (isDarkSurface) {
-                    listOf(
-                        Color.White.copy(alpha = 0.14f),
-                        Color(0xFF141821).copy(alpha = 0.36f)
-                    )
-                } else {
-                    listOf(
-                        Color.White.copy(alpha = 0.32f),
-                        Color(0xFF1D2738).copy(alpha = 0.18f)
-                    )
-                },
+                colors = listOf(
+                    Color.White.copy(alpha = 0.18f),
+                    Color(0xFF0F172A).copy(alpha = 0.42f)
+                ),
                 center = Offset(center.x + radius * 0.12f, center.y + radius * 0.14f),
                 radius = radius * 1.15f
             ),
@@ -317,7 +310,7 @@ private fun LiquidGlassOrbCanvas(
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (isDarkSurface) 0.56f else 0.85f),
+                    Color.White.copy(alpha = 0.42f),
                     Color.White.copy(alpha = 0f)
                 ),
                 center = Offset(center.x - radius * 0.28f, center.y - radius * 0.36f),
@@ -327,22 +320,18 @@ private fun LiquidGlassOrbCanvas(
             center = center
         )
 
-        // 4. Vòng tròn đồng tâm giữa (AssistiveTouch frosted ring)
-        val outerRingRadius = radius * 0.54f
+        // 4. Vòng tròn đồng tâm giữa (AssistiveTouch frosted ring) sắc nét
+        val outerRingRadius = radius * 0.56f
         drawCircle(
-            color = if (isDarkSurface) {
-                Color.White.copy(alpha = 0.24f)
-            } else {
-                Color(0xFF1E293B).copy(alpha = 0.12f)
-            },
+            color = Color.White.copy(alpha = 0.20f),
             radius = outerRingRadius,
             center = center
         )
         drawCircle(
-            color = Color.White.copy(alpha = if (isDarkSurface) 0.42f else 0.75f),
+            color = Color.White.copy(alpha = 0.62f),
             radius = outerRingRadius,
             center = center,
-            style = Stroke(width = 1.dp.toPx())
+            style = Stroke(width = 1.15.dp.toPx())
         )
 
         // 5. Hào quang phát sáng nhẹ quanh chấm tròn trung tâm
@@ -354,7 +343,7 @@ private fun LiquidGlassOrbCanvas(
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    glowColor.copy(alpha = if (isControlsVisible) 0.52f else 0.65f),
+                    glowColor.copy(alpha = if (isControlsVisible) 0.58f else 0.52f),
                     glowColor.copy(alpha = 0f)
                 ),
                 center = center,
@@ -371,17 +360,12 @@ private fun LiquidGlassOrbCanvas(
                 colors = if (isControlsVisible) {
                     listOf(
                         Color.White,
-                        Color(0xFF93C5FD)
-                    )
-                } else if (isDarkSurface) {
-                    listOf(
-                        Color.White,
-                        Color(0xFFE2E8F0).copy(alpha = 0.92f)
+                        Color(0xFF60A5FA)
                     )
                 } else {
                     listOf(
                         Color.White,
-                        Color(0xFFE6EDF7)
+                        Color(0xFFE2E8F0)
                     )
                 },
                 center = Offset(center.x - innerDotRadius * 0.25f, center.y - innerDotRadius * 0.25f),
@@ -392,40 +376,36 @@ private fun LiquidGlassOrbCanvas(
         )
         drawCircle(
             color = if (isControlsVisible) {
-                Color(0xFF2563EB).copy(alpha = 0.45f)
-            } else if (isDarkSurface) {
-                Color.White.copy(alpha = 0.65f)
+                Color(0xFF2563EB).copy(alpha = 0.55f)
             } else {
-                Color(0xFF334155).copy(alpha = 0.24f)
+                Color.White.copy(alpha = 0.80f)
             },
             radius = innerDotRadius,
             center = center,
-            style = Stroke(width = 0.9.dp.toPx())
+            style = Stroke(width = 1.dp.toPx())
         )
 
-        // 7. Viền sáng mỏng 1.dp tạo khối kính 3D nổi bật
-        val rimStroke = 1.dp.toPx()
+        // 7. Viền kép tương phản cao (viền tối ngoài + viền sáng trong) để luôn nổi rõ trên mọi trang web
+        val rimStroke = 1.25.dp.toPx()
         drawCircle(
-            brush = Brush.linearGradient(
-                colors = if (isDarkSurface) {
-                    listOf(
-                        Color.White.copy(alpha = 0.90f),
-                        Color.White.copy(alpha = 0.28f),
-                        Color.White.copy(alpha = 0.62f)
-                    )
-                } else {
-                    listOf(
-                        Color.White.copy(alpha = 0.98f),
-                        Color(0xFF64748B).copy(alpha = 0.35f),
-                        Color.White.copy(alpha = 0.85f)
-                    )
-                },
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
-            ),
+            color = Color(0xFF0F172A).copy(alpha = 0.58f),
             radius = radius - rimStroke / 2f,
             center = center,
             style = Stroke(width = rimStroke)
+        )
+        drawCircle(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.92f),
+                    Color.White.copy(alpha = 0.42f),
+                    Color.White.copy(alpha = 0.78f)
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, size.height)
+            ),
+            radius = radius - rimStroke * 1.35f,
+            center = center,
+            style = Stroke(width = 1.dp.toPx())
         )
     }
 }

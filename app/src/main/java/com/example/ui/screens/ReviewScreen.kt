@@ -42,9 +42,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import com.example.ui.components.LiquidDropletSwitch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -1100,19 +1099,13 @@ private fun RegenerateToc3DPill(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            Switch(
+            LiquidDropletSwitch(
                 checked = regenerateToc,
                 onCheckedChange = onToggle,
+                accentColor = IosGreen,
                 modifier = Modifier
-                    .scale(0.80f)
-                    .testTag("review_toc_switch"),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = IosGreen,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.outline,
-                    uncheckedBorderColor = Color.Transparent
-                )
+                    .scale(0.88f)
+                    .testTag("review_toc_switch")
             )
         }
     }
@@ -1173,19 +1166,13 @@ private fun DiffComparisonCard(
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
-            Switch(
+            LiquidDropletSwitch(
                 checked = diff.accepted,
                 onCheckedChange = { onToggle() },
+                accentColor = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier
-                    .scale(0.82f)
-                    .testTag("diff_card_toggle"),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = MaterialTheme.colorScheme.secondary,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.outline,
-                    uncheckedBorderColor = Color.Transparent
-                )
+                    .scale(0.88f)
+                    .testTag("diff_card_toggle")
             )
         }
 

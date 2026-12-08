@@ -87,6 +87,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -106,8 +107,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -207,10 +206,12 @@ import com.example.translation.ReaderTranslationStatus
 import com.example.ui.ActiveBookReaderState
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.components.AnimatedAudioPlayingBars
+import com.example.ui.components.AssistiveFloatingButton
 import com.example.ui.components.ComicImageReaderView
 import com.example.ui.components.DepthAntiquePaperSwatchBackdrop
 import com.example.ui.components.FakeBoldNativeParagraphText
 import com.example.ui.components.Ios3DCircleIconButton
+import com.example.ui.components.LiquidDropletSlider
 import com.example.ui.components.NativePdfReaderView
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
@@ -219,6 +220,8 @@ import com.example.ui.components.NeoSpringPopupBackdrop
 import com.example.ui.components.PronunciationDictionarySheetContent
 import com.example.ui.components.ReaderAudioSettingsSheetContent
 import com.example.ui.components.ReaderGlassInnerButton
+import com.example.ui.components.ReaderInBookSearchOverlay
+import com.example.ui.components.ReaderQuickTranslatePopover
 import com.example.ui.components.ReaderTranslucentGlassPillContainer
 import com.example.ui.components.ReaderWaterDropletButton
 import com.example.ui.components.ReaderImageCache
@@ -237,6 +240,7 @@ import com.example.ui.components.neoSecondaryPaperColor
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoInkDark
 import com.example.ui.theme.NeoInkLight
 import com.example.ui.theme.NeoShadowDark
@@ -419,17 +423,19 @@ fun BookReaderScreen(
         onResult = { /* Service continues cleanly regardless */ }
     )
 
-    var showTopChrome by remember { mutableStateOf(true) }
+    var isControlsVisible by remember { mutableStateOf(true) }
     var isRightSettingsMenuExpanded by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showAppearancePopover by remember { mutableStateOf(false) }
+    var showTopTranslatePopover by remember { mutableStateOf(false) }
+    var showReaderSearchOverlay by remember { mutableStateOf(false) }
     var showAudioBar by remember { mutableStateOf(openAudioInterfaceOnLaunch) }
     var isTtsReadingModeActive by remember { mutableStateOf(openAudioInterfaceOnLaunch) }
     LaunchedEffect(openAudioInterfaceOnLaunch) {
         if (openAudioInterfaceOnLaunch) {
             showAudioBar = true
             isTtsReadingModeActive = true
-            showTopChrome = true
+            isControlsVisible = true
             onConsumeOpenAudioInterface()
         }
     }
@@ -618,9 +624,23 @@ fun BookReaderScreen(
      * Khi trình đọc giọng nói đang bật: chạm vào BẤT KỲ từ nào (đầu, giữa hay cuối đoạn) sẽ lập tức
      * chuyển giọng đọc và vệt sáng từng chữ sang đúng vị trí từ vừa chạm trở đi (không nhảy về đầu đoạn).
      */
-    fun handleParagraphTap(paraIdx: Int, charOffsetInParagraph: Int = 0) {
-        if (showAppearancePopover) {
+    fun hideControlsIfOpen(): Boolean {
+        if (isControlsVisible || showAppearancePopover || isRightSettingsMenuExpanded || showTopTranslatePopover || showReaderSearchOverlay) {
+            isControlsVisible = false
             showAppearancePopover = false
+            isRightSettingsMenuExpanded = false
+            showTopTranslatePopover = false
+            showReaderSearchOverlay = false
+            return true
+        }
+        return false
+    }
+
+    fun handleParagraphTap(paraIdx: Int, charOffsetInParagraph: Int = 0) {
+        if (showAppearancePopover || showTopTranslatePopover || showReaderSearchOverlay) {
+            showAppearancePopover = false
+            showTopTranslatePopover = false
+            showReaderSearchOverlay = false
             return
         }
         val ttsExplicitlyEnabled = isTtsReadingModeActive || showAudioBar || isPlayingAudio
@@ -629,7 +649,8 @@ fun BookReaderScreen(
             isTtsReadingModeActive = true
             playFromParagraph(paraIdx, charOffset = charOffsetInParagraph.coerceAtLeast(0))
         } else {
-            showTopChrome = !showTopChrome
+            // Chạm ra vùng đọc sách bên ngoài khi các icon đang mở -> tự động ẩn các icon, giữ nguyên AssistiveTouch
+            hideControlsIfOpen()
         }
     }
 
@@ -783,6 +804,8 @@ fun BookReaderScreen(
                 showAudioSettingsSheet = false
                 onHideCharacterPicker()
             }
+            showReaderSearchOverlay -> showReaderSearchOverlay = false
+            showTopTranslatePopover -> showTopTranslatePopover = false
             showAppearancePopover -> showAppearancePopover = false
             isRightSettingsMenuExpanded -> isRightSettingsMenuExpanded = false
             showTocSheet -> showTocSheet = false
@@ -872,18 +895,11 @@ fun BookReaderScreen(
                         val verticalScrollStepPx = (verticalViewportHeightPx * 0.84f).coerceAtLeast(160f)
 
                         fun toggleVerticalChrome() {
-                            if (showAppearancePopover || isRightSettingsMenuExpanded) {
-                                showAppearancePopover = false
-                                isRightSettingsMenuExpanded = false
-                            } else {
-                                showTopChrome = !showTopChrome
-                            }
+                            hideControlsIfOpen()
                         }
 
                         fun turnVerticalPrevPage() {
-                            if (showAppearancePopover || isRightSettingsMenuExpanded) {
-                                showAppearancePopover = false
-                                isRightSettingsMenuExpanded = false
+                            if (hideControlsIfOpen()) {
                                 return
                             }
                             if (listState.canScrollBackward) {
@@ -899,9 +915,7 @@ fun BookReaderScreen(
                         }
 
                         fun turnVerticalNextPage() {
-                            if (showAppearancePopover || isRightSettingsMenuExpanded) {
-                                showAppearancePopover = false
-                                isRightSettingsMenuExpanded = false
+                            if (hideControlsIfOpen()) {
                                 return
                             }
                             if (listState.canScrollForward) {
@@ -1513,8 +1527,7 @@ fun BookReaderScreen(
                         }
 
                         fun turnToPreviousPage() {
-                            if (showAppearancePopover) {
-                                showAppearancePopover = false
+                            if (hideControlsIfOpen()) {
                                 return
                             }
                             if (useRealBook3DEngine) {
@@ -1535,8 +1548,7 @@ fun BookReaderScreen(
                         }
 
                         fun turnToNextPage() {
-                            if (showAppearancePopover) {
-                                showAppearancePopover = false
+                            if (hideControlsIfOpen()) {
                                 return
                             }
                             if (useRealBook3DEngine) {
@@ -1557,11 +1569,7 @@ fun BookReaderScreen(
                         }
 
                         fun toggleCenterChrome() {
-                            if (showAppearancePopover) {
-                                showAppearancePopover = false
-                            } else {
-                                showTopChrome = !showTopChrome
-                            }
+                            hideControlsIfOpen()
                         }
 
                         val latestTurnPrev by rememberUpdatedState(::turnToPreviousPage)
@@ -2105,7 +2113,7 @@ fun BookReaderScreen(
 
         // 2a. Cột trái 2 nút giọt nước trong suốt (Trên: Mục lục | Dưới: Quay lại thoát trang)
         AnimatedVisibility(
-            visible = showTopChrome || showAppearancePopover,
+            visible = isControlsVisible || showAppearancePopover,
             enter = slideInHorizontally(
                 initialOffsetX = { -it },
                 animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
@@ -2162,7 +2170,7 @@ fun BookReaderScreen(
 
         // 2b. Cột phải tối giản 2 nút chính (Trên: Phát âm thanh | Dưới: Cài đặt xổ dọc menu nút giọt nước)
         AnimatedVisibility(
-            visible = showTopChrome || showAppearancePopover,
+            visible = isControlsVisible || showAppearancePopover,
             enter = slideInHorizontally(
                 initialOffsetX = { it },
                 animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
@@ -2336,6 +2344,138 @@ fun BookReaderScreen(
             }
         }
 
+        // 2c-top. Góc trên bên trái: Icon Dịch sách (Liquid Glass giọt nước bẹt khi bấm)
+        AnimatedVisibility(
+            visible = isControlsVisible || showAppearancePopover || showTopTranslatePopover || showReaderSearchOverlay,
+            enter = slideInVertically(
+                initialOffsetY = { -it },
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
+            ) + fadeIn(tween(160)),
+            exit = slideOutVertically(
+                targetOffsetY = { -it },
+                animationSpec = tween(150)
+            ) + fadeOut(tween(130)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 10.dp, top = 10.dp)
+        ) {
+            val translateHighlighted = readerPrefs.translationMode.isActive || showTopTranslatePopover
+            ReaderWaterDropletButton(
+                onClick = {
+                    val opening = !showTopTranslatePopover
+                    showTopTranslatePopover = opening
+                    if (opening) {
+                        showReaderSearchOverlay = false
+                        showAppearancePopover = false
+                        isRightSettingsMenuExpanded = false
+                    }
+                },
+                isDarkReaderPaper = isDarkReaderPaper,
+                size = compactDropletSize,
+                accentColor = if (translateHighlighted) IosBlue else null,
+                modifier = Modifier.testTag("reader_top_translate_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Translate,
+                    contentDescription = "Dịch sách",
+                    tint = if (translateHighlighted) IosBlue else dropletIconTint,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+
+        // 2c-top-right. Góc trên bên phải: Icon Tìm kiếm trong sách (Liquid Glass giọt nước bẹt khi bấm)
+        AnimatedVisibility(
+            visible = isControlsVisible || showAppearancePopover || showTopTranslatePopover || showReaderSearchOverlay,
+            enter = slideInVertically(
+                initialOffsetY = { -it },
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
+            ) + fadeIn(tween(160)),
+            exit = slideOutVertically(
+                targetOffsetY = { -it },
+                animationSpec = tween(150)
+            ) + fadeOut(tween(130)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(end = 10.dp, top = 10.dp)
+        ) {
+            ReaderWaterDropletButton(
+                onClick = {
+                    val opening = !showReaderSearchOverlay
+                    showReaderSearchOverlay = opening
+                    if (opening) {
+                        showTopTranslatePopover = false
+                        showAppearancePopover = false
+                        isRightSettingsMenuExpanded = false
+                    }
+                },
+                isDarkReaderPaper = isDarkReaderPaper,
+                size = compactDropletSize,
+                accentColor = if (showReaderSearchOverlay) IosBlue else null,
+                modifier = Modifier.testTag("reader_top_search_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Tìm kiếm trong sách",
+                    tint = if (showReaderSearchOverlay) IosBlue else dropletIconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        // 2c-popover-translate. Bảng chọn nhanh chế độ Dịch mở ngay dưới góc trên trái
+        AnimatedVisibility(
+            visible = showTopTranslatePopover,
+            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { -it / 3 }),
+            exit = fadeOut(tween(130)) + slideOutVertically(targetOffsetY = { -it / 3 }),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 10.dp, end = 10.dp, top = 66.dp)
+        ) {
+            ReaderQuickTranslatePopover(
+                currentMode = readerPrefs.translationMode,
+                translationStatus = readerState.translationStatus,
+                detectedSourceLanguageName = readerState.detectedSourceLanguageName,
+                isDarkReaderPaper = isDarkReaderPaper,
+                onSelectMode = { mode ->
+                    onSelectTranslationMode(mode)
+                    if (mode == ReaderTranslationMode.OFF) {
+                        showTopTranslatePopover = false
+                    }
+                },
+                onRetryTranslation = onRetryTranslation,
+                onClose = { showTopTranslatePopover = false }
+            )
+        }
+
+        // 2c-popover-search. Cửa sổ Tìm kiếm nội dung chương / toàn bộ sách mở ngay dưới góc trên phải
+        AnimatedVisibility(
+            visible = showReaderSearchOverlay,
+            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { -it / 3 }),
+            exit = fadeOut(tween(130)) + slideOutVertically(targetOffsetY = { -it / 3 }),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(start = 10.dp, end = 10.dp, top = 66.dp)
+        ) {
+            ReaderInBookSearchOverlay(
+                bookId = readerState.book?.id,
+                currentChapterIndex = readerState.currentChapterIndex,
+                currentChapterTitle = readerState.currentChapterTitle,
+                currentParagraphs = readerState.paragraphs,
+                toc = readerState.toc,
+                isDarkReaderPaper = isDarkReaderPaper,
+                onJumpToMatch = { chapIdx, paraIdx ->
+                    showReaderSearchOverlay = false
+                    onSelectChapter(chapIdx, paraIdx, isPlayingAudio)
+                },
+                onClose = { showReaderSearchOverlay = false }
+            )
+        }
+
         // 2c. Thông báo viên thuốc gọn nhẹ khi đang tải gói ngôn ngữ dịch ML Kit ngoại tuyến hoặc dịch trang hiện tại
         val showTranslationStatusPill = readerPrefs.translationMode.isActive &&
             when (readerState.translationStatus) {
@@ -2347,13 +2487,13 @@ fun BookReaderScreen(
                 else -> false
             }
         AnimatedVisibility(
-            visible = showTranslationStatusPill && !showAppearancePopover,
+            visible = showTranslationStatusPill && !showAppearancePopover && !showTopTranslatePopover && !showReaderSearchOverlay,
             enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 10.dp, start = 16.dp, end = 16.dp)
+                .padding(top = 10.dp, start = 66.dp, end = 66.dp)
         ) {
             ReaderTranslationStatusPill(
                 status = readerState.translationStatus,
@@ -2473,7 +2613,7 @@ fun BookReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 90.dp, bottom = sideControlsBottomPadding, start = 10.dp)
+                .padding(end = 90.dp, bottom = sideControlsBottomPadding, start = 16.dp)
         ) {
             IosReaderAppearancePopover(
                 prefs = readerPrefs,
@@ -2611,6 +2751,26 @@ fun BookReaderScreen(
                     onClose = { showTocSheet = false }
                 )
             }
+        }
+
+        // 5b. Nút nổi điều khiển AssistiveTouch (Liquid Glass — Kính lỏng mờ) ở lớp trên cùng (zIndex cao nhất)
+        if (!showTocSheet) {
+            AssistiveFloatingButton(
+                isControlsVisible = isControlsVisible,
+                onClick = {
+                    val nextVisible = !isControlsVisible
+                    isControlsVisible = nextVisible
+                    if (!nextVisible) {
+                        isRightSettingsMenuExpanded = false
+                        showAppearancePopover = false
+                        showTopTranslatePopover = false
+                        showReaderSearchOverlay = false
+                    }
+                },
+                isDarkSurface = isDarkReaderPaper,
+                initialVerticalFraction = 0.62f,
+                testTagName = "reader_assistive_floating_button"
+            )
         }
     }
 
@@ -2837,7 +2997,10 @@ fun BookReaderScreen(
     if (showPillVoicePickerSheet) {
         Dialog(
             onDismissRequest = { showPillVoicePickerSheet = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             val popupBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else neoPaperSurfaceColor()
             val popupBorder = if (isDarkReaderPaper) NeoInkDark else neoInkBorderColor()
@@ -2936,7 +3099,10 @@ fun BookReaderScreen(
         }
         Dialog(
             onDismissRequest = { paragraphActionTarget = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             val dlgBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else neoPaperSurfaceColor()
             val dlgBorder = if (isDarkReaderPaper) NeoInkDark else neoInkBorderColor()
@@ -3029,7 +3195,10 @@ fun BookReaderScreen(
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isDarkReaderPaper) Color.White else NeoInkLight,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
                             }
@@ -3066,7 +3235,10 @@ fun BookReaderScreen(
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
                             }
@@ -3083,7 +3255,10 @@ fun BookReaderScreen(
         var noteInput by remember(noteTarget) { mutableStateOf("") }
         Dialog(
             onDismissRequest = { pendingNoteTarget = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             val dlgBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else neoPaperSurfaceColor()
             val dlgBorder = if (isDarkReaderPaper) NeoInkDark else neoInkBorderColor()
@@ -4017,7 +4192,7 @@ private fun IosFloatingAudioPill(
                     borderColor = borderColor,
                     shadowColor = shadowColor,
                     modifier = Modifier
-                        .width(136.dp)
+                        .widthIn(min = 128.dp, max = 180.dp)
                         .testTag("audio_speed_menu")
                 ) {
                     val speedOptions = LibraryManager.SPEECH_RATE_PICKER_OPTIONS
@@ -4481,7 +4656,8 @@ private fun IosReaderAppearancePopover(
 
     Box(
         modifier = Modifier
-            .width(276.dp)
+            .widthIn(max = 280.dp)
+            .fillMaxWidth()
             .heightIn(max = 520.dp)
             .padding(end = 4.dp, bottom = 4.dp)
             .neoHardOffsetShadow(
@@ -4515,14 +4691,16 @@ private fun IosReaderAppearancePopover(
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Font chữ",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = primaryInk
+                        color = primaryInk,
+                        softWrap = true,
+                        modifier = Modifier.weight(1f)
                     )
                     NeoBrutalistPressBox(
                         onClick = { fontMenuExpanded = !fontMenuExpanded },
@@ -4707,7 +4885,7 @@ private fun IosReaderAppearancePopover(
                                     fontWeight = previewWeight,
                                     color = if (selected) Color.White else primaryInk,
                                     maxLines = 1,
-                                    softWrap = false,
+                                    softWrap = true,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
@@ -4738,10 +4916,11 @@ private fun IosReaderAppearancePopover(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { translateExpanded = !translateExpanded }
                         .testTag("reader_translate_menu_toggle"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -4755,7 +4934,9 @@ private fun IosReaderAppearancePopover(
                             text = "Dịch",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = primaryInk
+                            color = primaryInk,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
                         )
                     }
 
@@ -4822,7 +5003,7 @@ private fun IosReaderAppearancePopover(
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
                                         text = mode.label,
@@ -4830,7 +5011,9 @@ private fun IosReaderAppearancePopover(
                                         fontWeight = FontWeight.Bold,
                                         color = if (isSelected) Color.White else primaryInk,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
                                     if (isSelected) {
                                         Icon(
@@ -4886,14 +5069,16 @@ private fun IosReaderAppearancePopover(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Cỡ chữ (${prefs.fontSizeSp.toInt()}sp)",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = primaryInk
+                        color = primaryInk,
+                        softWrap = true,
+                        modifier = Modifier.weight(1f)
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4921,7 +5106,7 @@ private fun IosReaderAppearancePopover(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (canDecrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = true
                             )
                         }
                         NeoBrutalistPressBox(
@@ -4944,23 +5129,18 @@ private fun IosReaderAppearancePopover(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (canIncrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = true
                             )
                         }
                     }
                 }
-                Slider(
+                LiquidDropletSlider(
                     value = prefs.fontSizeSp,
                     onValueChange = onSetFontSize,
                     valueRange = LibraryManager.MIN_FONT_SIZE_SP..LibraryManager.MAX_FONT_SIZE_SP,
-                    colors = SliderDefaults.colors(
-                        thumbColor = IosBlue,
-                        activeTrackColor = IosBlue,
-                        inactiveTrackColor = trayBg
-                    ),
+                    accentColor = IosBlue,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(26.dp)
                         .testTag("reader_font_slider")
                 )
             }
@@ -5068,14 +5248,16 @@ private fun IosReaderAppearancePopover(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "Tốc độ (${String.format(Locale.US, "%.1fx", prefs.pageTurnSpeed)})",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = primaryInk
+                                color = primaryInk,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f)
                             )
                             NeoBrutalistPressBox(
                                 onClick = onResetPageTurnSpeed,
@@ -5097,18 +5279,13 @@ private fun IosReaderAppearancePopover(
                                 )
                             }
                         }
-                        Slider(
+                        LiquidDropletSlider(
                             value = prefs.pageTurnSpeed,
                             onValueChange = onSetPageTurnSpeed,
                             valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
-                            colors = SliderDefaults.colors(
-                                thumbColor = IosBlue,
-                                activeTrackColor = IosBlue,
-                                inactiveTrackColor = trayBg
-                            ),
+                            accentColor = IosBlue,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(26.dp)
                                 .testTag("popover_page_speed_slider")
                         )
                         Text(
@@ -5246,7 +5423,7 @@ private fun IosReaderAppearancePopover(
                                 .fillMaxSize()
                                 .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "Giấy cổ chiều sâu",
@@ -5254,7 +5431,9 @@ private fun IosReaderAppearancePopover(
                                 fontWeight = FontWeight.Bold,
                                 color = deepBlackInk,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             if (isClassicSampleSelected) {
                                 Icon(
@@ -5444,14 +5623,16 @@ private fun PopoverStepperRow(
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
-            color = primaryInk
+            color = primaryInk,
+            softWrap = true,
+            modifier = Modifier.weight(1f)
         )
 
         Row(
@@ -5485,7 +5666,7 @@ private fun PopoverStepperRow(
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = primaryInk,
-                modifier = Modifier.width(44.dp),
+                modifier = Modifier.widthIn(min = 42.dp),
                 textAlign = TextAlign.Center,
                 maxLines = 1
             )
@@ -5585,11 +5766,11 @@ private fun PopoverSliderStepperControl(
 
                 Box(
                     modifier = Modifier
-                        .width(46.dp)
+                        .widthIn(min = 44.dp)
                         .clip(RoundedCornerShape(50))
                         .background(trayBg)
                         .border(1.2.dp, inkBorder, RoundedCornerShape(50))
-                        .padding(vertical = 3.dp),
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -5626,7 +5807,7 @@ private fun PopoverSliderStepperControl(
             }
         }
 
-        Slider(
+        LiquidDropletSlider(
             value = value.coerceIn(minValue, maxValue),
             onValueChange = { raw ->
                 val snapped = LibraryManager.snapFloatStep(
@@ -5640,14 +5821,9 @@ private fun PopoverSliderStepperControl(
                 }
             },
             valueRange = minValue..maxValue,
-            colors = SliderDefaults.colors(
-                thumbColor = IosBlue,
-                activeTrackColor = IosBlue,
-                inactiveTrackColor = trayBg
-            ),
+            accentColor = IosBlue,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(24.dp)
                 .testTag(sliderTag)
         )
     }
@@ -5989,7 +6165,7 @@ private fun ReaderTocNotebookDrawer(
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = if (isCurrent) NeoInkLight else secondaryInk,
-                                            modifier = Modifier.width(30.dp)
+                                            modifier = Modifier.widthIn(min = 28.dp).padding(end = 6.dp)
                                         )
                                         Text(
                                             text = chapter.title,
@@ -6436,18 +6612,25 @@ private fun ReaderNavPillTabItem(
 ) {
     val pillShape = RoundedCornerShape(999.dp)
     val tabInteraction = remember { MutableInteractionSource() }
+    val isDarkTheme = LocalIsDarkTheme.current
     val tabPressed by tabInteraction.collectIsPressedAsState()
-    val tabScale by animateFloatAsState(
-        targetValue = if (tabPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-        label = "reader_nav_tab_scale_$tag"
+    val tabScaleX by animateFloatAsState(
+        targetValue = if (tabPressed) 1.10f else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 460f),
+        label = "reader_nav_tab_scale_x_$tag"
     )
+    val tabScaleY by animateFloatAsState(
+        targetValue = if (tabPressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 460f),
+        label = "reader_nav_tab_scale_y_$tag"
+    )
+    val selectedTabInk = if (isDarkTheme) Color.White else NeoInkLight
     Box(
         modifier = modifier
             .fillMaxHeight()
             .graphicsLayer {
-                scaleX = tabScale
-                scaleY = tabScale
+                scaleX = tabScaleX
+                scaleY = tabScaleY
             }
             .clip(pillShape)
             .clickable(
@@ -6462,8 +6645,9 @@ private fun ReaderNavPillTabItem(
             NeoLiquidGlassDropletPill(
                 borderColor = inkBorder,
                 shadowOffset = 0.dp,
-                borderWidth = 1.25.dp,
-                tintColor = IosOrange,
+                borderWidth = 1.1.dp,
+                stretchX = tabScaleX,
+                squishY = tabScaleY,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -6476,7 +6660,7 @@ private fun ReaderNavPillTabItem(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
-                color = if (selected) NeoInkLight else primaryInk,
+                color = if (selected) selectedTabInk else primaryInk,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
@@ -6486,7 +6670,7 @@ private fun ReaderNavPillTabItem(
                     text = "$count",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (selected) NeoInkLight.copy(alpha = 0.8f) else secondaryInk,
+                    color = if (selected) selectedTabInk.copy(alpha = 0.8f) else secondaryInk,
                     maxLines = 1,
                     softWrap = false
                 )

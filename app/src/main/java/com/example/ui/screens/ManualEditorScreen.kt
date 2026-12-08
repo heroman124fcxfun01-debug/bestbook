@@ -19,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -137,6 +138,7 @@ import com.example.ui.components.IosSaveSuccessDialog
 import com.example.ui.components.ManualTocOverlayDialog
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.NeoSpringPopupBackdrop
 import com.example.ui.components.SaveDialog
 import com.example.ui.components.SpacingRepairDialog
 import com.example.ui.components.neoHardOffsetShadow
@@ -1132,163 +1134,179 @@ fun ExitConfirmDialog(
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
         )
     ) {
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .widthIn(max = 364.dp)
-                .fillMaxWidth()
-                .padding(end = 5.dp, bottom = 5.dp)
-                .neoHardOffsetShadow(
-                    cornerRadius = 18.dp,
-                    offsetX = 5.dp,
-                    offsetY = 5.dp,
-                    shadowColor = SepiaInk
-                )
-                .clip(dialogShape)
-                .background(SepiaBg)
-                .border(1.8.dp, SepiaInk, dialogShape)
+        NeoSpringPopupBackdrop(
+            onDismissRequest = {
+                confirmStep = 0
+                onDismiss()
+            },
+            scrimColor = Color(0x66000000),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp)
         ) {
-            Column(
+            Box(
                 modifier = Modifier
+                    .widthIn(max = 364.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(end = 5.dp, bottom = 5.dp)
+                    .neoHardOffsetShadow(
+                        cornerRadius = 18.dp,
+                        offsetX = 5.dp,
+                        offsetY = 5.dp,
+                        shadowColor = SepiaInk
+                    )
+                    .clip(dialogShape)
+                    .background(SepiaBg)
+                    .border(1.8.dp, SepiaInk, dialogShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isArmed) Color(0x26FF3B30) else Color(0x24E67E22)
-                        )
-                        .border(1.5.dp, SepiaInk, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = if (isArmed) Color(0xFFFF3B30) else Color(0xFFD84315),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = "Thoát về màn hình chính?",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SepiaInk,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = if (isArmed) {
-                        "Không lưu bất kỳ thay đổi nào và giữ nguyên bản gốc."
-                    } else {
-                        "Bạn muốn hủy toàn bộ sửa chữa hay lưu lại trước khi về màn hình chính?"
-                    },
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = if (isArmed) Color(0xFFC62828) else SepiaInkMuted,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Option 1: 2-Step Confirmation Pill Button — "Hủy sửa chữa" (Discard, keep original)
-                NeoBrutalistPressBox(
-                    onClick = {
-                        if (confirmStep == 0) {
-                            confirmStep = 1
-                        } else {
-                            confirmStep = 0
-                            onDiscardAndExit()
-                        }
-                    },
-                    isPill = true,
-                    shadowOffset = 3.dp,
-                    pressDepth = 2.dp,
-                    borderWidth = 1.5.dp,
-                    containerColor = discardButtonBg,
-                    borderColor = SepiaInk,
-                    shadowColor = SepiaInk,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(47.dp)
-                        .testTag("exit_confirm_two_step_button")
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = if (isArmed) "Bấm lần nữa để xác nhận hủy" else "Hủy sửa chữa (giữ bản gốc)",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = discardButtonTextColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Option 2 (Below): Save current editing state as Draft and return to Home
-                NeoBrutalistPressBox(
-                    onClick = {
-                        confirmStep = 0
-                        onSaveAndExit()
-                    },
-                    isPill = true,
-                    shadowOffset = 3.dp,
-                    pressDepth = 2.dp,
-                    borderWidth = 1.5.dp,
-                    containerColor = SepiaAccent,
-                    borderColor = SepiaInk,
-                    shadowColor = SepiaInk,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(47.dp)
-                        .testTag("exit_save_and_home_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isArmed) Color(0x26FF3B30) else Color(0x24E67E22)
+                            )
+                            .border(1.5.dp, SepiaInk, CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.SaveAs,
+                            imageVector = Icons.Rounded.WarningAmber,
                             contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Về màn hình chính và lưu",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            tint = if (isArmed) Color(0xFFFF3B30) else Color(0xFFD84315),
+                            modifier = Modifier.size(24.dp)
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Thoát về màn hình chính?",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SepiaInk,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = if (isArmed) {
+                            "Không lưu bất kỳ thay đổi nào và giữ nguyên bản gốc."
+                        } else {
+                            "Bạn muốn hủy toàn bộ sửa chữa hay lưu lại trước khi về màn hình chính?"
+                        },
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = if (isArmed) Color(0xFFC62828) else SepiaInkMuted,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Option 1: 2-Step Confirmation Pill Button — "Hủy sửa chữa" (Discard, keep original)
+                    NeoBrutalistPressBox(
+                        onClick = {
+                            if (confirmStep == 0) {
+                                confirmStep = 1
+                            } else {
+                                confirmStep = 0
+                                onDiscardAndExit()
+                            }
+                        },
+                        isPill = true,
+                        shadowOffset = 3.dp,
+                        pressDepth = 2.dp,
+                        borderWidth = 1.5.dp,
+                        containerColor = discardButtonBg,
+                        borderColor = SepiaInk,
+                        shadowColor = SepiaInk,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(47.dp)
+                            .testTag("exit_confirm_two_step_button")
+                    ) {
+                        Text(
+                            text = if (isArmed) "Bấm lần nữa để xác nhận hủy" else "Hủy sửa chữa (giữ bản gốc)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = discardButtonTextColor,
+                            maxLines = 1,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Option 2 (Below): Save current editing state as Draft and return to Home
+                    NeoBrutalistPressBox(
+                        onClick = {
+                            confirmStep = 0
+                            onSaveAndExit()
+                        },
+                        isPill = true,
+                        shadowOffset = 3.dp,
+                        pressDepth = 2.dp,
+                        borderWidth = 1.5.dp,
+                        containerColor = SepiaAccent,
+                        borderColor = SepiaInk,
+                        shadowColor = SepiaInk,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(47.dp)
+                            .testTag("exit_save_and_home_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SaveAs,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Về màn hình chính và lưu",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Chạm ra ngoài để tiếp tục sửa",
+                        fontSize = 11.sp,
+                        color = SepiaInkMuted.copy(alpha = 0.8f),
+                        textAlign = TextAlign.Center
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text = "Chạm ra ngoài để tiếp tục sửa",
-                    fontSize = 11.sp,
-                    color = SepiaInkMuted.copy(alpha = 0.8f),
-                    textAlign = TextAlign.Center
-                )
             }
         }
     }
@@ -1593,7 +1611,7 @@ private fun SepiaTopBar(
                     borderColor = SepiaInk,
                     shadowColor = SepiaInk,
                     cornerRadius = 12.dp,
-                    modifier = Modifier.width(214.dp)
+                    modifier = Modifier.widthIn(min = 180.dp, max = 230.dp)
                 ) {
                     Column(
                         modifier = Modifier

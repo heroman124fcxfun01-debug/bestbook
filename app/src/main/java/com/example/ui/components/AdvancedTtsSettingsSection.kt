@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -470,20 +472,13 @@ fun AdvancedCustomVoiceSettingsSection(
                 )
             }
 
-            Switch(
+            LiquidDropletSwitch(
                 checked = readerPrefs.advancedCustomEnabled,
                 enabled = sectionEnabled,
                 onCheckedChange = onToggleAdvancedEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = IosBlue,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color(0xFFD1D1D6),
-                    uncheckedBorderColor = Color.Transparent
-                ),
+                accentColor = IosBlue,
                 modifier = Modifier
-                    .scale(0.70f)
-                    .height(22.dp)
+                    .scale(0.84f)
                     .testTag("advanced_tts_mode_switch")
             )
         }
@@ -503,7 +498,7 @@ fun AdvancedCustomVoiceSettingsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(24.dp),
+                    .heightIn(min = 32.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -513,9 +508,11 @@ fun AdvancedCustomVoiceSettingsSection(
                     fontWeight = FontWeight.Bold,
                     color = primaryInk,
                     maxLines = 1,
-                    modifier = Modifier.width(56.dp)
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(min = 52.dp)
                 )
-                Slider(
+                LiquidDropletSlider(
                     value = draftPitch,
                     enabled = isEnabled,
                     onValueChange = { raw ->
@@ -528,16 +525,9 @@ fun AdvancedCustomVoiceSettingsSection(
                     },
                     valueRange = LibraryManager.MIN_ADVANCED_PITCH..LibraryManager.MAX_ADVANCED_PITCH,
                     steps = 15,
-                    colors = SliderDefaults.colors(
-                        thumbColor = IosBlue,
-                        activeTrackColor = IosBlue,
-                        inactiveTrackColor = Color(0xFFD1D1D6),
-                        disabledThumbColor = secondaryInk.copy(alpha = 0.5f),
-                        disabledActiveTrackColor = secondaryInk.copy(alpha = 0.4f)
-                    ),
+                    accentColor = IosBlue,
                     modifier = Modifier
                         .weight(1f)
-                        .height(20.dp)
                         .testTag("advanced_pitch_slider")
                 )
                 Text(
@@ -547,7 +537,7 @@ fun AdvancedCustomVoiceSettingsSection(
                     color = if (isEnabled) IosBlue else secondaryInk,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.width(42.dp)
+                    modifier = Modifier.widthIn(min = 40.dp)
                 )
             }
 
@@ -555,7 +545,7 @@ fun AdvancedCustomVoiceSettingsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(24.dp),
+                    .heightIn(min = 32.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -565,9 +555,11 @@ fun AdvancedCustomVoiceSettingsSection(
                     fontWeight = FontWeight.Bold,
                     color = primaryInk,
                     maxLines = 1,
-                    modifier = Modifier.width(56.dp)
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(min = 52.dp)
                 )
-                Slider(
+                LiquidDropletSlider(
                     value = draftRate,
                     enabled = isEnabled,
                     onValueChange = { raw ->
@@ -580,16 +572,9 @@ fun AdvancedCustomVoiceSettingsSection(
                     },
                     valueRange = LibraryManager.MIN_ADVANCED_RATE..LibraryManager.MAX_ADVANCED_RATE,
                     steps = 21,
-                    colors = SliderDefaults.colors(
-                        thumbColor = IosBlue,
-                        activeTrackColor = IosBlue,
-                        inactiveTrackColor = Color(0xFFD1D1D6),
-                        disabledThumbColor = secondaryInk.copy(alpha = 0.5f),
-                        disabledActiveTrackColor = secondaryInk.copy(alpha = 0.4f)
-                    ),
+                    accentColor = IosBlue,
                     modifier = Modifier
                         .weight(1f)
-                        .height(20.dp)
                         .testTag("advanced_rate_slider")
                 )
                 Text(
@@ -599,7 +584,7 @@ fun AdvancedCustomVoiceSettingsSection(
                     color = if (isEnabled) IosBlue else secondaryInk,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.width(42.dp)
+                    modifier = Modifier.widthIn(min = 40.dp)
                 )
             }
 
@@ -607,7 +592,7 @@ fun AdvancedCustomVoiceSettingsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(24.dp),
+                    .heightIn(min = 32.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -617,9 +602,11 @@ fun AdvancedCustomVoiceSettingsSection(
                     fontWeight = FontWeight.Bold,
                     color = primaryInk,
                     maxLines = 1,
-                    modifier = Modifier.width(56.dp)
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(min = 52.dp)
                 )
-                Slider(
+                LiquidDropletSlider(
                     value = draftPauseMs.toFloat(),
                     enabled = isEnabled,
                     onValueChange = { raw ->
@@ -629,16 +616,9 @@ fun AdvancedCustomVoiceSettingsSection(
                     },
                     valueRange = LibraryManager.MIN_SENTENCE_PAUSE_MS.toFloat()..LibraryManager.MAX_SENTENCE_PAUSE_MS.toFloat(),
                     steps = 12,
-                    colors = SliderDefaults.colors(
-                        thumbColor = IosBlue,
-                        activeTrackColor = IosBlue,
-                        inactiveTrackColor = Color(0xFFD1D1D6),
-                        disabledThumbColor = secondaryInk.copy(alpha = 0.5f),
-                        disabledActiveTrackColor = secondaryInk.copy(alpha = 0.4f)
-                    ),
+                    accentColor = IosBlue,
                     modifier = Modifier
                         .weight(1f)
-                        .height(20.dp)
                         .testTag("advanced_pause_slider")
                 )
                 Text(
@@ -648,7 +628,7 @@ fun AdvancedCustomVoiceSettingsSection(
                     color = if (isEnabled) IosBlue else secondaryInk,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.width(42.dp)
+                    modifier = Modifier.widthIn(min = 40.dp)
                 )
             }
 
@@ -693,7 +673,9 @@ fun AdvancedCustomVoiceSettingsSection(
                             fontWeight = FontWeight.Bold,
                             color = if (isPreviewPlaying) Color.White else primaryInk,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
@@ -736,7 +718,9 @@ fun AdvancedCustomVoiceSettingsSection(
                             fontWeight = FontWeight.Bold,
                             color = primaryInk,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
@@ -783,7 +767,9 @@ fun AdvancedCustomVoiceSettingsSection(
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }

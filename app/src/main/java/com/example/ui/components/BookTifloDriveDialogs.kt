@@ -230,9 +230,10 @@ fun BookTifloDriveCloudCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    LiquidDropletSwitch(
                         checked = uiState.autoSyncReadingPosition,
                         onCheckedChange = onToggleAutoSyncPosition,
+                        accentColor = IosBlue,
                         modifier = Modifier.testTag("booktiflo_auto_sync_position_switch")
                     )
                 }
@@ -345,7 +346,7 @@ fun BookTifloDriveCloudCard(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = if (progress.isUpload) {
@@ -355,7 +356,9 @@ fun BookTifloDriveCloudCard(
                                     },
                                     fontSize = 10.5.sp,
                                     fontFamily = JetBrainsMonoFamily,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 TextButton(
                                     onClick = onCancelCollectionTransfer,

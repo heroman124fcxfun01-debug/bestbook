@@ -359,17 +359,29 @@ fun NeoLiquidGlassDropletPill(
     modifier: Modifier = Modifier,
     borderColor: Color = neoInkBorderColor(),
     shadowColor: Color = neoHardShadowColor(),
-    borderWidth: Dp = 1.35.dp,
-    shadowOffset: Dp = 1.5.dp,
-    tintColor: Color = Color(0xFFF5B82E),
+    borderWidth: Dp = 1.15.dp,
+    shadowOffset: Dp = 1.2.dp,
+    tintColor: Color = Color(0xFFEAF0F8),
+    stretchX: Float = 1f,
+    squishY: Float = 1f,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
     val pillShape = RoundedCornerShape(50)
 
+    val effectiveRimColor = if (isDark) {
+        Color.White.copy(alpha = 0.44f)
+    } else {
+        borderColor.copy(alpha = 0.34f)
+    }
+
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = stretchX
+                scaleY = squishY
+            }
             .then(
                 if (shadowOffset > 0.dp) {
                     Modifier
@@ -378,14 +390,14 @@ fun NeoLiquidGlassDropletPill(
                             cornerRadius = 999.dp,
                             offsetX = shadowOffset,
                             offsetY = shadowOffset,
-                            shadowColor = shadowColor
+                            shadowColor = if (isDark) Color(0x4A000000) else shadowColor.copy(alpha = 0.22f)
                         )
                 } else {
                     Modifier
                 }
             )
             .clip(pillShape)
-            .border(width = borderWidth, color = borderColor, shape = pillShape),
+            .border(width = borderWidth, color = effectiveRimColor, shape = pillShape),
         contentAlignment = contentAlignment
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
@@ -394,56 +406,56 @@ fun NeoLiquidGlassDropletPill(
             if (w <= 0f || h <= 0f) return@Canvas
             val cr = h / 2f
 
-            // 1. Frosted translucent glass base veil (warm cream / translucent white tint)
+            // 1. Nền kính lỏng màu trắng sữa đục trong suốt (milky frosted translucent glass)
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(
-                            Color(0x66FFF4D6),
-                            Color(0x30F5B82E),
-                            Color(0x4D2A2418)
+                            Color(0x52FFFFFF),
+                            Color(0x34DCE5F2),
+                            Color(0x46C7D4E8)
                         )
                     } else {
                         listOf(
-                            Color(0xB8FFFFFF),
-                            Color(0x68FFF7E0),
-                            Color(0x90F9E4A8)
+                            Color(0xC8FFFFFF),
+                            Color(0x8CDFE7F2),
+                            Color(0xAED0DCEB)
                         )
                     }
                 ),
                 cornerRadius = CornerRadius(cr, cr)
             )
 
-            // 2. Translucent liquid amber tint layer (deliberately translucent, not solid yellow)
+            // 2. Lớp tán xạ sương đục nhẹ (tạo chiều sâu giọt nước mờ trong suốt, không còn sắc vàng)
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(
-                            tintColor.copy(alpha = 0.62f),
-                            tintColor.copy(alpha = 0.42f),
-                            tintColor.copy(alpha = 0.56f)
+                            tintColor.copy(alpha = 0.22f),
+                            tintColor.copy(alpha = 0.12f),
+                            tintColor.copy(alpha = 0.20f)
                         )
                     } else {
                         listOf(
-                            tintColor.copy(alpha = 0.44f),
-                            tintColor.copy(alpha = 0.28f),
-                            tintColor.copy(alpha = 0.46f)
+                            tintColor.copy(alpha = 0.34f),
+                            tintColor.copy(alpha = 0.18f),
+                            tintColor.copy(alpha = 0.30f)
                         )
                     }
                 ),
                 cornerRadius = CornerRadius(cr, cr)
             )
 
-            // 3. Plump liquid-droplet top glossy specular highlight sheen
-            val glossInsetX = (w * 0.045f).coerceAtMost(8.dp.toPx())
-            val glossInsetY = 1.5.dp.toPx()
+            // 3. Ánh sáng bóng nước specular trên đỉnh viên giọt nước
+            val glossInsetX = (w * 0.05f).coerceAtMost(8.dp.toPx())
+            val glossInsetY = 1.4.dp.toPx()
             val glossHeight = (h * 0.46f).coerceAtLeast(4.dp.toPx())
             val glossWidth = (w - glossInsetX * 2f).coerceAtLeast(1f)
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.50f else 0.84f),
-                        Color.White.copy(alpha = if (isDark) 0.14f else 0.30f),
+                        Color.White.copy(alpha = if (isDark) 0.56f else 0.90f),
+                        Color.White.copy(alpha = if (isDark) 0.16f else 0.34f),
                         Color.Transparent
                     ),
                     startY = glossInsetY,
@@ -454,14 +466,14 @@ fun NeoLiquidGlassDropletPill(
                 cornerRadius = CornerRadius(glossHeight / 2f, glossHeight / 2f)
             )
 
-            // 4. Crisp thin inner specular white edge + bottom refractive caustic glow
-            val rimStroke = 1.05.dp.toPx()
+            // 4. Viền phản xạ kính lỏng mỏng bên trong + ánh sáng tụ đáy nhẹ
+            val rimStroke = 1.dp.toPx()
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.58f else 0.90f),
-                        Color.White.copy(alpha = 0.12f),
-                        Color(0xFFFFF3C4).copy(alpha = if (isDark) 0.38f else 0.65f)
+                        Color.White.copy(alpha = if (isDark) 0.64f else 0.94f),
+                        Color.White.copy(alpha = 0.16f),
+                        Color.White.copy(alpha = if (isDark) 0.42f else 0.72f)
                     )
                 ),
                 topLeft = Offset(rimStroke, rimStroke),
@@ -506,27 +518,37 @@ fun NeoSpringPopupBackdrop(
         label = "neo_popup_card_alpha"
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(scrimColor.copy(alpha = scrimColor.alpha * scrimAlpha))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismissRequest
-            )
-            .padding(contentPadding),
-        contentAlignment = contentAlignment
-    ) {
-        Box(
-            modifier = Modifier.graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-                alpha = cardAlpha
-                this.transformOrigin = transformOrigin
-            },
-            content = content
+    val currentDensity = LocalDensity.current
+    val safeDensity = remember(currentDensity) {
+        Density(
+            density = currentDensity.density,
+            fontScale = currentDensity.fontScale.coerceAtMost(1.05f)
         )
+    }
+
+    CompositionLocalProvider(LocalDensity provides safeDensity) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimColor.copy(alpha = scrimColor.alpha * scrimAlpha))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissRequest
+                )
+                .padding(contentPadding),
+            contentAlignment = contentAlignment
+        ) {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = cardScale
+                    scaleY = cardScale
+                    alpha = cardAlpha
+                    this.transformOrigin = transformOrigin
+                },
+                content = content
+            )
+        }
     }
 }
 

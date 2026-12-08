@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -102,25 +103,35 @@ fun SpacingRepairDialog(
         properties = DialogProperties(
             dismissOnBackPress = !state.isScanning,
             dismissOnClickOutside = !state.isScanning,
-            usePlatformDefaultWidth = false
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
         )
     ) {
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 14.dp, vertical = 20.dp)
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .padding(end = 4.dp, bottom = 4.dp)
-                .neoHardOffsetShadow(
-                    cornerRadius = 20.dp,
-                    offsetX = 4.dp,
-                    offsetY = 4.dp,
-                    shadowColor = SepiaInk
-                )
-                .clip(dialogShape)
-                .background(SepiaBg)
-                .border(1.8.dp, SepiaInk, dialogShape)
+        NeoSpringPopupBackdrop(
+            onDismissRequest = { if (!state.isScanning) onDismiss() },
+            scrimColor = Color(0x66000000),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 20.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .padding(end = 4.dp, bottom = 4.dp)
+                    .neoHardOffsetShadow(
+                        cornerRadius = 20.dp,
+                        offsetX = 4.dp,
+                        offsetY = 4.dp,
+                        shadowColor = SepiaInk
+                    )
+                    .clip(dialogShape)
+                    .background(SepiaBg)
+                    .border(1.8.dp, SepiaInk, dialogShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -236,6 +247,7 @@ fun SpacingRepairDialog(
                 }
             }
         }
+        }
     }
 }
 
@@ -325,7 +337,11 @@ private fun SpacingRepairTabContent(
                     text = if (state.isScanning) "Đang quét lỗi khoảng trắng…" else "Sửa lỗi khoảng trắng",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
             }
         }
@@ -414,13 +430,15 @@ private fun SpacingRepairTabContent(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "Tìm thấy ${state.changes.size} chỗ · Chấp nhận $acceptedCount/${state.changes.size}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SepiaInk
+                        color = SepiaInk,
+                        softWrap = true,
+                        modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -527,7 +545,9 @@ private fun SpacingRepairTabContent(
                         fontWeight = FontWeight.ExtraBold,
                         color = if (acceptedCount > 0) Color.White else SepiaInkMuted,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
@@ -694,7 +714,7 @@ private fun SpacingSelfTestTabContent(
                     tint = if (allPassed) PassGreen else FailRed,
                     modifier = Modifier.size(20.dp)
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (allPassed) {
                             "Tất cả kiểm thử đều ĐẠT ($passedCount/${results.size} PASS)"
@@ -703,12 +723,14 @@ private fun SpacingSelfTestTabContent(
                         },
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (allPassed) PassGreen else FailRed
+                        color = if (allPassed) PassGreen else FailRed,
+                        softWrap = true
                     )
                     Text(
                         text = "Bộ 5 trường hợp kiểm thử tách âm tiết & bảo vệ từ ghép",
                         fontSize = 10.5.sp,
-                        color = SepiaInkMuted
+                        color = SepiaInkMuted,
+                        softWrap = true
                     )
                 }
             }

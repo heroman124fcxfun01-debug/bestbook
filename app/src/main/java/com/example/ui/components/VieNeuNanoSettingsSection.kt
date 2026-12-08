@@ -325,17 +325,19 @@ fun VieNeuNanoSettingsSection(
                                     tint = IosGreen,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Sẵn sàng đọc Offline 48 kHz (Turbo ONNX + MOSS Codec)",
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = primaryInk
+                                        color = primaryInk,
+                                        softWrap = true
                                     )
                                     Text(
                                         text = "Dung lượng lưu máy: ${VieNeuTurboModelManager.formatBytes(modelState.totalSizeBytes)}",
                                         fontSize = 10.sp,
-                                        color = secondaryInk
+                                        color = secondaryInk,
+                                        softWrap = true
                                     )
                                 }
                             }
@@ -830,16 +832,11 @@ fun VieNeuNanoSettingsSection(
                                 lineHeight = 13.sp
                             )
                         }
-                        Switch(
+                        LiquidDropletSwitch(
                             checked = cloneState.cloneDenoiseEnabled,
                             onCheckedChange = { if (tuningUnlocked) onToggleCloneDenoise(it) },
                             enabled = tuningUnlocked,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = IosGreen,
-                                disabledCheckedThumbColor = Color.White,
-                                disabledCheckedTrackColor = secondaryInk.copy(alpha = 0.45f)
-                            ),
+                            accentColor = IosGreen,
                             modifier = Modifier.testTag("vieneu_clone_denoise_switch")
                         )
                     }
@@ -877,6 +874,7 @@ fun VieNeuNanoSettingsSection(
                     }
                 } else if (!cloneState.errorMessage.isNullOrBlank()) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -890,11 +888,14 @@ fun VieNeuNanoSettingsSection(
                             text = cloneState.errorMessage,
                             fontSize = 10.sp,
                             color = IosRed,
-                            lineHeight = 13.5.sp
+                            lineHeight = 13.5.sp,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 } else if (cloneState.draftReady && !cloneState.cloneStatusText.isNullOrBlank()) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -909,7 +910,9 @@ fun VieNeuNanoSettingsSection(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = IosGreen,
-                            lineHeight = 13.5.sp
+                            lineHeight = 13.5.sp,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -991,9 +994,17 @@ fun VieNeuNanoSettingsSection(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Tốc độ đọc", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryInk)
+                Text(
+                    text = "Tốc độ đọc",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
+                )
                 Text(
                     text = String.format(Locale.US, "%.2fx", effectiveSpeed),
                     fontSize = 11.sp,
@@ -1001,26 +1012,29 @@ fun VieNeuNanoSettingsSection(
                     color = IosBlue
                 )
             }
-            Slider(
+            LiquidDropletSlider(
                 value = effectiveSpeed.coerceIn(LibraryManager.MIN_ADVANCED_RATE, LibraryManager.MAX_ADVANCED_RATE),
                 onValueChange = onChangeSpeechRate,
                 valueRange = LibraryManager.MIN_ADVANCED_RATE..LibraryManager.MAX_ADVANCED_RATE,
-                colors = SliderDefaults.colors(
-                    thumbColor = IosBlue,
-                    activeTrackColor = IosBlue,
-                    inactiveTrackColor = borderCol.copy(alpha = 0.25f)
-                ),
+                accentColor = IosBlue,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(26.dp)
                     .testTag("vieneu_speed_slider")
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Độ ngắt nghỉ giữa câu", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryInk)
+                Text(
+                    text = "Độ ngắt nghỉ giữa câu",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
+                )
                 Text(
                     text = "${readerPrefs.sentencePauseMs} ms",
                     fontSize = 11.sp,
@@ -1028,21 +1042,16 @@ fun VieNeuNanoSettingsSection(
                     color = IosBlue
                 )
             }
-            Slider(
+            LiquidDropletSlider(
                 value = readerPrefs.sentencePauseMs.toFloat().coerceIn(
                     LibraryManager.MIN_SENTENCE_PAUSE_MS.toFloat(),
                     LibraryManager.MAX_SENTENCE_PAUSE_MS.toFloat()
                 ),
                 onValueChange = { onChangeSentencePauseMs(it.roundToInt()) },
                 valueRange = LibraryManager.MIN_SENTENCE_PAUSE_MS.toFloat()..LibraryManager.MAX_SENTENCE_PAUSE_MS.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = IosBlue,
-                    activeTrackColor = IosBlue,
-                    inactiveTrackColor = borderCol.copy(alpha = 0.25f)
-                ),
+                accentColor = IosBlue,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(26.dp)
                     .testTag("vieneu_pause_slider")
             )
         }

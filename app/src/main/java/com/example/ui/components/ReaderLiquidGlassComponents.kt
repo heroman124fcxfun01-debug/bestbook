@@ -50,13 +50,21 @@ fun ReaderWaterDropletButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
+    val squishScaleX by animateFloatAsState(
+        targetValue = if (isPressed) 1.20f else 1f,
         animationSpec = spring(
-            dampingRatio = 0.52f,
-            stiffness = 520f
+            dampingRatio = 0.40f,
+            stiffness = 460f
         ),
-        label = "water_droplet_press_scale"
+        label = "water_droplet_press_scale_x"
+    )
+    val squishScaleY by animateFloatAsState(
+        targetValue = if (isPressed) 0.82f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.40f,
+            stiffness = 460f
+        ),
+        label = "water_droplet_press_scale_y"
     )
 
     val rippleTint = when {
@@ -70,8 +78,8 @@ fun ReaderWaterDropletButton(
         modifier = modifier
             .size(size)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = squishScaleX
+                scaleY = squishScaleY
             }
             .drawBehind {
                 val radius = this.size.minDimension / 2f
@@ -334,13 +342,21 @@ fun ReaderGlassInnerButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.91f else 1f,
+    val innerScaleX by animateFloatAsState(
+        targetValue = if (isPressed) 1.16f else 1f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = 560f
+            dampingRatio = 0.42f,
+            stiffness = 500f
         ),
-        label = "glass_inner_btn_scale"
+        label = "glass_inner_btn_scale_x"
+    )
+    val innerScaleY by animateFloatAsState(
+        targetValue = if (isPressed) 0.85f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.42f,
+            stiffness = 500f
+        ),
+        label = "glass_inner_btn_scale_y"
     )
     val shape = if (isCircle) CircleShape else RoundedCornerShape(999.dp)
     val rippleTint = accentColor ?: if (isDarkReaderPaper) Color.White else Color(0xFF3E2D1C)
@@ -350,8 +366,8 @@ fun ReaderGlassInnerButton(
         modifier = modifier
             .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = innerScaleX
+                scaleY = innerScaleY
             }
             .drawBehind {
                 val r = size.minDimension / 2f

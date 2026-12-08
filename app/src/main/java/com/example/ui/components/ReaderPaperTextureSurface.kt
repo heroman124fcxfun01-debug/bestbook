@@ -1271,7 +1271,7 @@ fun CustomReaderBackgroundControlPanel(
                 }
             }
 
-            Slider(
+            LiquidDropletSlider(
                 value = clampedAlpha,
                 onValueChange = { raw ->
                     onOverlayAlphaChange(
@@ -1282,15 +1282,10 @@ fun CustomReaderBackgroundControlPanel(
                     )
                 },
                 valueRange = LibraryManager.MIN_CUSTOM_BG_OVERLAY_ALPHA..LibraryManager.MAX_CUSTOM_BG_OVERLAY_ALPHA,
+                accentColor = accentColor,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(28.dp)
-                    .testTag("${tagPrefix}_custom_bg_overlay_slider"),
-                colors = SliderDefaults.colors(
-                    thumbColor = accentColor,
-                    activeTrackColor = accentColor,
-                    inactiveTrackColor = borderCol.copy(alpha = 0.22f)
-                )
+                    .testTag("${tagPrefix}_custom_bg_overlay_slider")
             )
         }
     }

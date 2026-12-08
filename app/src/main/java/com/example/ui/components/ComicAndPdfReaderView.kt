@@ -666,18 +666,16 @@ private fun VisualReaderBottomScrubber(
             )
         }
 
-        Slider(
+        LiquidDropletSlider(
             value = currentPageIndex.toFloat(),
             onValueChange = { value ->
                 onSelectPage(value.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
             },
             valueRange = 0f..(totalPages - 1).coerceAtLeast(1).toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = IosOrange,
-                activeTrackColor = IosOrange,
-                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-            ),
-            modifier = Modifier.weight(1f)
+            accentColor = IosOrange,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("comic_pdf_page_slider")
         )
 
         IconButton(
@@ -785,7 +783,10 @@ private fun FullscreenPageZoomDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier

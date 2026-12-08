@@ -67,7 +67,7 @@ fun SaveDialog(
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
-                softWrap = false,
+                softWrap = true,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
@@ -106,7 +106,8 @@ fun SaveDialog(
                         lineHeight = 15.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        softWrap = true,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
@@ -158,6 +159,7 @@ fun SaveDialog(
                     .testTag("action_sheet_replace")
             ) {
                 Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -175,7 +177,9 @@ fun SaveDialog(
                         fontWeight = FontWeight.Bold,
                         color = replaceInk,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }

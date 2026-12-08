@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.webkit.WebView
@@ -19,6 +18,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import com.example.ui.components.LiquidDropletSlider
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -127,6 +127,7 @@ import com.example.data.CustomImportedFont
 import com.example.data.LibraryBook
 import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
+import com.example.ui.components.AssistiveFloatingButton
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.ReaderWaterDropletButton
@@ -222,23 +223,15 @@ fun WdeBrowserScreen(
             .sortedByDescending { it.addedAtMillis }
     }
 
-    // Chế độ Đọc trên web: mặc định ẩn thanh địa chỉ & thanh quét, chạm giữa màn hình để bật/tắt lại
-    var showReaderChromeBars by remember { mutableStateOf(!wdeState.webReaderEnabled) }
+    // Trạng thái ẩn/hiện toàn bộ thanh công cụ & icon WDE (bật/tắt qua nút nổi AssistiveTouch)
+    var isControlsVisible by remember { mutableStateOf(!wdeState.webReaderEnabled) }
     LaunchedEffect(wdeState.webReaderEnabled) {
-        showReaderChromeBars = !wdeState.webReaderEnabled
-    }
-
-    // Chế độ Ẩn toàn bộ icon WDE (ấn nút đôi mắt trong menu +, chạm 2 lần vào màn hình để hiện lại)
-    var areWdeIconsHidden by remember { mutableStateOf(false) }
-    var showDoubleTapRestoreHint by remember { mutableStateOf(false) }
-    LaunchedEffect(showDoubleTapRestoreHint) {
-        if (showDoubleTapRestoreHint) {
-            delay(2400L)
-            showDoubleTapRestoreHint = false
+        if (wdeState.webReaderEnabled) {
+            isControlsVisible = false
         }
     }
 
-    val showBrowserChrome = !areWdeIconsHidden && (!wdeState.webReaderEnabled || showReaderChromeBars)
+    val showBrowserChrome = isControlsVisible
 
     // Floating water-droplet menu (+) & results popup window (☰) states
     var isWdeActionMenuExpanded by remember { mutableStateOf(false) }
@@ -289,11 +282,7 @@ fun WdeBrowserScreen(
             showResultsPopup -> showResultsPopup = false
             isWdeActionMenuExpanded -> isWdeActionMenuExpanded = false
             showWebReaderPopover -> showWebReaderPopover = false
-            areWdeIconsHidden -> {
-                areWdeIconsHidden = false
-                showDoubleTapRestoreHint = false
-            }
-            wdeState.webReaderEnabled && !showReaderChromeBars -> showReaderChromeBars = true
+            !isControlsVisible -> isControlsVisible = true
             !WdeScraperEngine.goBack(context) -> onCloseBrowser()
         }
     }
@@ -310,29 +299,25 @@ fun WdeBrowserScreen(
         wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE
     val isBusyBuilding = wdeState.phase == WdeScrapePhase.BUILDING_EPUB
 
-    val currentOnCenterTap by rememberUpdatedState(newValue = {
-        if (!areWdeIconsHidden && wdeState.webReaderEnabled) {
-            if (showReaderChromeBars) {
-                showWebReaderPopover = false
-                isWdeActionMenuExpanded = false
-                showResultsPopup = false
-                showReaderChromeBars = false
-            } else {
-                showReaderChromeBars = true
-            }
-        }
-    })
+    val shouldDismissControlsOnWebTap = isControlsVisible && (
+        wdeState.webReaderEnabled ||
+            isWdeActionMenuExpanded ||
+            showWebReaderPopover ||
+            showResultsPopup
+        )
 
-    val currentOnDoubleTapRestore by rememberUpdatedState(newValue = {
-        if (areWdeIconsHidden) {
-            areWdeIconsHidden = false
-            showDoubleTapRestoreHint = false
+    val currentOnOutsideTap by rememberUpdatedState(newValue = {
+        if (isControlsVisible) {
+            showWebReaderPopover = false
+            isWdeActionMenuExpanded = false
+            showResultsPopup = false
             if (wdeState.webReaderEnabled) {
-                showReaderChromeBars = true
+                isControlsVisible = false
             }
         }
     })
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -462,7 +447,7 @@ fun WdeBrowserScreen(
                                     customFonts = customFonts
                                 )
                                 showWebReaderPopover = false
-                                showReaderChromeBars = false
+                                isControlsVisible = false
                             } else {
                                 showWebReaderPopover = !showWebReaderPopover
                             }
@@ -550,19 +535,15 @@ fun WdeBrowserScreen(
             AndroidView(
                 factory = { ctx ->
                     WdeCenterTapFrameLayout(ctx).also { frame ->
-                        frame.readerModeActive = wdeState.webReaderEnabled
-                        frame.iconsHidden = areWdeIconsHidden
-                        frame.onCenterTap = { currentOnCenterTap() }
-                        frame.onDoubleTap = { currentOnDoubleTapRestore() }
+                        frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
+                        frame.onOutsideTap = { currentOnOutsideTap() }
                         hostContainer = frame
                         WdeScraperEngine.attachWebView(ctx, frame)
                     }
                 },
                 update = { frame ->
-                    frame.readerModeActive = wdeState.webReaderEnabled
-                    frame.iconsHidden = areWdeIconsHidden
-                    frame.onCenterTap = { currentOnCenterTap() }
-                    frame.onDoubleTap = { currentOnDoubleTapRestore() }
+                    frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
+                    frame.onOutsideTap = { currentOnOutsideTap() }
                     hostContainer = frame
                     WdeScraperEngine.attachWebView(frame.context, frame)
                 },
@@ -1267,44 +1248,6 @@ fun WdeBrowserScreen(
                 )
             }
 
-            // =====================================================================
-            // 2g-bis. GỢI Ý NHẸ KHI ĐÃ ẨN TOÀN BỘ ICON WDE (TỰ TẮT SAU 2.4 GIÂY)
-            // =====================================================================
-            androidx.compose.animation.AnimatedVisibility(
-                visible = areWdeIconsHidden && showDoubleTapRestoreHint,
-                enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
-                exit = fadeOut(tween(240)) + slideOutVertically { it / 2 },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 20.dp, vertical = 22.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xD91A1D24),
-                    shadowElevation = 4.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VisibilityOff,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Chạm 2 lần vào màn hình để hiện lại nút",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
             // Kích thước giọt nước WDE thu gọn đúng 2/3 (72.dp -> 48.dp)
             val wdeDropletSize = 48.dp
 
@@ -1539,15 +1482,14 @@ fun WdeBrowserScreen(
                                 }
                             }
 
-                            // 4. Nút tròn Đôi mắt (Ẩn toàn bộ nút WDE — chạm 2 lần vào màn hình để hiện lại)
+                            // 4. Nút tròn Đôi mắt (Ẩn toàn bộ nút WDE — bấm nút nổi AssistiveTouch để hiện lại)
                             ReaderWaterDropletButton(
                                 onClick = {
                                     focusManager.clearFocus()
                                     showWebReaderPopover = false
                                     showResultsPopup = false
                                     isWdeActionMenuExpanded = false
-                                    areWdeIconsHidden = true
-                                    showDoubleTapRestoreHint = true
+                                    isControlsVisible = false
                                 },
                                 isDarkReaderPaper = isDarkDroplet,
                                 size = wdeDropletSize,
@@ -1603,6 +1545,31 @@ fun WdeBrowserScreen(
                 }
             }
         }
+    }
+
+    // Nút nổi AssistiveTouch kính lỏng mờ (zIndex cao nhất) thay thế hoàn toàn cử chỉ chạm 2 lần
+    val isDarkAssistive = if (wdeState.webReaderEnabled) {
+        readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT ||
+            (readerPrefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && readerPrefs.customPaperBgOverlayDark)
+    } else {
+        isSystemInDarkTheme()
+    }
+    AssistiveFloatingButton(
+        isControlsVisible = isControlsVisible,
+        onClick = {
+            focusManager.clearFocus()
+            val nextVisible = !isControlsVisible
+            isControlsVisible = nextVisible
+            if (!nextVisible) {
+                showWebReaderPopover = false
+                showResultsPopup = false
+                isWdeActionMenuExpanded = false
+            }
+        },
+        isDarkSurface = isDarkAssistive,
+        initialVerticalFraction = 0.62f,
+        testTagName = "wde_assistive_floating_button"
+    )
     }
 
     // =========================================================================
@@ -1724,16 +1691,13 @@ fun WdeBrowserScreen(
 
 
 /**
- * Khung chứa WebView giúp nhận diện:
- * - Chạm 2 lần vào bất kỳ đâu trên màn hình khi đang ẩn icon WDE -> hiện lại toàn bộ nút WDE.
- * - Chạm nhẹ ở vùng giữa màn hình khi đang bật Chế độ Đọc trên web -> bật/tắt thanh công cụ.
- * Hoàn toàn không cản trở thao tác cuộn hay bấm link trên WebView.
+ * Khung chứa WebView chỉ nhận diện chạm nhẹ 1 lần ở vùng đọc khi các nút/menu đang mở
+ * để tự động ẩn menu gọn gàng mà không cản trở cuộn, bấm link hay xung đột Auto Click.
+ * (Đã gỡ bỏ hoàn toàn cử chỉ chạm 2 lần / Double Tap.)
  */
 private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
-    var readerModeActive: Boolean = false
-    var iconsHidden: Boolean = false
-    var onCenterTap: (() -> Unit)? = null
-    var onDoubleTap: (() -> Unit)? = null
+    var shouldDismissOnTap: Boolean = false
+    var onOutsideTap: (() -> Unit)? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -1742,23 +1706,8 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     private var moved = false
     private var multiTouch = false
 
-    private val doubleTapDetector = GestureDetector(
-        context,
-        object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (iconsHidden) {
-                    post { onDoubleTap?.invoke() }
-                    return true
-                }
-                return false
-            }
-        }
-    )
-
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (iconsHidden) {
-            doubleTapDetector.onTouchEvent(ev)
-        } else if (readerModeActive) {
+        if (shouldDismissOnTap) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.x
@@ -1777,13 +1726,8 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
                 }
                 MotionEvent.ACTION_UP -> {
                     val elapsed = ev.eventTime - downTime
-                    val w = width.coerceAtLeast(1)
-                    val h = height.coerceAtLeast(1)
-                    val relX = downX / w.toFloat()
-                    val relY = downY / h.toFloat()
-                    val isCenterTap = !moved && !multiTouch && elapsed in 0L..350L &&
-                        relX in 0.22f..0.78f && relY in 0.20f..0.80f
-                    if (isCenterTap) {
+                    val isQuickTap = !moved && !multiTouch && elapsed in 0L..350L
+                    if (isQuickTap) {
                         val childWebView = (0 until childCount)
                             .map { getChildAt(it) }
                             .filterIsInstance<WebView>()
@@ -1794,7 +1738,7 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
                             hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
                             hitType == WebView.HitTestResult.EDIT_TEXT_TYPE
                         if (!tappedInteractive) {
-                            post { onCenterTap?.invoke() }
+                            post { onOutsideTap?.invoke() }
                         }
                     }
                 }
@@ -1945,14 +1889,16 @@ private fun WdeWebReaderStylePopover(
             // 1. Font family selector (dropdown with live font preview)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Font chữ",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = primaryInk
+                    color = primaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
                 )
                 Box {
                     NeoBrutalistPressBox(
@@ -2058,14 +2004,16 @@ private fun WdeWebReaderStylePopover(
                 val clampedSize = prefs.fontSizeSp.coerceIn(13f, 36f)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Cỡ chữ",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = primaryInk
+                        color = primaryInk,
+                        softWrap = true,
+                        modifier = Modifier.weight(1f)
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2122,18 +2070,13 @@ private fun WdeWebReaderStylePopover(
                         }
                     }
                 }
-                Slider(
+                LiquidDropletSlider(
                     value = clampedSize,
                     onValueChange = { onSetFontSize(it.roundToInt().toFloat()) },
                     valueRange = 13f..36f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = IosBlue,
-                        activeTrackColor = IosBlue,
-                        inactiveTrackColor = inkBorder.copy(alpha = 0.2f)
-                    ),
+                    accentColor = IosBlue,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(28.dp)
                         .testTag("wde_web_reader_font_slider")
                 )
             }

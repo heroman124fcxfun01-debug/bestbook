@@ -44,11 +44,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import com.example.ui.components.LiquidDropletSlider
+import com.example.ui.components.LiquidDropletSwitch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -595,34 +593,29 @@ fun StudioScreen(
                                 modifier = Modifier.size(15.dp)
                             )
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Âm thanh nền khi nghe sách",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = primaryInk
+                                color = primaryInk,
+                                softWrap = true
                             )
                             Text(
                                 text = "Tự động phát cùng giọng đọc sách",
                                 fontSize = 10.sp,
-                                color = secondaryInk
+                                color = secondaryInk,
+                                softWrap = true
                             )
                         }
                     }
 
-                    Switch(
+                    LiquidDropletSwitch(
                         checked = readerPrefs.autoPlayAmbientWithAudio,
                         onCheckedChange = onToggleAutoPlayAmbient,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = IosBlue,
-                            uncheckedThumbColor = Color.White,
-                            uncheckedTrackColor = Color(0xFFD1D1D6),
-                            uncheckedBorderColor = Color.Transparent
-                        ),
+                        accentColor = IosBlue,
                         modifier = Modifier
-                            .scale(0.75f)
-                            .height(26.dp)
+                            .scale(0.86f)
                             .testTag("studio_ambient_autoplay_switch")
                     )
                 }
@@ -679,17 +672,19 @@ fun StudioScreen(
                                         modifier = Modifier.size(13.dp)
                                     )
                                 }
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track.label,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (selected) IosBlue else primaryInk
+                                        color = if (selected) IosBlue else primaryInk,
+                                        softWrap = true
                                     )
                                     Text(
                                         text = track.subtitle,
                                         fontSize = 10.sp,
-                                        color = secondaryInk
+                                        color = secondaryInk,
+                                        softWrap = true
                                     )
                                 }
                             }
@@ -880,18 +875,13 @@ fun StudioScreen(
                             fontWeight = FontWeight.Bold,
                             color = primaryInk
                         )
-                        Slider(
+                        LiquidDropletSlider(
                             value = readerPrefs.ambientVolume,
                             onValueChange = onChangeAmbientVolume,
                             valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
-                            colors = SliderDefaults.colors(
-                                thumbColor = IosBlue,
-                                activeTrackColor = IosBlue,
-                                inactiveTrackColor = trayBg
-                            ),
+                            accentColor = IosBlue,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(22.dp)
                                 .testTag("studio_ambient_volume_slider")
                         )
                         Text(

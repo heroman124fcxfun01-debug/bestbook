@@ -3970,6 +3970,33 @@ object WdeScraperEngine {
         _state.update { it.copy(recentBooks = updated) }
     }
 
+    fun removeRecentBookRecord(context: Context, bookId: String) {
+        val ctx = context.applicationContext
+        val updated = _state.value.recentBooks.filterNot { it.bookId == bookId }
+        val arr = JSONArray()
+        updated.forEach { r ->
+            arr.put(
+                JSONObject().apply {
+                    put("bookId", r.bookId)
+                    put("title", r.title)
+                    put("sourceHost", r.sourceHost)
+                    put("chapterCount", r.chapterCount)
+                    put("createdAtMillis", r.createdAtMillis)
+                }
+            )
+        }
+        ctx.getSharedPreferences(PREFS_WDE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECENT_BOOKS, arr.toString())
+            .apply()
+        _state.update { state ->
+            state.copy(
+                recentBooks = updated,
+                completedBookId = if (state.completedBookId == bookId) null else state.completedBookId
+            )
+        }
+    }
+
     private fun parseRecentBooks(json: String): List<WdeRecentBookRecord> {
         if (json.isBlank()) return emptyList()
         return runCatching {

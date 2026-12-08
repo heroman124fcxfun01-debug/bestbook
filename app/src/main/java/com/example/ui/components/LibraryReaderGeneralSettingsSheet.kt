@@ -174,10 +174,11 @@ fun LibraryReaderGeneralSettingsSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -196,17 +197,19 @@ fun LibraryReaderGeneralSettingsSheet(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Cài đặt đọc sách",
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = primaryInk
+                                color = primaryInk,
+                                softWrap = true
                             )
                             Text(
                                 text = "Lưu cấu hình chung & áp dụng đồng bộ cho tất cả sách",
                                 fontSize = 10.sp,
-                                color = secondaryInk
+                                color = secondaryInk,
+                                softWrap = true
                             )
                         }
                     }
@@ -255,17 +258,19 @@ fun LibraryReaderGeneralSettingsSheet(
                                     tint = accentBlue,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Font chữ đọc sách",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = primaryInk
+                                        color = primaryInk,
+                                        softWrap = true
                                     )
                                     Text(
                                         text = "Cuộn chọn font có sẵn hoặc nhập tệp .ttf / .otf",
                                         fontSize = 10.sp,
-                                        color = secondaryInk
+                                        color = secondaryInk,
+                                        softWrap = true
                                     )
                                 }
                             }
@@ -462,7 +467,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                                 fontWeight = previewWeight,
                                                 color = if (selected) Color.White else primaryInk,
                                                 maxLines = 1,
-                                                softWrap = false,
+                                                softWrap = true,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
@@ -487,9 +492,10 @@ fun LibraryReaderGeneralSettingsSheet(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
@@ -503,7 +509,9 @@ fun LibraryReaderGeneralSettingsSheet(
                                     text = "Cỡ chữ",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = primaryInk
+                                    color = primaryInk,
+                                    softWrap = true,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                             Text(
@@ -527,21 +535,17 @@ fun LibraryReaderGeneralSettingsSheet(
                                 testTag = "general_font_size_decrease",
                                 onClick = { onAdjustFontSize(-1f) }
                             )
-                            Slider(
+                            LiquidDropletSlider(
                                 value = readerPrefs.fontSizeSp.coerceIn(
                                     LibraryManager.MIN_FONT_SIZE_SP,
                                     LibraryManager.MAX_FONT_SIZE_SP
                                 ),
                                 onValueChange = { onSetFontSize(it.roundToInt().toFloat()) },
                                 valueRange = LibraryManager.MIN_FONT_SIZE_SP..LibraryManager.MAX_FONT_SIZE_SP,
+                                accentColor = accentBlue,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("general_font_size_slider"),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = accentBlue,
-                                    activeTrackColor = accentBlue,
-                                    inactiveTrackColor = borderCol.copy(alpha = 0.2f)
-                                )
+                                    .testTag("general_font_size_slider")
                             )
                             GeneralStepperButton(
                                 label = "+",
@@ -563,9 +567,10 @@ fun LibraryReaderGeneralSettingsSheet(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
@@ -579,7 +584,9 @@ fun LibraryReaderGeneralSettingsSheet(
                                     text = "Màu nền đọc & Màu chữ",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = primaryInk
+                                    color = primaryInk,
+                                    softWrap = true,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                             Text(
@@ -592,7 +599,10 @@ fun LibraryReaderGeneralSettingsSheet(
                                 },
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = secondaryInk
+                                color = secondaryInk,
+                                maxLines = 1,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -619,7 +629,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                         .fillMaxSize()
                                         .padding(horizontal = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
                                         text = "Giấy cổ chiều sâu",
@@ -627,7 +637,9 @@ fun LibraryReaderGeneralSettingsSheet(
                                         fontWeight = FontWeight.Bold,
                                         color = deepBlackInk,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
                                     if (isClassicSampleSelected) {
                                         Icon(
@@ -1098,13 +1110,15 @@ fun LibraryReaderGeneralSettingsSheet(
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
                                             text = "Tốc độ lật trang",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = primaryInk
+                                            color = primaryInk,
+                                            softWrap = true,
+                                            modifier = Modifier.weight(1f)
                                         )
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -1129,7 +1143,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                             )
                                         }
                                     }
-                                    Slider(
+                                    LiquidDropletSlider(
                                         value = readerPrefs.pageTurnSpeed.coerceIn(
                                             LibraryManager.MIN_PAGE_TURN_SPEED,
                                             LibraryManager.MAX_PAGE_TURN_SPEED
@@ -1139,14 +1153,10 @@ fun LibraryReaderGeneralSettingsSheet(
                                             onSetPageTurnSpeed(snapped)
                                         },
                                         valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
+                                        accentColor = accentBlue,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .testTag("general_page_turn_speed_slider"),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = accentBlue,
-                                            activeTrackColor = accentBlue,
-                                            inactiveTrackColor = borderCol.copy(alpha = 0.2f)
-                                        )
+                                            .testTag("general_page_turn_speed_slider")
                                     )
                                 }
                             }
@@ -1228,7 +1238,7 @@ private fun GeneralPaperSwatchCard(
                     fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
                     color = labelInk,
                     maxLines = 1,
-                    softWrap = false,
+                    softWrap = true,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1292,13 +1302,15 @@ private fun GeneralStepperRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
-            color = ink
+            color = ink,
+            softWrap = true,
+            modifier = Modifier.weight(1f)
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1358,13 +1370,15 @@ private fun GeneralSliderStepperControl(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = ink
+                color = ink,
+                softWrap = true,
+                modifier = Modifier.weight(1f)
             )
             Text(
                 text = valueText,
@@ -1387,21 +1401,17 @@ private fun GeneralSliderStepperControl(
                 testTag = decreaseTag,
                 onClick = onDecrease
             )
-            Slider(
+            LiquidDropletSlider(
                 value = value.coerceIn(minValue, maxValue),
                 onValueChange = { raw ->
                     val snapped = ((raw / step).roundToInt() * step).coerceIn(minValue, maxValue)
                     onValueChange(snapped)
                 },
                 valueRange = minValue..maxValue,
+                accentColor = accentBlue,
                 modifier = Modifier
                     .weight(1f)
-                    .testTag(sliderTag),
-                colors = SliderDefaults.colors(
-                    thumbColor = accentBlue,
-                    activeTrackColor = accentBlue,
-                    inactiveTrackColor = borderCol.copy(alpha = 0.2f)
-                )
+                    .testTag(sliderTag)
             )
             GeneralStepperButton(
                 label = "+",

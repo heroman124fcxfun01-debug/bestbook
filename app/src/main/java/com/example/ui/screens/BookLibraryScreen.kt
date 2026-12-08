@@ -94,6 +94,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -1620,7 +1621,9 @@ private fun LibraryTwoRowFilterBar(
             }
         }
 
-        // LỚP 2 (Ở giữa): Duy nhất 1 viên giọt nước trong suốt nổi khối nội suy đồng thời (X, Y, Rộng, Cao)
+        var anyChipPressed by remember { mutableStateOf(false) }
+
+        // LỚP 2 (Ở giữa): Duy nhất 1 viên giọt nước màu trắng sữa đục trong suốt nội suy đồng thời (X, Y, Rộng, Cao) + hiệu ứng bè ra vật lý
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -1630,8 +1633,8 @@ private fun LibraryTwoRowFilterBar(
             if (targetRect != null) {
                 val dropletSpring = remember {
                     spring<Float>(
-                        dampingRatio = 0.82f,
-                        stiffness = 420f
+                        dampingRatio = 0.64f,
+                        stiffness = 380f
                     )
                 }
                 val animLeft by animateFloatAsState(
@@ -1655,12 +1658,27 @@ private fun LibraryTwoRowFilterBar(
                     label = "library_filter_droplet_height"
                 )
 
+                val dxPx = kotlin.math.abs(animLeft - targetRect.left)
+                val dyPx = kotlin.math.abs(animTop - targetRect.top)
+                val normTravel = ((dxPx + dyPx) / targetRect.width.coerceAtLeast(48f)).coerceIn(0f, 1.4f)
+                val dropletStretchX by animateFloatAsState(
+                    targetValue = (1f + normTravel * 0.20f + if (anyChipPressed) 0.14f else 0f).coerceAtMost(1.30f),
+                    animationSpec = spring(dampingRatio = 0.44f, stiffness = 460f),
+                    label = "library_filter_droplet_stretch_x"
+                )
+                val dropletSquishY by animateFloatAsState(
+                    targetValue = (1f - normTravel * 0.12f - if (anyChipPressed) 0.12f else 0f).coerceAtLeast(0.80f),
+                    animationSpec = spring(dampingRatio = 0.44f, stiffness = 460f),
+                    label = "library_filter_droplet_squish_y"
+                )
+
                 NeoLiquidGlassDropletPill(
-                    borderColor = if (isDark) NeoInkLight else ink,
+                    borderColor = if (isDark) Color.White else ink,
                     shadowColor = hardShadow,
-                    borderWidth = 1.25.dp,
-                    shadowOffset = 1.2.dp,
-                    tintColor = IosOrange,
+                    borderWidth = 1.15.dp,
+                    shadowOffset = 1.1.dp,
+                    stretchX = dropletStretchX,
+                    squishY = dropletSquishY,
                     modifier = Modifier
                         .offset {
                             IntOffset(animLeft.roundToInt(), animTop.roundToInt())
@@ -1688,19 +1706,28 @@ private fun LibraryTwoRowFilterBar(
                 val isVaultSelected = selected == LibraryFilterMode.BOOK_VAULT
                 val vaultInteraction = remember { MutableInteractionSource() }
                 val vaultPressed by vaultInteraction.collectIsPressedAsState()
-                val vaultScale by animateFloatAsState(
-                    targetValue = if (vaultPressed) 0.95f else 1f,
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-                    label = "vault_chip_scale"
+                LaunchedEffect(vaultPressed) {
+                    anyChipPressed = vaultPressed
+                }
+                val vaultScaleX by animateFloatAsState(
+                    targetValue = if (vaultPressed) 1.10f else 1f,
+                    animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+                    label = "vault_chip_scale_x"
                 )
+                val vaultScaleY by animateFloatAsState(
+                    targetValue = if (vaultPressed) 0.90f else 1f,
+                    animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+                    label = "vault_chip_scale_y"
+                )
+                val selectedInk = if (isDark) Color.White else NeoInkLight
                 val vaultIconTint by animateColorAsState(
-                    targetValue = if (isVaultSelected) NeoInkLight else LibraryCloudAccent,
+                    targetValue = if (isVaultSelected) selectedInk else LibraryCloudAccent,
                     animationSpec = tween(150),
                     label = "vault_icon_tint"
                 )
                 val vaultTextColor by animateColorAsState(
                     targetValue = if (isVaultSelected) {
-                        NeoInkLight
+                        selectedInk
                     } else {
                         MaterialTheme.colorScheme.onSurface
                     },
@@ -1708,7 +1735,7 @@ private fun LibraryTwoRowFilterBar(
                     label = "vault_text_color"
                 )
                 val vaultBadgeColor by animateColorAsState(
-                    targetValue = if (isVaultSelected) NeoInkLight else Color(0xFFC82834),
+                    targetValue = if (isVaultSelected) Color(0xFFC82834) else Color(0xFFC82834),
                     animationSpec = tween(150),
                     label = "vault_badge_color"
                 )
@@ -1739,8 +1766,8 @@ private fun LibraryTwoRowFilterBar(
                         Row(
                             modifier = Modifier
                                 .graphicsLayer {
-                                    scaleX = vaultScale
-                                    scaleY = vaultScale
+                                    scaleX = vaultScaleX
+                                    scaleY = vaultScaleY
                                 }
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1799,6 +1826,7 @@ private fun LibraryTwoRowFilterBar(
                             mode = mode,
                             isSelected = mode == selected,
                             onSelect = onSelect,
+                            onPressedChanged = { pressed -> anyChipPressed = pressed },
                             onMeasured = { coords -> updateTabRect(mode, coords) },
                             modifier = Modifier
                                 .weight(1f)
@@ -1825,6 +1853,7 @@ private fun LibraryTwoRowFilterBar(
                         mode = mode,
                         isSelected = mode == selected,
                         onSelect = onSelect,
+                        onPressedChanged = { pressed -> anyChipPressed = pressed },
                         onMeasured = { coords -> updateTabRect(mode, coords) },
                         modifier = Modifier
                             .weight(1f)
@@ -1841,12 +1870,14 @@ private fun LibraryFilterTabSlot(
     mode: LibraryFilterMode,
     isSelected: Boolean,
     onSelect: (LibraryFilterMode) -> Unit,
+    onPressedChanged: (Boolean) -> Unit = {},
     onMeasured: (LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     val textColor by animateColorAsState(
         targetValue = if (isSelected) {
-            NeoInkLight
+            if (isDark) Color.White else NeoInkLight
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
@@ -1855,10 +1886,18 @@ private fun LibraryFilterTabSlot(
     )
     val segInteraction = remember { MutableInteractionSource() }
     val segPressed by segInteraction.collectIsPressedAsState()
-    val segScale by animateFloatAsState(
-        targetValue = if (segPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-        label = "filter_seg_scale_${mode.name}"
+    LaunchedEffect(segPressed) {
+        onPressedChanged(segPressed)
+    }
+    val segScaleX by animateFloatAsState(
+        targetValue = if (segPressed) 1.10f else 1f,
+        animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+        label = "filter_scale_x_${mode.name}"
+    )
+    val segScaleY by animateFloatAsState(
+        targetValue = if (segPressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+        label = "filter_scale_y_${mode.name}"
     )
 
     Box(
@@ -1883,8 +1922,8 @@ private fun LibraryFilterTabSlot(
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.graphicsLayer {
-                scaleX = segScale
-                scaleY = segScale
+                scaleX = segScaleX
+                scaleY = segScaleY
             }
         )
     }
@@ -2158,13 +2197,16 @@ private fun ModernBookRowItem(
             Spacer(modifier = Modifier.height(3.dp))
 
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Coral-red progress bar
                 Box(
                     modifier = Modifier
-                        .width(86.dp)
+                        .weight(1f, fill = false)
+                        .widthIn(min = 44.dp, max = 86.dp)
+                        .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(50))
                         .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E7EB))
@@ -2188,7 +2230,7 @@ private fun ModernBookRowItem(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = true
                 )
 
                 // Soft pink pill badge with red text (e.g., Ch. 3/20)
@@ -2203,7 +2245,8 @@ private fun ModernBookRowItem(
                         fontWeight = FontWeight.SemiBold,
                         color = if (isDark) Color(0xFFFF8096) else LibraryCoralText,
                         maxLines = 1,
-                        softWrap = false,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }

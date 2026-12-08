@@ -278,10 +278,11 @@ fun ReaderAudioSettingsSheetContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -300,17 +301,19 @@ fun ReaderAudioSettingsSheetContent(
                         modifier = Modifier.size(16.dp)
                     )
                 }
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Cài đặt nghe sách",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = primaryInk
+                        color = primaryInk,
+                        softWrap = true
                     )
                     Text(
                         text = "Giọng dẫn truyện, tinh chỉnh TTS & âm thanh nền",
                         fontSize = 10.sp,
-                        color = secondaryInk
+                        color = secondaryInk,
+                        softWrap = true
                     )
                 }
             }
@@ -440,7 +443,9 @@ fun ReaderAudioSettingsSheetContent(
                                                 text = profile.displayName,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (selected) IosBlue else primaryInk
+                                                color = if (selected) IosBlue else primaryInk,
+                                                softWrap = true,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
                                             if (selected) {
                                                 Icon(
@@ -813,19 +818,12 @@ fun ReaderAudioSettingsSheetContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Switch(
+                    LiquidDropletSwitch(
                         checked = readerPrefs.characterVoicesEnabled,
                         onCheckedChange = onToggleCharacterVoicesEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = IosBlue,
-                            uncheckedThumbColor = Color.White,
-                            uncheckedTrackColor = Color(0xFFD1D1D6),
-                            uncheckedBorderColor = Color.Transparent
-                        ),
+                        accentColor = IosBlue,
                         modifier = Modifier
-                            .scale(0.75f)
-                            .height(26.dp)
+                            .scale(0.86f)
                             .testTag("character_voices_toggle_switch")
                     )
                 }
@@ -859,19 +857,22 @@ fun ReaderAudioSettingsSheetContent(
                                 .border(1.dp, borderCol.copy(alpha = 0.35f), RoundedCornerShape(9.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "Đồng bộ 1 Engine: $engineLockTitle",
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = IosBlue
+                                color = IosBlue,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = "${activeEngineVoices.size} giọng",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = secondaryInk
+                                color = secondaryInk,
+                                maxLines = 1
                             )
                         }
 
@@ -938,7 +939,7 @@ fun ReaderAudioSettingsSheetContent(
                                         color = if (isPart1On) IosBlue else secondaryInk
                                     )
                                 }
-                                Switch(
+                                LiquidDropletSwitch(
                                     checked = isPart1On,
                                     onCheckedChange = { checked ->
                                         onUpdateVoiceCastingConfig(
@@ -952,16 +953,9 @@ fun ReaderAudioSettingsSheetContent(
                                             onToggleCharacterVoicesEnabled(true)
                                         }
                                     },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = IosBlue,
-                                        uncheckedThumbColor = Color.White,
-                                        uncheckedTrackColor = Color(0xFFD1D1D6),
-                                        uncheckedBorderColor = Color.Transparent
-                                    ),
+                                    accentColor = IosBlue,
                                     modifier = Modifier
-                                        .scale(0.75f)
-                                        .height(26.dp)
+                                        .scale(0.86f)
                                         .testTag("voice_casting_part1_toggle")
                                 )
                             }
@@ -1066,7 +1060,7 @@ fun ReaderAudioSettingsSheetContent(
                                         color = if (isPart2On) IosBlue else secondaryInk
                                     )
                                 }
-                                Switch(
+                                LiquidDropletSwitch(
                                     checked = isPart2On,
                                     onCheckedChange = { checked ->
                                         onUpdateVoiceCastingConfig(
@@ -1080,16 +1074,9 @@ fun ReaderAudioSettingsSheetContent(
                                             onToggleCharacterVoicesEnabled(true)
                                         }
                                     },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = IosBlue,
-                                        uncheckedThumbColor = Color.White,
-                                        uncheckedTrackColor = Color(0xFFD1D1D6),
-                                        uncheckedBorderColor = Color.Transparent
-                                    ),
+                                    accentColor = IosBlue,
                                     modifier = Modifier
-                                        .scale(0.75f)
-                                        .height(26.dp)
+                                        .scale(0.86f)
                                         .testTag("voice_casting_part2_toggle")
                                 )
                             }
@@ -1445,17 +1432,19 @@ fun ReaderAudioSettingsSheetContent(
                                             modifier = Modifier.size(14.dp)
                                         )
                                     }
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = track.label,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (selected) IosBlue else primaryInk
+                                            color = if (selected) IosBlue else primaryInk,
+                                            softWrap = true
                                         )
                                         Text(
                                             text = track.subtitle,
                                             fontSize = 10.sp,
-                                            color = secondaryInk
+                                            color = secondaryInk,
+                                            softWrap = true
                                         )
                                     }
                                 }
@@ -1565,6 +1554,7 @@ fun ReaderAudioSettingsSheetContent(
                                 .testTag("reader_import_ambient_button")
                         ) {
                             Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -1580,7 +1570,9 @@ fun ReaderAudioSettingsSheetContent(
                                     fontWeight = FontWeight.Bold,
                                     color = primaryInk,
                                     maxLines = 1,
-                                    softWrap = false
+                                    softWrap = true,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                             }
                         }
@@ -1595,13 +1587,16 @@ fun ReaderAudioSettingsSheetContent(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "Âm lượng nền",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = secondaryInk
+                                    color = secondaryInk,
+                                    softWrap = true,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "${((readerPrefs.ambientVolume / LibraryManager.MAX_AMBIENT_VOLUME) * 100).toInt()}%",
@@ -1610,18 +1605,13 @@ fun ReaderAudioSettingsSheetContent(
                                     color = IosBlue
                                 )
                             }
-                            Slider(
+                            LiquidDropletSlider(
                                 value = readerPrefs.ambientVolume,
                                 onValueChange = onChangeAmbientVolume,
                                 valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = IosBlue,
-                                    activeTrackColor = IosBlue,
-                                    inactiveTrackColor = Color(0xFFD1D1D6)
-                                ),
+                                accentColor = IosBlue,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(26.dp)
                                     .testTag("ambient_volume_slider")
                             )
                         }
@@ -1740,7 +1730,9 @@ private fun DefaultGenderVoiceRow(
                 fontWeight = FontWeight.ExtraBold,
                 color = primaryInk,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = true,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
         }
 

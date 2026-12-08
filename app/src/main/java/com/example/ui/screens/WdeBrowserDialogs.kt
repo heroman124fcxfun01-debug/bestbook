@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,11 +62,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -137,26 +143,53 @@ fun WdeCollectRangeDialog(
         )
     }
 
+    val currentDensity = LocalDensity.current
+    val clampedDensity = remember(currentDensity) {
+        Density(
+            density = currentDensity.density,
+            fontScale = currentDensity.fontScale.coerceAtMost(1.05f)
+        )
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(end = 4.dp, bottom = 4.dp)
-                .neoHardOffsetShadow(
-                    cornerRadius = 22.dp,
-                    offsetX = 4.dp,
-                    offsetY = 4.dp,
-                    shadowColor = shadowCol
-                )
-                .clip(RoundedCornerShape(22.dp))
-                .background(paperBg)
-                .border(1.8.dp, borderCol, RoundedCornerShape(22.dp))
-                .testTag("wde_collect_range_dialog")
-        ) {
+        CompositionLocalProvider(LocalDensity provides clampedDensity) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .padding(end = 4.dp, bottom = 4.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 22.dp,
+                            offsetX = 4.dp,
+                            offsetY = 4.dp,
+                            shadowColor = shadowCol
+                        )
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(paperBg)
+                        .border(1.8.dp, borderCol, RoundedCornerShape(22.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .testTag("wde_collect_range_dialog")
+                ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -394,7 +427,8 @@ fun WdeCollectRangeDialog(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
@@ -406,10 +440,16 @@ fun WdeCollectRangeDialog(
                                 text = "Bắt đầu gom",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                     }
+                }
+            }
                 }
             }
         }
@@ -538,26 +578,53 @@ fun WdeSaveBookDialog(
         WdeCoverChoice.DeviceGallery -> galleryBitmap ?: liveTemplateBitmap
     }
 
+    val currentDensity = LocalDensity.current
+    val clampedDensity = remember(currentDensity) {
+        Density(
+            density = currentDensity.density,
+            fontScale = currentDensity.fontScale.coerceAtMost(1.05f)
+        )
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 18.dp)
-                .padding(end = 4.dp, bottom = 4.dp)
-                .neoHardOffsetShadow(
-                    cornerRadius = 22.dp,
-                    offsetX = 4.dp,
-                    offsetY = 4.dp,
-                    shadowColor = shadowCol
-                )
-                .clip(RoundedCornerShape(22.dp))
-                .background(paperBg)
-                .border(1.8.dp, borderCol, RoundedCornerShape(22.dp))
-                .testTag("wde_save_book_dialog")
-        ) {
+        CompositionLocalProvider(LocalDensity provides clampedDensity) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .padding(end = 4.dp, bottom = 4.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 22.dp,
+                            offsetX = 4.dp,
+                            offsetY = 4.dp,
+                            shadowColor = shadowCol
+                        )
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(paperBg)
+                        .border(1.8.dp, borderCol, RoundedCornerShape(22.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .testTag("wde_save_book_dialog")
+                ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -634,8 +701,9 @@ fun WdeSaveBookDialog(
                     // Live Cover Preview Block
                     Box(
                         modifier = Modifier
-                            .width(98.dp)
-                            .height(142.dp)
+                            .fillMaxWidth(0.28f)
+                            .widthIn(min = 74.dp, max = 98.dp)
+                            .aspectRatio(0.69f)
                             .neoHardOffsetShadow(
                                 cornerRadius = 12.dp,
                                 offsetX = 3.dp,
@@ -740,7 +808,9 @@ fun WdeSaveBookDialog(
                                         fontWeight = FontWeight.ExtraBold,
                                         color = if (webSelected) Color.White else if (hasWebCover) primaryInk else secondaryInk.copy(alpha = 0.45f),
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
                             }
@@ -780,7 +850,10 @@ fun WdeSaveBookDialog(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = if (gallerySelected) NeoInkLight else primaryInk,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
                             }
@@ -957,7 +1030,8 @@ fun WdeSaveBookDialog(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
@@ -970,10 +1044,15 @@ fun WdeSaveBookDialog(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                     }
+                }
+            }
                 }
             }
         }

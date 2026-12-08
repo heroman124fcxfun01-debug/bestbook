@@ -190,7 +190,7 @@ fun SettingsDialog(
                         // Header: "Cài đặt" (14.sp ExtraBold) + Neo-Brutalist circular X stamp
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -200,7 +200,9 @@ fun SettingsDialog(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             NeoBrutalistPressBox(
                                 onClick = onDismiss,
@@ -434,20 +436,13 @@ private fun CompactSwitchSectionCard(
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
-            Switch(
+            LiquidDropletSwitch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
+                accentColor = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier
-                    .scale(0.65f)
-                    .height(22.dp)
-                    .testTag(switchTag),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = MaterialTheme.colorScheme.secondary,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.outline,
-                    uncheckedBorderColor = Color.Transparent
-                )
+                    .scale(0.82f)
+                    .testTag(switchTag)
             )
         }
     }
@@ -498,20 +493,13 @@ private fun CompactErrorMemoryCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
-                Switch(
+                LiquidDropletSwitch(
                     checked = autoApplyEnabled,
                     onCheckedChange = onToggleAutoApply,
+                    accentColor = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier
-                        .scale(0.65f)
-                        .height(22.dp)
-                        .testTag("settings_error_memory_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = MaterialTheme.colorScheme.secondary,
-                        uncheckedThumbColor = Color.White,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.outline,
-                        uncheckedBorderColor = Color.Transparent
-                    )
+                        .scale(0.82f)
+                        .testTag("settings_error_memory_switch")
                 )
             }
 
@@ -894,7 +882,7 @@ private fun CompactCustomReplaceSectionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
-                        modifier = Modifier.width(60.dp)
+                        modifier = Modifier.weight(0.45f)
                     )
                 }
 
@@ -976,7 +964,7 @@ private fun CompactCustomReplaceSectionCard(
                                             .background(dividerColor)
                                     )
                                     Box(
-                                        modifier = Modifier.width(60.dp),
+                                        modifier = Modifier.weight(0.45f),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         TwoTapDeleteIconButton(

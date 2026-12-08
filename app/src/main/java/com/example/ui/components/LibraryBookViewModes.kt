@@ -1412,11 +1412,14 @@ fun LibraryBookshelf3DCarouselView(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 2.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(104.dp)
+                            .weight(1f)
+                            .widthIn(min = 56.dp, max = 104.dp)
                             .height(5.dp)
                             .clip(RoundedCornerShape(50))
                             .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E7EB))

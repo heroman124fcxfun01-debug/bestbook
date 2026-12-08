@@ -135,7 +135,10 @@ fun VieNeuVoiceLibraryDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         val popupBg = when (isDarkOverride) {
             true -> Color(0xFF1F1F23)
@@ -595,7 +598,8 @@ fun VieNeuVoiceLibraryContent(
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White,
                                         maxLines = 1,
-                                        softWrap = false,
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(tagColor)
@@ -609,7 +613,8 @@ fun VieNeuVoiceLibraryContent(
                                             fontWeight = FontWeight.ExtraBold,
                                             color = primaryInk,
                                             maxLines = 1,
-                                            softWrap = false,
+                                            softWrap = true,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .background(borderCol.copy(alpha = 0.12f))

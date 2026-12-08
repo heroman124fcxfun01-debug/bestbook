@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -107,6 +108,8 @@ fun WdeScreen(
     onStopAndSaveClick: () -> Unit,
     onCancelAndExitClick: () -> Unit,
     onOpenScrapedBook: (String) -> Unit,
+    onSaveRecentBook: (WdeRecentBookRecord) -> Unit = {},
+    onDeleteRecentBook: (WdeRecentBookRecord) -> Unit = {},
     onDismissCompleted: () -> Unit,
     onResumeCheckpoint: () -> Unit = {},
     onSaveCheckpointNow: () -> Unit = {},
@@ -423,7 +426,7 @@ fun WdeScreen(
                     )
                     WdeCompactGuideRow(
                         badge = "3",
-                        text = "Bật chế độ Đọc để ẩn gọn thanh công cụ (chạm giữa màn hình để hiện lại); bấm Quét / Quét tiếp và lưu thẳng vào Thư viện."
+                        text = "Bật chế độ Đọc và dùng nút nổi AssistiveTouch để bật/tắt gọn thanh công cụ (tránh xung đột Auto Click); bấm Quét / Quét tiếp và lưu thẳng vào Thư viện."
                     )
                 }
             }
@@ -440,7 +443,9 @@ fun WdeScreen(
                     wdeState.recentBooks.forEach { rec ->
                         WdeRecentBookRow(
                             record = rec,
-                            onReadClick = { onOpenScrapedBook(rec.bookId) }
+                            onReadClick = { onOpenScrapedBook(rec.bookId) },
+                            onSaveClick = { onSaveRecentBook(rec) },
+                            onDeleteClick = { onDeleteRecentBook(rec) }
                         )
                     }
                 }
@@ -1019,7 +1024,9 @@ private fun WdeCompactGuideRow(badge: String, text: String) {
 @Composable
 private fun WdeRecentBookRow(
     record: WdeRecentBookRecord,
-    onReadClick: () -> Unit
+    onReadClick: () -> Unit,
+    onSaveClick: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
     val paperBg = neoPaperSurfaceColor()
     val borderCol = neoInkBorderColor()
@@ -1027,7 +1034,7 @@ private fun WdeRecentBookRow(
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -1035,59 +1042,167 @@ private fun WdeRecentBookRow(
             .border(1.2.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
             .clickable(onClick = onReadClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(IosGreen.copy(alpha = 0.14f))
-                .border(1.dp, borderCol.copy(alpha = 0.5f), CircleShape),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.AutoStories,
-                contentDescription = null,
-                tint = IosGreen,
-                modifier = Modifier.size(16.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(IosGreen.copy(alpha = 0.14f))
+                    .border(1.dp, borderCol.copy(alpha = 0.5f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoStories,
+                    contentDescription = null,
+                    tint = IosGreen,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = record.title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk,
+                    maxLines = 2,
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${record.chapterCount} chương • ${record.sourceHost}",
+                    fontSize = 10.5.sp,
+                    color = secondaryInk,
+                    maxLines = 1,
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = record.title,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = primaryInk,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${record.chapterCount} chương • ${record.sourceHost}",
-                fontSize = 10.5.sp,
-                color = secondaryInk,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        NeoBrutalistPressBox(
-            onClick = onReadClick,
-            isPill = true,
-            shadowOffset = 1.5.dp,
-            pressDepth = 1.5.dp,
-            borderWidth = 1.2.dp,
-            containerColor = IosBlue,
-            borderColor = borderCol,
-            shadowColor = shadowCol,
-            modifier = Modifier.height(30.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Đọc",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
-                modifier = Modifier.padding(horizontal = 12.dp)
-            )
+            NeoBrutalistPressBox(
+                onClick = onReadClick,
+                isPill = true,
+                shadowOffset = 1.5.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.2.dp,
+                containerColor = IosBlue,
+                borderColor = borderCol,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .testTag("wde_recent_read_${record.bookId}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoStories,
+                        contentDescription = "Đọc truyện",
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Đọc",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+            }
+
+            NeoBrutalistPressBox(
+                onClick = onSaveClick,
+                isPill = true,
+                shadowOffset = 1.5.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.2.dp,
+                containerColor = IosGreen,
+                borderColor = borderCol,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .testTag("wde_recent_save_${record.bookId}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Save,
+                        contentDescription = "Lưu tệp EPUB",
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Lưu",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+            }
+
+            NeoBrutalistPressBox(
+                onClick = onDeleteClick,
+                isPill = true,
+                shadowOffset = 1.5.dp,
+                pressDepth = 1.5.dp,
+                borderWidth = 1.2.dp,
+                containerColor = IosRed,
+                borderColor = borderCol,
+                shadowColor = shadowCol,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .testTag("wde_recent_delete_${record.bookId}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Xoá bản tạm",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Xoá",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+            }
         }
     }
 }

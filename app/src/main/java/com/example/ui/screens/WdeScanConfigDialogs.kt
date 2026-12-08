@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -59,10 +60,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import com.example.ui.components.LiquidDropletSlider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -76,11 +77,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -392,7 +396,8 @@ fun WdeCheckpointRecoveryDialog(
                         text = checkpoint.resumeUrl,
                         fontSize = 10.sp,
                         color = secondaryInk,
-                        maxLines = 1,
+                        softWrap = true,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -451,7 +456,9 @@ fun WdeCheckpointRecoveryDialog(
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
@@ -487,7 +494,9 @@ fun WdeCheckpointRecoveryDialog(
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
@@ -545,37 +554,61 @@ private fun WdeSpringRaisedDialogFrame(
         label = "wde_dialog_spring_alpha"
     )
 
+    val currentDensity = LocalDensity.current
+    val clampedDensity = remember(currentDensity) {
+        Density(
+            density = currentDensity.density,
+            fontScale = currentDensity.fontScale.coerceAtMost(1.05f)
+        )
+    }
+
     Dialog(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 520.dp)
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
+        CompositionLocalProvider(LocalDensity provides clampedDensity) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissRequest
+                    )
+                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            this.alpha = alpha
+                        }
+                        .padding(end = 4.dp, bottom = 4.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 22.dp,
+                            offsetX = 4.dp,
+                            offsetY = 4.dp,
+                            shadowColor = shadowCol
+                        )
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(paperBg)
+                        .border(1.8.dp, borderCol, RoundedCornerShape(22.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .testTag(testTag)
+                ) {
+                    content()
                 }
-                .padding(end = 4.dp, bottom = 4.dp)
-                .neoHardOffsetShadow(
-                    cornerRadius = 22.dp,
-                    offsetX = 4.dp,
-                    offsetY = 4.dp,
-                    shadowColor = shadowCol
-                )
-                .clip(RoundedCornerShape(22.dp))
-                .background(paperBg)
-                .border(1.8.dp, borderCol, RoundedCornerShape(22.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-                .testTag(testTag)
-        ) {
-            content()
+            }
         }
     }
 }
@@ -1249,9 +1282,9 @@ private fun WdeScanConfigPanelContent(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(badgeColor)
-                                .border(1.1.dp, borderCol, RoundedCornerShape(50))
+                                .border(1.1.dp, borderCol, RoundedCornerShape(14.dp))
                                 .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -1259,7 +1292,9 @@ private fun WdeScanConfigPanelContent(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = badgeTextColor,
-                                maxLines = 1
+                                softWrap = true,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -1406,21 +1441,26 @@ private fun WdeScanConfigPanelContent(
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Kiểu lật trang",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk
+                            color = primaryInk,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
                         )
                         if (hasSavedCustomTarget && selectedTurnMode != WdePageTurnMode.TAP_RIGHT_EDGE) {
                             Text(
                                 text = "• Đã có điểm đỏ",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFC62828)
+                                color = Color(0xFFC62828),
+                                maxLines = 1,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1460,14 +1500,16 @@ private fun WdeScanConfigPanelContent(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Giới hạn quét",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk
+                            color = primaryInk,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
                         )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1491,7 +1533,9 @@ private fun WdeScanConfigPanelContent(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = if (isSel) NeoInkLight else primaryInk,
-                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                        maxLines = 1,
+                                        softWrap = true,
+                                        modifier = Modifier.padding(horizontal = 11.dp)
                                     )
                                 }
                             }
@@ -1533,7 +1577,10 @@ private fun WdeScanConfigPanelContent(
                             text = "${selectedUnit.label} muốn quét",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = secondaryInk
+                            color = secondaryInk,
+                            maxLines = 1,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -1574,10 +1621,11 @@ private fun WdeScanConfigPanelContent(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -1591,7 +1639,9 @@ private fun WdeScanConfigPanelContent(
                                 text = "Quét siêu tốc (3x–5x)",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = primaryInk
+                                color = primaryInk,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
@@ -1613,6 +1663,8 @@ private fun WdeScanConfigPanelContent(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (turboModeEnabled) Color.White else primaryInk,
+                                maxLines = 1,
+                                softWrap = true,
                                 modifier = Modifier.padding(horizontal = 10.dp)
                             )
                         }
@@ -1622,49 +1674,61 @@ private fun WdeScanConfigPanelContent(
                         text = "Tắt tải ảnh, chặn CSS/video/quảng cáo, bỏ hiệu ứng lật trang & bắt chữ tức thì mỗi 150ms.",
                         fontSize = 10.sp,
                         lineHeight = 13.5.sp,
-                        color = secondaryInk
+                        color = secondaryInk,
+                        softWrap = true
                     )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Tốc độ / độ trễ tối thiểu mỗi trang",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = primaryInk
+                            color = primaryInk,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = String.format(Locale.US, "%.1fs", roundedDelaySec),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = IosBlue
+                            color = IosBlue,
+                            maxLines = 1
                         )
                     }
 
-                    Slider(
+                    LiquidDropletSlider(
                         value = minPageDelaySec,
                         onValueChange = { minPageDelaySec = it },
                         valueRange = 0.2f..3.0f,
                         steps = 27,
-                        colors = SliderDefaults.colors(
-                            thumbColor = IosBlue,
-                            activeTrackColor = IosBlue,
-                            inactiveTrackColor = borderCol.copy(alpha = 0.22f)
-                        ),
+                        accentColor = IosBlue,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(28.dp)
                             .testTag("wde_min_page_delay_slider")
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(text = "0.2s (Siêu nhanh)", fontSize = 9.5.sp, color = secondaryInk)
-                        Text(text = "3.0s (Web chậm)", fontSize = 9.5.sp, color = secondaryInk)
+                        Text(
+                            text = "0.2s (Siêu nhanh)",
+                            fontSize = 9.5.sp,
+                            color = secondaryInk,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "3.0s (Web chậm)",
+                            fontSize = 9.5.sp,
+                            color = secondaryInk,
+                            softWrap = true,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -1676,20 +1740,24 @@ private fun WdeScanConfigPanelContent(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Thời gian chạy ẩn tối đa (phút)",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = primaryInk
+                    color = primaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
                 )
                 Text(
                     text = if (parsedMaxBgMinutes > 0) "$parsedMaxBgMinutes phút" else "Không giới hạn",
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = IosBlue
+                    color = IosBlue,
+                    maxLines = 1,
+                    softWrap = true
                 )
             }
 
@@ -1832,7 +1900,9 @@ private fun WdeScanConfigPanelContent(
                         fontWeight = FontWeight.ExtraBold,
                         color = if (appendTargetBook != null) NeoInkLight else Color.White,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
@@ -1868,7 +1938,9 @@ private fun WdeScanConfigPanelContent(
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
@@ -1982,7 +2054,7 @@ private fun WdeEngineModeSelectorCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -1999,6 +2071,7 @@ private fun WdeEngineModeSelectorCard(
                         modifier = Modifier.size(14.dp)
                     )
                 }
+                Spacer(modifier = Modifier.weight(1f))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -2011,7 +2084,9 @@ private fun WdeEngineModeSelectorCard(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (selected) Color.White else primaryInk,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -2020,7 +2095,8 @@ private fun WdeEngineModeSelectorCard(
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = primaryInk,
-                maxLines = 1,
+                softWrap = true,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
@@ -2028,6 +2104,7 @@ private fun WdeEngineModeSelectorCard(
                 fontSize = 9.5.sp,
                 lineHeight = 12.5.sp,
                 color = secondaryInk,
+                softWrap = true,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2092,14 +2169,16 @@ private fun WdeRangeOptionCard(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk,
-                    maxLines = 1,
+                    softWrap = true,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
                     fontSize = 10.sp,
                     color = secondaryInk,
-                    maxLines = 1,
+                    softWrap = true,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

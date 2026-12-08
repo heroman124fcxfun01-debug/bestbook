@@ -37,7 +37,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,9 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.IosOrange
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoInkLight
+import kotlin.math.abs
 
 enum class AppMainTab(val label: String, val testTagName: String) {
     CLEAN_EPUB("Cleanbook", "nav_tab_clean_epub"),
@@ -122,22 +124,46 @@ fun FloatingBottomNavBar(
                 val tabCount = AppMainTab.entries.size
                 val segmentWidth = maxWidth / tabCount
                 val targetOffset = segmentWidth * selectedTab.ordinal
+                var anyTabPressed by remember { mutableStateOf(false) }
 
                 val animatedOffset by animateDpAsState(
                     targetValue = targetOffset,
                     animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = 420f
+                        dampingRatio = 0.62f,
+                        stiffness = 380f
                     ),
                     label = "neo_nav_pill_offset"
                 )
 
+                val travelFraction = if (segmentWidth > 0.dp) {
+                    (abs((animatedOffset - targetOffset).value) / segmentWidth.value).coerceIn(0f, 1.5f)
+                } else {
+                    0f
+                }
+                val dropletStretchX by animateFloatAsState(
+                    targetValue = (1f + travelFraction * 0.22f + if (anyTabPressed) 0.14f else 0f).coerceAtMost(1.30f),
+                    animationSpec = spring(
+                        dampingRatio = 0.44f,
+                        stiffness = 460f
+                    ),
+                    label = "neo_nav_pill_stretch_x"
+                )
+                val dropletSquishY by animateFloatAsState(
+                    targetValue = (1f - travelFraction * 0.12f - if (anyTabPressed) 0.12f else 0f).coerceAtLeast(0.80f),
+                    animationSpec = spring(
+                        dampingRatio = 0.44f,
+                        stiffness = 460f
+                    ),
+                    label = "neo_nav_pill_squish_y"
+                )
+
                 NeoLiquidGlassDropletPill(
-                    borderColor = if (isDark) NeoInkLight else inkBorder,
+                    borderColor = if (isDark) Color.White else inkBorder,
                     shadowColor = hardShadow,
-                    borderWidth = 1.4.dp,
-                    shadowOffset = 1.5.dp,
-                    tintColor = IosOrange,
+                    borderWidth = 1.2.dp,
+                    shadowOffset = 1.2.dp,
+                    stretchX = dropletStretchX,
+                    squishY = dropletSquishY,
                     modifier = Modifier
                         .offset(x = animatedOffset)
                         .width(segmentWidth)
@@ -155,6 +181,7 @@ fun FloatingBottomNavBar(
                             selected = tab == selectedTab,
                             isDark = isDark,
                             compactMode = compactMode,
+                            onPressedChanged = { pressed -> anyTabPressed = pressed },
                             onClick = { onSelectTab(tab) },
                             modifier = Modifier.weight(1f)
                         )
@@ -171,11 +198,12 @@ private fun FloatingNavTabItem(
     selected: Boolean,
     isDark: Boolean,
     compactMode: Boolean = false,
+    onPressedChanged: (Boolean) -> Unit = {},
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // High-contrast ink on Amber bookmark pill when selected
-    val activeTint = NeoInkLight
+    // Chữ & icon rõ nét trên nền kính lỏng màu trắng sữa đục trong suốt
+    val activeTint = if (isDark) Color.White else NeoInkLight
     val inactiveTint = if (isDark) Color(0xFFA1A1AA) else Color(0xFF52525B)
 
     val contentTint by animateColorAsState(
@@ -186,18 +214,26 @@ private fun FloatingNavTabItem(
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f),
-        label = "nav_tab_scale_${tab.name}"
+    androidx.compose.runtime.LaunchedEffect(isPressed) {
+        onPressedChanged(isPressed)
+    }
+    val pressScaleX by animateFloatAsState(
+        targetValue = if (isPressed) 1.10f else 1f,
+        animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+        label = "nav_tab_scale_x_${tab.name}"
+    )
+    val pressScaleY by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+        label = "nav_tab_scale_y_${tab.name}"
     )
 
     Box(
         modifier = modifier
             .fillMaxHeight()
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                scaleX = pressScaleX
+                scaleY = pressScaleY
             }
             .clip(RoundedCornerShape(50))
             .clickable(

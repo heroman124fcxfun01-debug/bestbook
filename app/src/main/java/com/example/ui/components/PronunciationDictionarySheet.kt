@@ -136,14 +136,16 @@ fun PronunciationDictionarySheetContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Sửa cách đọc",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = primaryInk
+                color = primaryInk,
+                softWrap = true,
+                modifier = Modifier.weight(1f)
             )
 
             Ios3DCircleIconButton(
@@ -177,14 +179,16 @@ fun PronunciationDictionarySheetContent(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "Chữ trong sách",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = primaryInk
+                                color = primaryInk,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f)
                             )
                             if (editingRuleId != null) {
                                 Text(
@@ -606,7 +610,8 @@ private fun ScopePillSegment(
                 else -> inactiveTextColor
             },
             maxLines = 1,
-            softWrap = false
+            softWrap = true,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

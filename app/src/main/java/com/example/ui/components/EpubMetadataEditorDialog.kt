@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -159,8 +161,9 @@ fun EpubMetadataEditorDialog(
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(68.dp)
-                            .height(94.dp)
+                            .fillMaxWidth(0.24f)
+                            .widthIn(min = 56.dp, max = 72.dp)
+                            .aspectRatio(0.72f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.primaryContainer)
                             .border(1.5.dp, inkBorder, RoundedCornerShape(10.dp)),
@@ -230,7 +233,8 @@ fun EpubMetadataEditorDialog(
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
-                                    softWrap = false
+                                    softWrap = true,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

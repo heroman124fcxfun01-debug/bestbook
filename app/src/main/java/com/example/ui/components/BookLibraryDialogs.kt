@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -344,16 +345,10 @@ fun LibraryInfoStatsDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Switch(
+                    LiquidDropletSwitch(
                         checked = isDarkMode,
                         onCheckedChange = onToggleDarkMode,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = accentBlue,
-                            uncheckedThumbColor = inkBorder,
-                            uncheckedTrackColor = neoPaperSurfaceColor(),
-                            uncheckedBorderColor = inkBorder
-                        ),
+                        accentColor = accentBlue,
                         modifier = Modifier.testTag("library_info_dark_mode_switch")
                     )
                 }
@@ -668,7 +663,7 @@ fun CreateCollectionDialog(
                     Text("Hủy", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                Box(modifier = Modifier.width(104.dp)) {
+                Box(modifier = Modifier.weight(1f, fill = false).widthIn(min = 96.dp, max = 128.dp)) {
                     IosPrimaryButton(
                         text = "Tạo",
                         height = 36.dp,
@@ -783,7 +778,7 @@ fun AddBooksToCollectionDialog(
                     Text("Đóng", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                Box(modifier = Modifier.width(104.dp)) {
+                Box(modifier = Modifier.weight(1f, fill = false).widthIn(min = 96.dp, max = 128.dp)) {
                     IosPrimaryButton(
                         text = "Xong",
                         height = 36.dp,
@@ -1009,7 +1004,7 @@ fun LibraryImportFlowDialogs(
                             Text("Hủy", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Box(modifier = Modifier.width(104.dp)) {
+                        Box(modifier = Modifier.weight(1f, fill = false).widthIn(min = 96.dp, max = 128.dp)) {
                             IosPrimaryButton(
                                 text = "OK",
                                 height = 36.dp,

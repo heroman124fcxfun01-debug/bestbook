@@ -226,7 +226,8 @@ fun FloatingWdeStatusBanner(
                             fontWeight = FontWeight.ExtraBold,
                             color = NeoInkLight,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -249,7 +250,8 @@ fun FloatingWdeStatusBanner(
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -299,7 +301,8 @@ fun FloatingWdeStatusBanner(
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -351,7 +354,8 @@ fun FloatingWdeStatusBanner(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -391,7 +395,8 @@ fun FloatingWdeStatusBanner(
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Box(
@@ -413,7 +418,8 @@ fun FloatingWdeStatusBanner(
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

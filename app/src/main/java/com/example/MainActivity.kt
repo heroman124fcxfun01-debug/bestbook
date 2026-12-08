@@ -1139,6 +1139,44 @@ private fun EpubCleanNavHost(
                                     }
                                 }
                             },
+                            onSaveRecentBook = { rec ->
+                                val targetBook = libraryBooks.firstOrNull { it.id == rec.bookId }
+                                if (targetBook == null) {
+                                    Toast.makeText(
+                                        context,
+                                        "Không tìm thấy tệp sách \"${rec.title}\" để lưu.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    libraryViewModel.prepareBookExport(targetBook) { spec ->
+                                        pendingExportBookSpec = spec
+                                        val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                            type = spec.mimeType
+                                            putExtra(Intent.EXTRA_TITLE, spec.suggestedFileName)
+                                        }
+                                        runCatching {
+                                            libraryExportBookLauncher.launch(createIntent)
+                                        }.onFailure {
+                                            pendingExportBookSpec = null
+                                            Toast.makeText(
+                                                context,
+                                                "Không thể mở trình chọn thư mục để lưu sách.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            },
+                            onDeleteRecentBook = { rec ->
+                                WdeScraperEngine.removeRecentBookRecord(context, rec.bookId)
+                                libraryViewModel.deleteBook(rec.bookId)
+                                Toast.makeText(
+                                    context,
+                                    "Đã xoá bản quét \"${rec.title}\"",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             onDismissCompleted = {
                                 WdeScraperEngine.dismissBannerOrCompleted()
                             },

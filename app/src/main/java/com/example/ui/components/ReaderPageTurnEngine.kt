@@ -229,8 +229,12 @@ private fun DrawScope.drawBottomRightCurlOverlay(
     isDarkPaper: Boolean
 ) {
     val p = geo.progress
-    val curlPeak = sin(p * PI).toFloat().coerceIn(0f, 1f)
-    if (curlPeak <= 0.005f) return
+    // Smooth entry/exit fade envelope prevents abrupt 0 -> 22% shadow pop at p ≈ 0 or p ≈ 1 (fixes cover flip shadow flicker)
+    val enterFade = (p / 0.08f).coerceIn(0f, 1f)
+    val exitFade = ((1f - p) / 0.08f).coerceIn(0f, 1f)
+    val smoothEnvelope = enterFade * exitFade
+    val curlPeak = (sin(p * PI).toFloat().coerceIn(0f, 1f)) * smoothEnvelope
+    if (curlPeak <= 0.004f) return
 
     val nx = geo.normal.x
     val ny = geo.normal.y
@@ -239,15 +243,15 @@ private fun DrawScope.drawBottomRightCurlOverlay(
 
     // 1. Soft shadow cast onto the revealed lower page right behind the fold crease
     val underShadowWidth = (size.width * 0.22f * (0.35f + 0.65f * curlPeak)).coerceIn(22f, 175f)
-    val underDimAlpha = (0.22f * (1f - p)).coerceIn(0f, 0.22f)
+    val underDimAlpha = (0.20f * (1f - p) * enterFade).coerceIn(0f, 0.20f)
     clipPath(geo.foldedPath) {
         if (underDimAlpha > 0.003f) {
             drawRect(Color.Black.copy(alpha = underDimAlpha))
         }
         drawRect(
             brush = Brush.linearGradient(
-                0.0f to Color.Black.copy(alpha = 0.34f * curlPeak),
-                0.35f to Color.Black.copy(alpha = 0.14f * curlPeak),
+                0.0f to Color.Black.copy(alpha = 0.32f * curlPeak),
+                0.35f to Color.Black.copy(alpha = 0.13f * curlPeak),
                 1.0f to Color.Transparent,
                 start = Offset(mx, my),
                 end = Offset(mx + nx * underShadowWidth, my + ny * underShadowWidth)
@@ -861,6 +865,7 @@ fun RealBook3DPageTurnContainer(
     onCrossToNextChapter: () -> Unit,
     onTapCenter: () -> Unit,
     modifier: Modifier = Modifier,
+    chapterKey: Any = Unit,
     chapterBoundaryPlaceholder: @Composable (isNextChapter: Boolean) -> Unit,
     pageContent: @Composable (pageIndex: Int) -> Unit
 ) {
@@ -872,6 +877,8 @@ fun RealBook3DPageTurnContainer(
     // +1: lật trang hiện tại từ góc phải dưới lên (0f -> 1f); -1: trải trang trước trở lại góc phải dưới (1f -> 0f); 0: nghỉ
     var activeTurnMode by remember { mutableIntStateOf(0) }
     var isDragging by remember { mutableStateOf(false) }
+    var dragFoldProgress by remember { mutableFloatStateOf(0f) }
+    var holdingChapterTransition by remember { mutableStateOf(false) }
     var containerWidthPx by remember { mutableIntStateOf(1) }
     var containerHeightPx by remember { mutableIntStateOf(1) }
     var curlTouchYBias by remember { mutableFloatStateOf(0.84f) }
@@ -880,8 +887,18 @@ fun RealBook3DPageTurnContainer(
     val foldProgress = remember { Animatable(0f) }
     var activeAnimJob by remember { mutableStateOf<Job?>(null) }
 
+    // Reset seamlessly once the new chapter finishes loading so the previous cover page never flashes back
+    LaunchedEffect(chapterKey) {
+        if (holdingChapterTransition) {
+            holdingChapterTransition = false
+            activeTurnMode = 0
+            dragFoldProgress = 0f
+            foldProgress.snapTo(0f)
+        }
+    }
+
     LaunchedEffect(safePageCount, safeCurrent) {
-        if (!isDragging && activeTurnMode == 0 && foldProgress.value != 0f) {
+        if (!isDragging && !holdingChapterTransition && activeTurnMode == 0 && foldProgress.value != 0f) {
             foldProgress.snapTo(0f)
         }
     }
@@ -916,9 +933,12 @@ fun RealBook3DPageTurnContainer(
         activeAnimJob?.cancel()
         activeAnimJob = coroutineScope.launch {
             if (!fromDrag) {
-                curlTouchYBias = 0.88f
+                curlTouchYBias = 0.86f
                 activeTurnMode = +1
+                dragFoldProgress = 0f
                 foldProgress.snapTo(0f)
+            } else {
+                foldProgress.snapTo(dragFoldProgress.coerceIn(0f, 1f))
             }
             foldProgress.animateTo(
                 targetValue = 1f,
@@ -926,11 +946,21 @@ fun RealBook3DPageTurnContainer(
             )
             if (canGoNextPage) {
                 latestOnPageCommitted(cur + 1)
+                activeTurnMode = 0
+                dragFoldProgress = 0f
+                foldProgress.snapTo(0f)
             } else {
+                // Hold peeled state smoothly until chapterKey updates so cover page never flashes back
+                holdingChapterTransition = true
                 latestOnNextChapter()
+                kotlinx.coroutines.delay(900L)
+                if (holdingChapterTransition) {
+                    holdingChapterTransition = false
+                    activeTurnMode = 0
+                    dragFoldProgress = 0f
+                    foldProgress.snapTo(0f)
+                }
             }
-            activeTurnMode = 0
-            foldProgress.snapTo(0f)
         }
     }
 
@@ -943,9 +973,12 @@ fun RealBook3DPageTurnContainer(
         activeAnimJob?.cancel()
         activeAnimJob = coroutineScope.launch {
             if (!fromDrag) {
-                curlTouchYBias = 0.88f
+                curlTouchYBias = 0.86f
                 activeTurnMode = -1
+                dragFoldProgress = 1f
                 foldProgress.snapTo(1f)
+            } else {
+                foldProgress.snapTo(dragFoldProgress.coerceIn(0f, 1f))
             }
             foldProgress.animateTo(
                 targetValue = 0f,
@@ -953,23 +986,34 @@ fun RealBook3DPageTurnContainer(
             )
             if (canGoPrevPage) {
                 latestOnPageCommitted(cur - 1)
+                activeTurnMode = 0
+                dragFoldProgress = 0f
+                foldProgress.snapTo(0f)
             } else {
+                holdingChapterTransition = true
                 latestOnPrevChapter()
+                kotlinx.coroutines.delay(900L)
+                if (holdingChapterTransition) {
+                    holdingChapterTransition = false
+                    activeTurnMode = 0
+                    dragFoldProgress = 0f
+                    foldProgress.snapTo(0f)
+                }
             }
-            activeTurnMode = 0
-            foldProgress.snapTo(0f)
         }
     }
 
     fun cancelTurnSmoothly(mode: Int) {
         activeAnimJob?.cancel()
         activeAnimJob = coroutineScope.launch {
+            foldProgress.snapTo(dragFoldProgress.coerceIn(0f, 1f))
             val restValue = if (mode > 0) 0f else 1f
             foldProgress.animateTo(
                 targetValue = restValue,
                 animationSpec = paperSpringSpec()
             )
             activeTurnMode = 0
+            dragFoldProgress = 0f
             foldProgress.snapTo(0f)
         }
     }
@@ -1017,14 +1061,15 @@ fun RealBook3DPageTurnContainer(
                                 isDragging = false
                                 val vx = runCatching { velocityTracker.calculateVelocity().x }.getOrDefault(0f)
                                 if (dragMode > 0) {
-                                    val passed = foldProgress.value >= 0.30f || vx < -480f
+                                    val passed = dragFoldProgress >= 0.30f || vx < -480f
                                     if (passed) animateForwardTurn(fromDrag = true) else cancelTurnSmoothly(+1)
                                 } else if (dragMode < 0) {
-                                    val pulledOpen = 1f - foldProgress.value
+                                    val pulledOpen = 1f - dragFoldProgress
                                     val passed = pulledOpen >= 0.30f || vx > 480f
                                     if (passed) animateBackwardTurn(fromDrag = true) else cancelTurnSmoothly(-1)
                                 } else {
                                     activeTurnMode = 0
+                                    dragFoldProgress = 0f
                                     coroutineScope.launch { foldProgress.snapTo(0f) }
                                 }
                             } else if (!movedTooMuchForTap && !change.isConsumed && (change.uptimeMillis - startTime) < 420L) {
@@ -1056,23 +1101,27 @@ fun RealBook3DPageTurnContainer(
                                 val canFwd = (latestCurrent + 1 < latestCount) || latestHasNextChapter
                                 if (canFwd) {
                                     activeAnimJob?.cancel()
+                                    holdingChapterTransition = false
                                     dragStarted = true
                                     isDragging = true
                                     dragMode = +1
                                     activeTurnMode = +1
+                                    dragFoldProgress = 0f
                                     curlTouchYBias = (startPos.y / containerHeightPx.coerceAtLeast(1).toFloat())
-                                        .coerceIn(0.45f, 0.98f)
+                                        .coerceIn(0.55f, 0.94f)
                                 }
                             } else {
                                 val canBwd = (latestCurrent > 0) || latestHasPrevChapter
                                 if (canBwd) {
                                     activeAnimJob?.cancel()
+                                    holdingChapterTransition = false
                                     dragStarted = true
                                     isDragging = true
                                     dragMode = -1
                                     activeTurnMode = -1
+                                    dragFoldProgress = 1f
                                     curlTouchYBias = (startPos.y / containerHeightPx.coerceAtLeast(1).toFloat())
-                                        .coerceIn(0.45f, 0.98f)
+                                        .coerceIn(0.55f, 0.94f)
                                 }
                             }
                         }
@@ -1081,15 +1130,14 @@ fun RealBook3DPageTurnContainer(
                             change.consume()
                             val w = max(containerWidthPx.toFloat() * 0.92f, 1f)
                             val h = containerHeightPx.coerceAtLeast(1).toFloat()
-                            curlTouchYBias = (change.position.y / h).coerceIn(0.40f, 0.98f)
+                            // Low-pass filter vertical bias so fold angle & shadow never jitter during finger drag
+                            val targetBias = (change.position.y / h).coerceIn(0.52f, 0.95f)
+                            curlTouchYBias += (targetBias - curlTouchYBias) * 0.18f
                             if (dragMode > 0) {
-                                // Combine leftward drag + slight upward diagonal lift for natural corner feel
-                                val upwardLift = (-dy).coerceAtLeast(0f) * 0.25f
-                                val nextProgress = ((-dx + upwardLift) / w).coerceIn(0f, 1f)
-                                coroutineScope.launch { foldProgress.snapTo(nextProgress) }
+                                val upwardLift = (-dy).coerceAtLeast(0f) * 0.22f
+                                dragFoldProgress = ((-dx + upwardLift) / w).coerceIn(0f, 1f)
                             } else if (dragMode < 0) {
-                                val nextProgress = (1f - (dx / w)).coerceIn(0f, 1f)
-                                coroutineScope.launch { foldProgress.snapTo(nextProgress) }
+                                dragFoldProgress = (1f - (dx / w)).coerceIn(0f, 1f)
                             }
                         }
                     }
@@ -1098,6 +1146,7 @@ fun RealBook3DPageTurnContainer(
     ) {
         val prevIdx = (safeCurrent - 1).takeIf { it >= 0 }
         val nextIdx = (safeCurrent + 1).takeIf { it < safePageCount }
+        val currentFoldProgress = if (isDragging) dragFoldProgress else foldProgress.value
 
         // =========================================================================
         // HIỆU ỨNG LẬT TRANG 3D CONG TỪ GÓC PHẢI DƯỚI CÙNG (60FPS, CHỈ RENDER TỐI ĐA 3 TRANG)
@@ -1128,17 +1177,24 @@ fun RealBook3DPageTurnContainer(
                 .zIndex(if (activeTurnMode < 0) 1f else 2f)
                 .drawWithContent {
                     if (activeTurnMode > 0) {
-                        val geo = computeBottomRightCornerCurl(
-                            width = size.width,
-                            height = size.height,
-                            progress = foldProgress.value,
-                            touchYBias = curlTouchYBias
-                        )
-                        if (geo == null) {
-                            drawContent()
-                        } else {
-                            clipPath(geo.unfoldedPath) {
-                                this@drawWithContent.drawContent()
+                        val p = currentFoldProgress.coerceIn(0f, 1f)
+                        when {
+                            p >= 0.996f -> Unit // Fully peeled away — skip degenerate empty clip path
+                            p <= 0.004f -> drawContent()
+                            else -> {
+                                val geo = computeBottomRightCornerCurl(
+                                    width = size.width,
+                                    height = size.height,
+                                    progress = p,
+                                    touchYBias = curlTouchYBias
+                                )
+                                if (geo == null) {
+                                    drawContent()
+                                } else {
+                                    clipPath(geo.unfoldedPath) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -1156,17 +1212,24 @@ fun RealBook3DPageTurnContainer(
                     .fillMaxSize()
                     .zIndex(2f)
                     .drawWithContent {
-                        val geo = computeBottomRightCornerCurl(
-                            width = size.width,
-                            height = size.height,
-                            progress = foldProgress.value,
-                            touchYBias = curlTouchYBias
-                        )
-                        if (geo == null) {
-                            drawContent()
-                        } else {
-                            clipPath(geo.unfoldedPath) {
-                                this@drawWithContent.drawContent()
+                        val p = currentFoldProgress.coerceIn(0f, 1f)
+                        when {
+                            p >= 0.996f -> Unit
+                            p <= 0.004f -> drawContent()
+                            else -> {
+                                val geo = computeBottomRightCornerCurl(
+                                    width = size.width,
+                                    height = size.height,
+                                    progress = p,
+                                    touchYBias = curlTouchYBias
+                                )
+                                if (geo == null) {
+                                    drawContent()
+                                } else {
+                                    clipPath(geo.unfoldedPath) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1186,18 +1249,21 @@ fun RealBook3DPageTurnContainer(
                     .fillMaxSize()
                     .zIndex(3f)
             ) {
-                val geo = computeBottomRightCornerCurl(
-                    width = size.width,
-                    height = size.height,
-                    progress = foldProgress.value,
-                    touchYBias = curlTouchYBias
-                )
-                if (geo != null) {
-                    drawBottomRightCurlOverlay(
-                        geo = geo,
-                        paperBackColor = paperBackColor,
-                        isDarkPaper = isDarkPaper
+                val p = currentFoldProgress.coerceIn(0f, 1f)
+                if (p in 0.004f..0.996f) {
+                    val geo = computeBottomRightCornerCurl(
+                        width = size.width,
+                        height = size.height,
+                        progress = p,
+                        touchYBias = curlTouchYBias
                     )
+                    if (geo != null) {
+                        drawBottomRightCurlOverlay(
+                            geo = geo,
+                            paperBackColor = paperBackColor,
+                            isDarkPaper = isDarkPaper
+                        )
+                    }
                 }
             }
         }

@@ -759,6 +759,20 @@ object ReaderPaperTextureCache {
             swatchTextureAlpha = 1f,
             edgeShadeAlpha = 0.05f
         )
+        ReaderPaperTheme.EINK_WHITE -> ReaderPaperPalette(
+            bgColor = Color(0xFFFFFFFF),         // #FFFFFF Giấy trắng tinh khiết cho máy đọc sách E-Ink
+            inkColor = Color(0xFF000000),
+            vignetteColor = Color.Transparent,
+            isDark = false,
+            hasProceduralGrain = false,
+            midColor = Color(0xFFFFFFFF),
+            edgeColor = Color(0xFFFFFFFF),
+            cornerColor = Color(0xFFFFFFFF),
+            textureKind = ReaderPaperTextureKind.OFFSET_NATURAL_WHITE,
+            pageTextureAlpha = 0f,
+            swatchTextureAlpha = 0f,
+            edgeShadeAlpha = 0.0f
+        )
         ReaderPaperTheme.DARK_NIGHT -> ReaderPaperPalette(
             bgColor = ReaderDarkPaper,           // #141416 Đá phiến than lì OLED
             inkColor = ReaderDarkInk,
@@ -968,6 +982,11 @@ fun PaperThemeTextureBackdrop(
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
+
+        if (!palette.hasProceduralGrain) {
+            drawRect(color = palette.bgColor)
+            return@Canvas
+        }
 
         // 1. Lớp chất liệu giấy khô thực tế lặp liền mạch theo đúng loại giấy
         if (tileBrush != null) {

@@ -162,6 +162,7 @@ fun Neo3DDropdownMenu(
     shadowColor: Color = neoHardShadowColor(),
     cornerRadius: Dp = 14.dp,
     shadowOffset: Dp = 3.5.dp,
+    unfoldVertically: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val cardShape = RoundedCornerShape(cornerRadius)
@@ -178,23 +179,31 @@ fun Neo3DDropdownMenu(
         LaunchedEffect(expanded) {
             menuVisible = expanded
         }
-        val menuScale by animateFloatAsState(
-            targetValue = if (menuVisible) 1f else 0.90f,
+        val menuScaleX by animateFloatAsState(
+            targetValue = if (menuVisible) 1f else if (unfoldVertically) 0.94f else 0.90f,
             animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
-            label = "neo_dropdown_scale"
+            label = "neo_dropdown_scale_x"
+        )
+        val menuScaleY by animateFloatAsState(
+            targetValue = if (menuVisible) 1f else if (unfoldVertically) 0.12f else 0.90f,
+            animationSpec = spring(
+                dampingRatio = if (unfoldVertically) 0.76f else 0.78f,
+                stiffness = if (unfoldVertically) 380f else 460f
+            ),
+            label = "neo_dropdown_scale_y"
         )
         val menuAlpha by animateFloatAsState(
             targetValue = if (menuVisible) 1f else 0f,
-            animationSpec = tween(durationMillis = 140),
+            animationSpec = tween(durationMillis = if (unfoldVertically) 170 else 140),
             label = "neo_dropdown_alpha"
         )
         Column(
             modifier = modifier
                 .graphicsLayer {
-                    scaleX = menuScale
-                    scaleY = menuScale
+                    scaleX = menuScaleX
+                    scaleY = menuScaleY
                     alpha = menuAlpha
-                    transformOrigin = TransformOrigin(0.85f, 0f)
+                    transformOrigin = if (unfoldVertically) TransformOrigin(0.85f, 0f) else TransformOrigin(0.85f, 0f)
                 }
                 .padding(
                     start = 2.dp,

@@ -310,21 +310,30 @@ fun LibraryReaderGeneralSettingsSheet(
                         }
 
                         var pendingDeleteFontId by remember { mutableStateOf<String?>(null) }
-                        LazyColumn(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(166.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(itemBg)
                                 .border(1.1.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                .verticalScroll(rememberScrollState())
                                 .testTag("general_font_scroll_window")
                         ) {
-                            itemsIndexed(allFonts, key = { _, opt -> opt.id }) { idx, opt ->
+                            LiquidDropletSelectionContainer(
+                                selectedKey = readerPrefs.fontId,
+                                accentColor = accentBlue,
+                                cornerRadius = 10.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                            allFonts.forEachIndexed { idx, opt ->
                                 val selected = readerPrefs.fontId == opt.id
                                 val isConfirmingDelete = pendingDeleteFontId == opt.id
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .liquidDropletOption(opt.id)
                                         .background(if (selected) accentBlue.copy(alpha = 0.14f) else Color.Transparent)
                                         .clickable {
                                             pendingDeleteFontId = null
@@ -418,6 +427,8 @@ fun LibraryReaderGeneralSettingsSheet(
                                     )
                                 }
                             }
+                            }
+                            }
                         }
 
                         HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.14f))
@@ -430,6 +441,12 @@ fun LibraryReaderGeneralSettingsSheet(
                                 fontWeight = FontWeight.Bold,
                                 color = primaryInk
                             )
+                            LiquidDropletSelectionContainer(
+                                selectedKey = readerPrefs.fontWeight,
+                                accentColor = accentBlue,
+                                cornerRadius = 10.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -450,6 +467,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(40.dp)
+                                            .liquidDropletOption(weightOpt)
                                             .testTag("general_font_weight_${weightOpt.storageKey}")
                                     ) {
                                         Column(
@@ -481,6 +499,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -674,11 +693,31 @@ fun LibraryReaderGeneralSettingsSheet(
                             onOverlayDarkChange = onSetCustomPaperBgOverlayDark
                         )
 
-                        // Hàng 1 chất liệu giấy hạt mịn & nền tối
+                        LiquidDropletSelectionContainer(
+                            selectedKey = readerPrefs.paperTheme,
+                            accentColor = accentBlue,
+                            cornerRadius = 11.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Hàng 1 chất liệu giấy hạt mịn, giấy trắng E-Ink & nền tối
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.EINK_WHITE,
+                                color = Color(0xFFFFFFFF),
+                                label = "Trắng",
+                                labelInk = Color(0xFF000000),
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.EINK_WHITE,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_eink_white",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.EINK_WHITE) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.EINK_WHITE)
+                            )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.BOOK_BROWN,
                                 color = ReaderBrownPaper,
@@ -690,7 +729,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_brown",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.BOOK_BROWN) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.BOOK_BROWN)
                             )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.WARM_CREAM,
@@ -703,7 +742,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_cream",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.WARM_CREAM) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.WARM_CREAM)
                             )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.PURE_WHITE,
@@ -716,7 +755,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_white",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.PURE_WHITE) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.PURE_WHITE)
                             )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.DARK_NIGHT,
@@ -729,7 +768,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_dark",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.DARK_NIGHT) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.DARK_NIGHT)
                             )
                         }
 
@@ -749,7 +788,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_old_book",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.OLD_BOOK_PAPER) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.OLD_BOOK_PAPER)
                             )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.YELLOWED_BOOK_PAPER,
@@ -762,7 +801,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_yellowed_book",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.YELLOWED_BOOK_PAPER) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.YELLOWED_BOOK_PAPER)
                             )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.AGED_BOOK_PAPER,
@@ -775,7 +814,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_aged_book",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.AGED_BOOK_PAPER) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.AGED_BOOK_PAPER)
                             )
                         }
 
@@ -795,7 +834,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_mulberry_book",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MULBERRY_BOOK_PAPER)
                             )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.VINTAGE_FLORAL,
@@ -808,7 +847,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_vintage_floral",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.VINTAGE_FLORAL)
                             )
                             GeneralPaperSwatchCard(
                                 theme = ReaderPaperTheme.ANTIQUE_PARCHMENT,
@@ -821,8 +860,10 @@ fun LibraryReaderGeneralSettingsSheet(
                                 hardShadow = hardShadow,
                                 tag = "general_paper_antique_parchment",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.ANTIQUE_PARCHMENT)
                             )
+                        }
+                        }
                         }
                     }
 

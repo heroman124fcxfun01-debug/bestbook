@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.example.data.BookReadingStatus
 import com.example.data.LibraryBook
 import com.example.ui.screens.computeBookProgressPercent
 import com.example.ui.theme.IosBlue
@@ -148,6 +149,29 @@ enum class LibraryViewMode(
  * animated chevron arrow, and raised [Neo3DDropdownMenu] options list.
  */
 @Composable
+fun BookCompletedCheckBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(IosGreen)
+            .border(1.4.dp, Color.White, CircleShape)
+            .testTag("book_completed_badge"),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Check,
+            contentDescription = "Đã hoàn thành",
+            tint = Color.White,
+            modifier = Modifier.size(size * 0.66f)
+        )
+    }
+}
+
+@Composable
 fun <T> LibraryPillDropdownSelector(
     selectedLabel: String,
     options: List<T>,
@@ -157,7 +181,8 @@ fun <T> LibraryPillDropdownSelector(
     leadingIcon: ImageVector,
     testTagPrefix: String,
     modifier: Modifier = Modifier,
-    optionIcon: ((T) -> ImageVector)? = null
+    optionIcon: ((T) -> ImageVector)? = null,
+    fontScale: Float = 1f
 ) {
     var expanded by remember { mutableStateOf(false) }
     val filterInk = neoInkBorderColor()
@@ -181,7 +206,7 @@ fun <T> LibraryPillDropdownSelector(
             contentAlignment = Alignment.CenterStart,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .height(if (fontScale < 0.9f) 36.dp else 40.dp)
                 .testTag("${testTagPrefix}_pill_button")
         ) {
             Row(
@@ -198,7 +223,7 @@ fun <T> LibraryPillDropdownSelector(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(22.dp)
                             .clip(CircleShape)
                             .background(IosOrange.copy(alpha = 0.22f))
                             .border(1.1.dp, filterInk, CircleShape),
@@ -208,12 +233,12 @@ fun <T> LibraryPillDropdownSelector(
                             imageVector = leadingIcon,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(13.5.dp)
+                            modifier = Modifier.size(12.5.dp)
                         )
                     }
                     Text(
                         text = selectedLabel,
-                        fontSize = 12.5.sp,
+                        fontSize = (12.5f * fontScale).sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -227,7 +252,7 @@ fun <T> LibraryPillDropdownSelector(
 
                 Box(
                     modifier = Modifier
-                        .size(23.dp)
+                        .size(22.dp)
                         .clip(CircleShape)
                         .background(neoSecondaryPaperColor())
                         .border(1.1.dp, filterInk, CircleShape),
@@ -238,7 +263,7 @@ fun <T> LibraryPillDropdownSelector(
                         contentDescription = "Mở danh sách chọn",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(15.dp)
                             .rotate(chevronRotation)
                     )
                 }
@@ -249,7 +274,7 @@ fun <T> LibraryPillDropdownSelector(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             containerColor = neoPaperSurfaceColor(),
-            modifier = Modifier.widthIn(min = 230.dp)
+            modifier = Modifier.widthIn(min = 210.dp)
         ) {
             val dividerColor = filterInk.copy(alpha = 0.14f)
             options.forEachIndexed { idx, opt ->
@@ -271,12 +296,12 @@ fun <T> LibraryPillDropdownSelector(
                                         imageVector = optionIcon(opt),
                                         contentDescription = null,
                                         tint = if (isSelected) IosOrange else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size((17f * fontScale).coerceAtLeast(13f).dp)
                                     )
                                 }
                                 Text(
                                     text = optionLabel(opt),
-                                    fontSize = 13.sp,
+                                    fontSize = (13f * fontScale).sp,
                                     fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
@@ -287,7 +312,7 @@ fun <T> LibraryPillDropdownSelector(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(20.dp)
+                                        .size(18.dp)
                                         .clip(CircleShape)
                                         .background(IosOrange)
                                         .border(1.2.dp, filterInk, CircleShape),
@@ -297,7 +322,7 @@ fun <T> LibraryPillDropdownSelector(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = "Đang chọn",
                                         tint = NeoInkLight,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(12.dp)
                                     )
                                 }
                             }
@@ -618,6 +643,7 @@ fun LibraryBookGrid3ColumnView(
                             }
                         }
 
+                        val isCompleted = book.readingStatus == BookReadingStatus.COMPLETED
                         // Multi-select checkbox or compact overflow menu top-right
                         if (isMultiSelectMode) {
                             Checkbox(
@@ -632,7 +658,7 @@ fun LibraryBookGrid3ColumnView(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 4.dp, end = 6.dp)
+                                    .padding(top = 4.dp, end = if (isCompleted) 26.dp else 6.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -661,6 +687,14 @@ fun LibraryBookGrid3ColumnView(
                                     onExportClick = { onExportBook(book) },
                                     onAddToCollectionClick = { onAddToCollection(book) },
                                     onDeleteClick = { onDeleteBook(book.id) }
+                                )
+                            }
+                            if (isCompleted) {
+                                BookCompletedCheckBadge(
+                                    size = 18.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 4.dp, end = 5.dp)
                                 )
                             }
                         }
@@ -780,6 +814,7 @@ fun LibraryBookGrid2ColumnView(
                                 cornerRadius = 10.dp
                             )
 
+                            val isCompleted = book.readingStatus == BookReadingStatus.COMPLETED
                             if (isMultiSelectMode) {
                                 Checkbox(
                                     checked = isSelected,
@@ -793,7 +828,7 @@ fun LibraryBookGrid2ColumnView(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(top = 5.dp, end = 7.dp)
+                                        .padding(top = 5.dp, end = if (isCompleted) 28.dp else 7.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -822,6 +857,14 @@ fun LibraryBookGrid2ColumnView(
                                         onExportClick = { onExportBook(book) },
                                         onAddToCollectionClick = { onAddToCollection(book) },
                                         onDeleteClick = { onDeleteBook(book.id) }
+                                    )
+                                }
+                                if (isCompleted) {
+                                    BookCompletedCheckBadge(
+                                        size = 19.dp,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 5.dp, end = 6.dp)
                                     )
                                 }
                             }
@@ -1402,7 +1445,7 @@ fun LibraryBookshelf3DCarouselView(
                                     modifier = Modifier.fillMaxSize()
                                 )
 
-                                // Multi-select check indicator
+                                // Multi-select check indicator or Completed green checkmark top-right
                                 if (isMultiSelectMode) {
                                     Checkbox(
                                         checked = isSelected,
@@ -1411,6 +1454,13 @@ fun LibraryBookshelf3DCarouselView(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .padding(6.dp)
+                                    )
+                                } else if (book.readingStatus == BookReadingStatus.COMPLETED) {
+                                    BookCompletedCheckBadge(
+                                        size = 22.dp,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 8.dp, end = 8.dp)
                                     )
                                 }
                             }

@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookCollection
+import com.example.data.BookReadingStatus
 import com.example.data.LibraryBook
 import com.example.data.ReaderTranslationMode
 import com.example.ui.LibraryBookActionState
@@ -706,6 +707,196 @@ fun CreateCollectionDialog(
                         onClick = { onConfirm(name.trim()) },
                         modifier = Modifier.testTag("confirm_create_collection_button")
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RenameCollectionDialog(
+    currentName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(currentName) { mutableStateOf(currentName) }
+
+    IosFloatingDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Sửa tên bộ sưu tập",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(neoSecondaryPaperColor())
+                    .border(
+                        width = 1.5.dp,
+                        color = neoInkBorderColor(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (name.isEmpty()) {
+                    Text(
+                        text = "Nhập tên mới…",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                    )
+                }
+                BasicTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_collection_input")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Hủy", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f, fill = false).widthIn(min = 96.dp, max = 128.dp)) {
+                    IosPrimaryButton(
+                        text = "Lưu",
+                        height = 36.dp,
+                        enabled = name.trim().isNotEmpty(),
+                        onClick = { onConfirm(name.trim()) },
+                        modifier = Modifier.testTag("confirm_rename_collection_button")
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val COLLECTION_CARD_COLOR_PRESETS: List<Pair<String, Long?>> = listOf(
+    "Mặc định" to null,
+    "Kem ấm" to 0xFFFFF4DC,
+    "Hồng phấn" to 0xFFFFE4E6,
+    "Xanh bạc hà" to 0xFFDDF5EB,
+    "Xanh trời" to 0xFFDFEEFF,
+    "Tím oải hương" to 0xFFEDE4FF,
+    "Vàng bơ" to 0xFFFFF2C2,
+    "Cam đào" to 0xFFFFE5D0,
+    "Xanh ô liu" to 0xFFE6F0D8,
+    "Xám khói" to 0xFFE5E7EB,
+    "Xanh navy" to 0xFF23395B,
+    "Đỏ rượu" to 0xFF6B2737,
+    "Rừng thông" to 0xFF1F4E3D,
+    "Than chì" to 0xFF2C2C30
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CollectionColorPickerDialog(
+    collectionName: String,
+    currentColorArgb: Long?,
+    onSelectColor: (Long?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val inkBorder = neoInkBorderColor()
+    IosFloatingDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Đổi màu \"$collectionName\"",
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Chọn màu nền cho khung hiển thị bộ sưu tập:",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            LiquidDropletSelectionContainer(
+                selectedKey = currentColorArgb ?: -1L,
+                accentColor = IosOrange,
+                cornerRadius = 12.dp
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    COLLECTION_CARD_COLOR_PRESETS.forEach { (label, argb) ->
+                        val isSelected = currentColorArgb == argb
+                        val swatchColor = argb?.let { Color(it) } ?: neoPaperSurfaceColor()
+                        val isDarkSwatch = argb != null && (
+                            (((argb shr 16) and 0xFF) * 299 +
+                                ((argb shr 8) and 0xFF) * 587 +
+                                (argb and 0xFF) * 114) / 1000 < 140
+                        )
+                        Row(
+                            modifier = Modifier
+                                .liquidDropletOption(argb ?: -1L)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(swatchColor)
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.2.dp,
+                                    color = if (isSelected) IosOrange else inkBorder.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onSelectColor(argb) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("collection_color_${argb ?: "default"}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = if (isDarkSwatch) Color.White else NeoInkLight,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (isDarkSwatch) Color.White else if (argb != null) NeoInkLight else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Đóng", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -1866,7 +2057,8 @@ fun EditLibraryBookDialog(
         newGenre: String,
         selectedTemplate: BookCoverTemplate?,
         customCoverUri: Uri?,
-        coverAccentColor: Int?
+        coverAccentColor: Int?,
+        readingStatus: BookReadingStatus
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1877,6 +2069,7 @@ fun EditLibraryBookDialog(
     var titleText by remember(book.id) { mutableStateOf(book.title) }
     var authorText by remember(book.id) { mutableStateOf(book.author) }
     var genreText by remember(book.id) { mutableStateOf(book.genre) }
+    var selectedReadingStatus by remember(book.id) { mutableStateOf(book.readingStatus) }
     var selectedTemplate by remember(book.id) { mutableStateOf<BookCoverTemplate?>(null) }
     var selectedAccentColor by remember(book.id) { mutableStateOf<Int?>(null) }
     var showColorPickerPalette by remember(book.id) { mutableStateOf(false) }
@@ -2324,6 +2517,76 @@ fun EditLibraryBookDialog(
                 onValueChange = { genreText = it }
             )
 
+            // Trạng thái đọc (Đang đọc / Hoàn thành / Để sau) kèm hiệu ứng giọt nước trượt ngang
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = "Trạng thái đọc",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                LiquidDropletSelectionContainer(
+                    selectedKey = selectedReadingStatus,
+                    accentColor = if (selectedReadingStatus == BookReadingStatus.COMPLETED) {
+                        IosGreen
+                    } else {
+                        IosOrange
+                    },
+                    cornerRadius = 12.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(neoSecondaryPaperColor())
+                            .border(1.4.dp, inkBorder, RoundedCornerShape(12.dp))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        BookReadingStatus.entries.forEach { statusOpt ->
+                            val isSel = selectedReadingStatus == statusOpt
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .liquidDropletOption(statusOpt)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { selectedReadingStatus = statusOpt }
+                                    .testTag("edit_book_status_${statusOpt.storageKey}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                if (statusOpt == BookReadingStatus.COMPLETED && isSel) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = IosGreen,
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .padding(end = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = statusOpt.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (isSel && statusOpt == BookReadingStatus.COMPLETED) {
+                                        IosGreen
+                                    } else if (isSel) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(2.dp))
 
             Row(
@@ -2351,7 +2614,8 @@ fun EditLibraryBookDialog(
                                 genreText.trim(),
                                 selectedTemplate,
                                 pickedCoverUri,
-                                selectedAccentColor
+                                selectedAccentColor,
+                                selectedReadingStatus
                             )
                         },
                         modifier = Modifier.testTag("edit_book_save_button")

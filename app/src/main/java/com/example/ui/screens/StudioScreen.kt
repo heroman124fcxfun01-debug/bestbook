@@ -49,6 +49,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.example.ui.components.LiquidDropletSelectionContainer
 import com.example.ui.components.LiquidDropletSlider
 import com.example.ui.components.LiquidDropletSwitch
 import androidx.compose.runtime.Composable
@@ -624,6 +625,14 @@ fun StudioScreen(
                     )
                 }
 
+                val activeAmbientKey = readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
+                    ?: "builtin_${readerPrefs.ambientSound.storageKey}"
+                LiquidDropletSelectionContainer(
+                    selectedKey = activeAmbientKey,
+                    accentColor = IosBlue,
+                    cornerRadius = 11.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     AmbientSoundTrack.entries.forEach { track ->
                         val selected = readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
@@ -640,6 +649,7 @@ fun StudioScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .liquidDropletOption("builtin_${track.storageKey}")
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) IosBlue.copy(alpha = 0.12f) else trayBg)
                                 .border(
@@ -713,6 +723,7 @@ fun StudioScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .liquidDropletOption(customTrack.id)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) IosBlue.copy(alpha = 0.12f) else trayBg)
                                 .border(
@@ -866,6 +877,7 @@ fun StudioScreen(
                             )
                         }
                     }
+                }
                 }
 
                 if (readerPrefs.isAnyAmbientActive) {

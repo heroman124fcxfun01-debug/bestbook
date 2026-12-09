@@ -1389,6 +1389,14 @@ fun ReaderAudioSettingsSheetContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val tracks = AmbientSoundTrack.entries
+                    val activeAmbientKey = readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
+                        ?: "builtin_${readerPrefs.ambientSound.storageKey}"
+                    LiquidDropletSelectionContainer(
+                        selectedKey = activeAmbientKey,
+                        accentColor = IosBlue,
+                        cornerRadius = 11.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         tracks.forEach { track ->
                             val selected = readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
@@ -1405,6 +1413,7 @@ fun ReaderAudioSettingsSheetContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .liquidDropletOption("builtin_${track.storageKey}")
                                     .clip(RoundedCornerShape(11.dp))
                                     .background(if (selected) IosBlue.copy(alpha = 0.12f) else cardBg)
                                     .border(
@@ -1470,6 +1479,7 @@ fun ReaderAudioSettingsSheetContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .liquidDropletOption(customTrack.id)
                                     .clip(RoundedCornerShape(11.dp))
                                     .background(if (selected) IosBlue.copy(alpha = 0.12f) else cardBg)
                                     .border(
@@ -1582,6 +1592,7 @@ fun ReaderAudioSettingsSheetContent(
                                 )
                             }
                         }
+                    }
                     }
 
                     AnimatedVisibility(visible = readerPrefs.isAnyAmbientActive) {

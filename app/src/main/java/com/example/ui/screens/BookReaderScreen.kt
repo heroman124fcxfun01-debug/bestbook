@@ -211,6 +211,7 @@ import com.example.ui.components.ComicImageReaderView
 import com.example.ui.components.DepthAntiquePaperSwatchBackdrop
 import com.example.ui.components.FakeBoldNativeParagraphText
 import com.example.ui.components.Ios3DCircleIconButton
+import com.example.ui.components.LiquidDropletSelectionContainer
 import com.example.ui.components.LiquidDropletSlider
 import com.example.ui.components.NativePdfReaderView
 import com.example.ui.components.Neo3DDropdownMenu
@@ -551,6 +552,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.BOOK_BROWN -> ReaderBrownPaper
         ReaderPaperTheme.WARM_CREAM -> ReaderCreamPaper
         ReaderPaperTheme.PURE_WHITE -> ReaderWhitePaper
+        ReaderPaperTheme.EINK_WHITE -> Color(0xFFFFFFFF)
         ReaderPaperTheme.DARK_NIGHT -> ReaderDarkPaper
         ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFFDFD2B8)
         ReaderPaperTheme.OLD_BOOK_PAPER -> Color(0xFFE2D3B8)
@@ -559,7 +561,11 @@ fun BookReaderScreen(
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFF2EBDC)
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFDDC397)
     }
-    val inkColor = if (isDarkReaderPaper) ReaderDarkInk else ReaderPaperTextureCache.DeepEspressoInk
+    val inkColor = when {
+        isDarkReaderPaper -> ReaderDarkInk
+        readerPrefs.paperTheme == ReaderPaperTheme.EINK_WHITE -> Color(0xFF000000)
+        else -> ReaderPaperTextureCache.DeepEspressoInk
+    }
     val subtleInk = inkColor.copy(alpha = 0.56f)
     val subtleSurface = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.CLASSIC_SAMPLE -> Color(0xFFE4D8C1)
@@ -567,6 +573,7 @@ fun BookReaderScreen(
         ReaderPaperTheme.BOOK_BROWN -> Color(0xFFE2D5B9)
         ReaderPaperTheme.WARM_CREAM -> Color(0xFFEBE0C8)
         ReaderPaperTheme.PURE_WHITE -> Color(0xFFEDE8DC)
+        ReaderPaperTheme.EINK_WHITE -> Color(0xFFF4F4F4)
         ReaderPaperTheme.DARK_NIGHT -> Color(0xFF1F1F23)
         ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFFD6C7AA)
         ReaderPaperTheme.OLD_BOOK_PAPER -> Color(0xFFD7C5A5)
@@ -1074,11 +1081,17 @@ fun BookReaderScreen(
                                     ReaderMediaToken.parseImageParagraph(paragraph)
                                 }
                                 if (imageEntry != null) {
+                                    val isCoverHero = readerState.currentChapterIndex == 0 && index == 0
                                     ReaderInlineImageCard(
                                         entry = imageEntry,
                                         inkColor = inkColor,
                                         fontFamily = activeFontFamily,
-                                        onOpenZoom = { zoomedImageEntry = it }
+                                        onOpenZoom = { zoomedImageEntry = it },
+                                        maxHeightDp = if (isCoverHero) {
+                                            (viewportHeightDp * 0.78f).coerceAtLeast(380f).dp
+                                        } else {
+                                            440.dp
+                                        }
                                     )
                                 } else {
                                     val isSpeakingThis = speakingParagraphIndex == index &&
@@ -1312,6 +1325,11 @@ fun BookReaderScreen(
                                 viStyleWithIndent = viStyleWithIndent,
                                 viStyleNoIndent = viStyleNoIndent
                             )
+                            val coverHeroHeightPx = if (readerState.currentChapterIndex == 0) {
+                                (availableContentHeightPx * 0.72f).toInt().coerceAtLeast(imageBlockHeightPx)
+                            } else {
+                                imageBlockHeightPx
+                            }
                             ReaderLinePaginator.paginate(
                                 paragraphs = readerState.paragraphs,
                                 measurer = lineMeasurer,
@@ -1321,7 +1339,8 @@ fun BookReaderScreen(
                                 imageBlockHeightPx = imageBlockHeightPx,
                                 bilingualInnerGapPx = with(densityLocal) { 8.dp.toPx().toInt() },
                                 translationMode = readerPrefs.translationMode,
-                                translatedParagraphs = readerState.translatedParagraphs
+                                translatedParagraphs = readerState.translatedParagraphs,
+                                firstImageBlockHeightPx = coverHeroHeightPx
                             )
                         }
 
@@ -1679,7 +1698,12 @@ fun BookReaderScreen(
                                             ),
                                         verticalArrangement = Arrangement.spacedBy(paragraphGapDp)
                                     ) {
-                                        if (renderedPage.isFirstPageOfChapter) {
+                                        val isCoverPageWithHeroImage = readerState.currentChapterIndex == 0 &&
+                                            pageIdx == 0 &&
+                                            renderedPage.slices.count { ReaderMediaToken.isImageParagraph(it.text) } == 1
+                                        val isPureCoverImageOnly = isCoverPageWithHeroImage && renderedPage.slices.size == 1
+
+                                        if (renderedPage.isFirstPageOfChapter && !isPureCoverImageOnly) {
                                             Text(
                                                 text = chapterHeaderTitleText,
                                                 fontSize = (fontSize + 2.5f).coerceAtMost(40f).sp,
@@ -1708,7 +1732,15 @@ fun BookReaderScreen(
                                                     inkColor = inkColor,
                                                     fontFamily = activeFontFamily,
                                                     onOpenZoom = { zoomedImageEntry = it },
-                                                    maxHeightDp = maxImageHeightDp
+                                                    maxHeightDp = maxImageHeightDp,
+                                                    fillAvailableHeight = isCoverPageWithHeroImage,
+                                                    modifier = if (isCoverPageWithHeroImage) {
+                                                        Modifier
+                                                            .fillMaxWidth()
+                                                            .weight(1f)
+                                                    } else {
+                                                        Modifier.fillMaxWidth()
+                                                    }
                                                 )
                                             } else {
                                                 val isSpeakingThis = speakingParagraphIndex == slice.paragraphIndex &&
@@ -1804,6 +1836,7 @@ fun BookReaderScreen(
                                         triggerSwipeChapterTurn(+1, landOnLastPage = false)
                                     },
                                     onTapCenter = ::toggleCenterChrome,
+                                    chapterKey = "${readerState.currentChapterIndex}_${readerState.chapterLoadNonce}",
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f)
@@ -2390,7 +2423,7 @@ fun BookReaderScreen(
             }
         }
 
-        // 2c-top-right. Góc trên bên phải: Icon Tìm kiếm trong sách (Liquid Glass giọt nước bẹt khi bấm)
+        // 2c-top-right. Góc trên bên phải: Icon Tìm kiếm trong sách + Dấu trang (Bookmark) ngay bên dưới
         AnimatedVisibility(
             visible = isControlsVisible || showAppearancePopover || showTopTranslatePopover || showReaderSearchOverlay,
             enter = slideInVertically(
@@ -2406,27 +2439,72 @@ fun BookReaderScreen(
                 .statusBarsPadding()
                 .padding(end = 10.dp, top = 10.dp)
         ) {
-            ReaderWaterDropletButton(
-                onClick = {
-                    val opening = !showReaderSearchOverlay
-                    showReaderSearchOverlay = opening
-                    if (opening) {
-                        showTopTranslatePopover = false
-                        showAppearancePopover = false
-                        isRightSettingsMenuExpanded = false
-                    }
-                },
-                isDarkReaderPaper = isDarkReaderPaper,
-                size = compactDropletSize,
-                accentColor = if (showReaderSearchOverlay) IosBlue else null,
-                modifier = Modifier.testTag("reader_top_search_button")
+            val topCurParaIdx = currentVisibleParagraphIndex()
+            val topCurParaRaw = readerState.paragraphs.getOrNull(topCurParaIdx).orEmpty()
+            val topCurParaExcerpt = if (ReaderMediaToken.isImageParagraph(topCurParaRaw)) {
+                "Hình minh họa trong ${readerState.currentChapterTitle.ifBlank { "chương ${readerState.currentChapterIndex + 1}" }}"
+            } else {
+                topCurParaRaw
+            }
+            val isTopCurrentBookmarked = readerState.bookmarks.any {
+                it.chapterIndex == readerState.currentChapterIndex && it.paragraphIndex == topCurParaIdx
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Tìm kiếm trong sách",
-                    tint = if (showReaderSearchOverlay) IosBlue else dropletIconTint,
-                    modifier = Modifier.size(22.dp)
-                )
+                ReaderWaterDropletButton(
+                    onClick = {
+                        val opening = !showReaderSearchOverlay
+                        showReaderSearchOverlay = opening
+                        if (opening) {
+                            showTopTranslatePopover = false
+                            showAppearancePopover = false
+                            isRightSettingsMenuExpanded = false
+                        }
+                    },
+                    isDarkReaderPaper = isDarkReaderPaper,
+                    size = compactDropletSize,
+                    accentColor = if (showReaderSearchOverlay) IosBlue else null,
+                    modifier = Modifier.testTag("reader_top_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Tìm kiếm trong sách",
+                        tint = if (showReaderSearchOverlay) IosBlue else dropletIconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // Nút Dấu trang (Bookmark) đặt ngay bên dưới nút Tìm kiếm
+                AnimatedVisibility(
+                    visible = !showReaderSearchOverlay,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(110))
+                ) {
+                    ReaderWaterDropletButton(
+                        onClick = {
+                            onToggleBookmark(
+                                readerState.currentChapterIndex,
+                                readerState.currentChapterTitle.ifBlank { "Chương ${readerState.currentChapterIndex + 1}" },
+                                topCurParaIdx,
+                                topCurParaExcerpt
+                            )
+                        },
+                        isDarkReaderPaper = isDarkReaderPaper,
+                        size = compactDropletSize,
+                        accentColor = if (isTopCurrentBookmarked) IosOrange else null,
+                        modifier = Modifier.testTag("reader_top_bookmark_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isTopCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            contentDescription = if (isTopCurrentBookmarked) "Bỏ dấu trang" else "Đánh dấu trang",
+                            tint = if (isTopCurrentBookmarked) IosOrange else dropletIconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -4798,17 +4876,22 @@ private fun IosReaderAppearancePopover(
                             .border(1.2.dp, inkBorder, fontTrayShape)
                             .nestedScroll(fontListScrollLock)
                     ) {
-                        LazyColumn(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 216.dp)
-                                .testTag("reader_font_scroll_list"),
-                            contentPadding = PaddingValues(vertical = 4.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 4.dp)
+                                .testTag("reader_font_scroll_list")
                         ) {
-                            itemsIndexed(
-                                items = allFontOptions,
-                                key = { _, opt -> opt.id }
-                            ) { idx, fontOpt ->
+                            LiquidDropletSelectionContainer(
+                                selectedKey = prefs.fontId,
+                                accentColor = IosBlue,
+                                cornerRadius = 10.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                            allFontOptions.forEachIndexed { idx, fontOpt ->
                                 val selected = prefs.fontId == fontOpt.id
                                 val itemFamily = remember(fontOpt.id, customFonts) {
                                     ReaderFontRegistry.resolveFontFamily(fontOpt.id, customFonts)
@@ -4816,6 +4899,7 @@ private fun IosReaderAppearancePopover(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .liquidDropletOption(fontOpt.id)
                                         .clickable {
                                             onSelectFont(fontOpt.id)
                                         }
@@ -4864,6 +4948,8 @@ private fun IosReaderAppearancePopover(
                                     )
                                 }
                             }
+                            }
+                            }
                         }
                     }
                 }
@@ -4880,6 +4966,12 @@ private fun IosReaderAppearancePopover(
                     fontWeight = FontWeight.Bold,
                     color = primaryInk
                 )
+                LiquidDropletSelectionContainer(
+                    selectedKey = prefs.fontWeight,
+                    accentColor = IosBlue,
+                    cornerRadius = 10.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -4900,6 +4992,7 @@ private fun IosReaderAppearancePopover(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(39.dp)
+                                .liquidDropletOption(weightOpt)
                                 .testTag("reader_font_weight_${weightOpt.storageKey}")
                         ) {
                             Column(
@@ -4931,6 +5024,7 @@ private fun IosReaderAppearancePopover(
                             }
                         }
                     }
+                }
                 }
             }
 
@@ -5187,6 +5281,12 @@ private fun IosReaderAppearancePopover(
                     fontWeight = FontWeight.Bold,
                     color = primaryInk
                 )
+                LiquidDropletSelectionContainer(
+                    selectedKey = prefs.scrollDirection,
+                    accentColor = IosBlue,
+                    cornerRadius = 16.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -5205,6 +5305,7 @@ private fun IosReaderAppearancePopover(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(33.dp)
+                                .liquidDropletOption(dir)
                                 .testTag("reader_scroll_${dir.storageKey}")
                         ) {
                             Text(
@@ -5217,6 +5318,7 @@ private fun IosReaderAppearancePopover(
                         }
                     }
                 }
+                }
 
                 if (prefs.scrollDirection == ReaderScrollDirection.HORIZONTAL) {
                     Text(
@@ -5227,6 +5329,12 @@ private fun IosReaderAppearancePopover(
                         modifier = Modifier.padding(top = 2.dp)
                     )
                     val effectRows = HorizontalPageEffect.entries.chunked(2)
+                    LiquidDropletSelectionContainer(
+                        selectedKey = prefs.horizontalPageEffect,
+                        accentColor = IosBlue,
+                        cornerRadius = 15.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         effectRows.forEach { rowEffects ->
                             Row(
@@ -5255,6 +5363,7 @@ private fun IosReaderAppearancePopover(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(30.dp)
+                                            .liquidDropletOption(effect)
                                             .testTag("popover_horizontal_effect_${effect.storageKey}")
                                     ) {
                                         Text(
@@ -5269,6 +5378,7 @@ private fun IosReaderAppearancePopover(
                                 }
                             }
                         }
+                    }
                     }
 
                     // Thanh trượt Tốc độ lật trang + nút Đặt lại
@@ -5500,11 +5610,29 @@ private fun IosReaderAppearancePopover(
                     onOverlayDarkChange = onSetCustomPaperBgOverlayDark
                 )
 
+                LiquidDropletSelectionContainer(
+                    selectedKey = prefs.paperTheme,
+                    accentColor = IosBlue,
+                    cornerRadius = 10.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.EINK_WHITE,
+                        color = Color(0xFFFFFFFF),
+                        label = "Trắng",
+                        labelInk = Color(0xFF000000),
+                        selected = prefs.paperTheme == ReaderPaperTheme.EINK_WHITE,
+                        contentDescription = "Nền giấy trắng E-Ink",
+                        tag = "paper_theme_eink_white",
+                        onClick = { onSelectTheme(ReaderPaperTheme.EINK_WHITE) },
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.EINK_WHITE)
+                    )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.BOOK_BROWN,
                         color = ReaderBrownPaper,
@@ -5514,7 +5642,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền cổ điển",
                         tag = "paper_theme_brown",
                         onClick = { onSelectTheme(ReaderPaperTheme.BOOK_BROWN) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.BOOK_BROWN)
                     )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.WARM_CREAM,
@@ -5525,7 +5653,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền vàng ấm",
                         tag = "paper_theme_cream",
                         onClick = { onSelectTheme(ReaderPaperTheme.WARM_CREAM) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.WARM_CREAM)
                     )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.PURE_WHITE,
@@ -5536,7 +5664,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền ngà sáng",
                         tag = "paper_theme_white",
                         onClick = { onSelectTheme(ReaderPaperTheme.PURE_WHITE) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.PURE_WHITE)
                     )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.DARK_NIGHT,
@@ -5547,7 +5675,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Chế độ nền tối",
                         tag = "paper_theme_dark",
                         onClick = { onSelectTheme(ReaderPaperTheme.DARK_NIGHT) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.DARK_NIGHT)
                     )
                 }
 
@@ -5566,7 +5694,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền chất liệu giấy cũ",
                         tag = "paper_theme_old_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.OLD_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.OLD_BOOK_PAPER)
                     )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.YELLOWED_BOOK_PAPER,
@@ -5577,7 +5705,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền chất liệu ngả vàng",
                         tag = "paper_theme_yellowed_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.YELLOWED_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.YELLOWED_BOOK_PAPER)
                     )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.AGED_BOOK_PAPER,
@@ -5588,7 +5716,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền chất liệu sách tuổi",
                         tag = "paper_theme_aged_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.AGED_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.AGED_BOOK_PAPER)
                     )
                 }
 
@@ -5606,7 +5734,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền chất liệu giấy dâu tằm",
                         tag = "paper_theme_mulberry_book",
                         onClick = { onSelectTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MULBERRY_BOOK_PAPER)
                     )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.VINTAGE_FLORAL,
@@ -5617,7 +5745,7 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền chất liệu kem cổ",
                         tag = "paper_theme_vintage_floral",
                         onClick = { onSelectTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.VINTAGE_FLORAL)
                     )
                     PaperSwatchSquareCard(
                         theme = ReaderPaperTheme.ANTIQUE_PARCHMENT,
@@ -5628,8 +5756,10 @@ private fun IosReaderAppearancePopover(
                         contentDescription = "Nền chất liệu sách cổ",
                         tag = "paper_theme_antique_parchment",
                         onClick = { onSelectTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.ANTIQUE_PARCHMENT)
                     )
+                }
+                }
                 }
             }
         }

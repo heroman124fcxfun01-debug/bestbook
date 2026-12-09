@@ -19,8 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -534,37 +534,45 @@ fun VieNeuVoiceLibraryContent(
                 }
             }
         } else {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 440.dp)
-                    .testTag("vieneu_library_voice_list"),
-                horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 4.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 4.dp)
+                    .testTag("vieneu_library_voice_list")
             ) {
-                items(
-                    items = filteredVoices,
-                    key = { "${it.isCustom}_${it.name}" }
-                ) { voice ->
-                    val selected = voice.name == selectedVoiceName
-                    val rowPreviewTag = "library_preview_${voice.name}"
-                    val isPreviewingThis = activePreviewTag == rowPreviewTag
-
-                    NeoBrutalistPressBox(
-                        onClick = { onSelectVoice(voice.name) },
-                        cornerRadius = 18.dp,
-                        shadowOffset = if (selected) 2.dp else 1.5.dp,
-                        pressDepth = 1.dp,
-                        borderWidth = if (selected) 1.6.dp else 1.2.dp,
-                        containerColor = if (selected) selectedBg else itemBg,
-                        borderColor = if (selected) IosBlue else borderCol,
-                        shadowColor = shadowCol,
-                        contentAlignment = Alignment.CenterStart,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vieneu_library_voice_item_${voice.name}")
+                LiquidDropletSelectionContainer(
+                    selectedKey = selectedVoiceName,
+                    accentColor = IosBlue,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        filteredVoices.forEach { voice ->
+                            val selected = voice.name == selectedVoiceName
+                            val rowPreviewTag = "library_preview_${voice.name}"
+                            val isPreviewingThis = activePreviewTag == rowPreviewTag
+
+                            NeoBrutalistPressBox(
+                                onClick = { onSelectVoice(voice.name) },
+                                cornerRadius = 18.dp,
+                                shadowOffset = if (selected) 2.dp else 1.5.dp,
+                                pressDepth = 1.dp,
+                                borderWidth = if (selected) 1.6.dp else 1.2.dp,
+                                containerColor = if (selected) selectedBg else itemBg,
+                                borderColor = if (selected) IosBlue else borderCol,
+                                shadowColor = shadowCol,
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .liquidDropletOption(voice.name)
+                                    .testTag("vieneu_library_voice_item_${voice.name}")
+                            ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -703,6 +711,8 @@ fun VieNeuVoiceLibraryContent(
                     }
                 }
             }
+        }
+        }
         }
 
         Spacer(modifier = Modifier.height(2.dp))

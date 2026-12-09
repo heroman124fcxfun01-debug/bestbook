@@ -193,6 +193,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        runCatching { BookAudioPlaybackService.setAmbientPreview(applicationContext, false) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -274,6 +279,9 @@ private fun EpubCleanNavHost(
     val libraryBooks by libraryViewModel.books.collectAsStateWithLifecycle()
     val libraryBookSizesBytes by libraryViewModel.bookSizesBytes.collectAsStateWithLifecycle()
     val libraryCollections by libraryViewModel.collections.collectAsStateWithLifecycle()
+    val libraryAudiobooks by libraryViewModel.audiobooks.collectAsStateWithLifecycle()
+    val isImportingAudiobook by libraryViewModel.isImportingAudiobook.collectAsStateWithLifecycle()
+    val externalAudiobookState by libraryViewModel.externalAudiobookState.collectAsStateWithLifecycle()
     val isImportingLibraryBook by libraryViewModel.isImporting.collectAsStateWithLifecycle()
     val libraryImportFlowState by libraryViewModel.importFlowState.collectAsStateWithLifecycle()
     val libraryBookActionState by libraryViewModel.bookActionState.collectAsStateWithLifecycle()
@@ -393,6 +401,16 @@ private fun EpubCleanNavHost(
         onResult = { uri ->
             if (uri != null) {
                 libraryViewModel.importCustomFont(uri)
+            }
+        }
+    )
+
+    // Zero-permission SAF multi-audio picker for external Audiobooks ("Sách nói")
+    val audiobookImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                libraryViewModel.importExternalAudiobooks(uris)
             }
         }
     )
@@ -1009,6 +1027,12 @@ private fun EpubCleanNavHost(
                             onDeleteBook = { bookId -> libraryViewModel.deleteBook(bookId) },
                             onDeleteBooks = { ids -> libraryViewModel.deleteBooks(ids) },
                             onCreateCollection = { name -> libraryViewModel.createCollection(name) },
+                            onRenameCollection = { colId, newName ->
+                                libraryViewModel.renameCollection(colId, newName)
+                            },
+                            onUpdateCollectionColor = { colId, colorArgb ->
+                                libraryViewModel.updateCollectionColor(colId, colorArgb)
+                            },
                             onSetCollectionBooks = { colId, bookIds ->
                                 libraryViewModel.setCollectionBooks(colId, bookIds)
                             },
@@ -1016,6 +1040,22 @@ private fun EpubCleanNavHost(
                                 libraryViewModel.addBookToCollection(colId, bookId)
                             },
                             onDeleteCollection = { colId -> libraryViewModel.deleteCollection(colId) },
+                            audiobooks = libraryAudiobooks,
+                            isImportingAudiobook = isImportingAudiobook,
+                            externalAudiobookState = externalAudiobookState,
+                            onImportAudiobooksClick = {
+                                audiobookImportLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onPlayOrToggleAudiobook = { item ->
+                                libraryViewModel.playOrToggleAudiobook(item)
+                            },
+                            onStopAudiobook = { libraryViewModel.stopAudiobook() },
+                            onSeekAudiobookBy = { deltaMs -> libraryViewModel.seekAudiobookBy(deltaMs) },
+                            onSetAudiobookSpeed = { speed -> libraryViewModel.setAudiobookSpeed(speed) },
+                            onRenameAudiobook = { id, newTitle ->
+                                libraryViewModel.renameAudiobook(id, newTitle)
+                            },
+                            onDeleteAudiobook = { id -> libraryViewModel.deleteAudiobook(id) },
                             bookActionState = libraryBookActionState,
                             pickedEditCoverUri = pickedLibraryEditCoverUri,
                             onPickEditCoverFromGallery = {
@@ -1024,7 +1064,7 @@ private fun EpubCleanNavHost(
                                 )
                             },
                             onClearPickedEditCoverUri = { pickedLibraryEditCoverUri = null },
-                            onSaveBookEdit = { bookId, title, author, genre, template, customCoverUri, coverAccentColor ->
+                            onSaveBookEdit = { bookId, title, author, genre, template, customCoverUri, coverAccentColor, readingStatus ->
                                 libraryViewModel.updateBookMetadataAndCover(
                                     bookId = bookId,
                                     newTitle = title,
@@ -1032,7 +1072,8 @@ private fun EpubCleanNavHost(
                                     newGenre = genre,
                                     selectedTemplate = template,
                                     customCoverUri = customCoverUri,
-                                    coverAccentColor = coverAccentColor
+                                    coverAccentColor = coverAccentColor,
+                                    readingStatus = readingStatus
                                 )
                                 pickedLibraryEditCoverUri = null
                             },

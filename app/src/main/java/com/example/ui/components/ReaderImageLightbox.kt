@@ -134,7 +134,8 @@ fun ReaderInlineImageCard(
     fontFamily: FontFamily,
     onOpenZoom: (ReaderMediaToken.ImageEntry) -> Unit,
     modifier: Modifier = Modifier,
-    maxHeightDp: Dp = 440.dp
+    maxHeightDp: Dp = 440.dp,
+    fillAvailableHeight: Boolean = false
 ) {
     val initialState = remember(entry.absolutePath) {
         ReaderImageCache.getCachedBitmap(entry.absolutePath, maxEdgePx = 1400)
@@ -163,25 +164,40 @@ fun ReaderInlineImageCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .padding(vertical = if (fillAvailableHeight) 4.dp else 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, inkColor.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
-                .background(Color.White.copy(alpha = 0.94f))
-                .testTag("reader_inline_image")
+            modifier = if (fillAvailableHeight) {
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, inkColor.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.96f))
+                    .testTag("reader_inline_image")
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, inkColor.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.94f))
+                    .testTag("reader_inline_image")
+            },
+            contentAlignment = Alignment.Center
         ) {
             Image(
                 bitmap = bmp,
                 contentDescription = entry.caption.ifBlank { "Hình minh họa trong sách" },
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeightDp)
-                    .aspectRatio(aspectRatio, matchHeightConstraintsFirst = false)
+                modifier = if (fillAvailableHeight) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxHeightDp)
+                        .aspectRatio(aspectRatio, matchHeightConstraintsFirst = false)
+                }
             )
 
             // Dedicated compact corner zoom icon button: ONLY tapping this button opens full-screen zoom.

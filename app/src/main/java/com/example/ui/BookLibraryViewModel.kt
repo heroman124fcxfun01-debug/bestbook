@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.DetectedCharacter
+import com.example.audio.ExternalAudiobookPlaybackState
+import com.example.audio.ExternalAudiobookPlayer
 import com.example.audio.vieneu.VieNeuAudioDecoder
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuTurboModelManager
@@ -14,9 +16,11 @@ import com.example.audio.vieneu.VieNeuVoiceCloner
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.data.BookCollection
 import com.example.data.BookIllustrationItem
+import com.example.data.BookReadingStatus
 import com.example.data.BookVoiceCastingConfig
 import com.example.data.CustomAmbientTrack
 import com.example.data.CustomImportedFont
+import com.example.data.ExternalAudiobookItem
 import com.example.data.HorizontalPageEffect
 import com.example.data.LibraryBook
 import com.example.data.LibraryChapterMeta
@@ -276,6 +280,14 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private val _collections = MutableStateFlow<List<BookCollection>>(emptyList())
     val collections: StateFlow<List<BookCollection>> = _collections.asStateFlow()
 
+    private val _audiobooks = MutableStateFlow<List<ExternalAudiobookItem>>(emptyList())
+    val audiobooks: StateFlow<List<ExternalAudiobookItem>> = _audiobooks.asStateFlow()
+
+    private val _isImportingAudiobook = MutableStateFlow(false)
+    val isImportingAudiobook: StateFlow<Boolean> = _isImportingAudiobook.asStateFlow()
+
+    val externalAudiobookState: StateFlow<ExternalAudiobookPlaybackState> = ExternalAudiobookPlayer.state
+
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
@@ -354,6 +366,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 libraryManager.ensureSampleBookSeeded()
                 val (loadedBooks, loadedCollections) = libraryManager.loadLibraryIndex()
+                val loadedAudiobooks = libraryManager.loadExternalAudiobooks()
                 val loadedFonts = libraryManager.loadCustomImportedFonts()
                 val loadedCustomAmbient = libraryManager.loadCustomAmbientTracks()
                 val reloadedReaderPrefs = libraryManager.getReaderPreferences()
@@ -364,6 +377,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 _books.value = loadedBooks
                 _bookSizesBytes.value = sizesMap
                 _collections.value = loadedCollections
+                _audiobooks.value = loadedAudiobooks
                 _customFonts.value = loadedFonts
                 _customAmbientTracks.value = loadedCustomAmbient
                 _readerPrefs.value = reloadedReaderPrefs
@@ -434,9 +448,90 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun renameCollection(collectionId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _collections.value = libraryManager.renameCollection(collectionId, clean)
+            _statusMessage.value = "Đã đổi tên bộ sưu tập"
+        }
+    }
+
+    fun updateCollectionColor(collectionId: String, colorArgb: Long?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _collections.value = libraryManager.updateCollectionColor(collectionId, colorArgb)
+            _statusMessage.value = "Đã đổi màu bộ sưu tập"
+        }
+    }
+
     fun deleteCollection(collectionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             _collections.value = libraryManager.deleteCollection(collectionId)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // External Audiobooks ("Sách nói") Import & Playback Controls
+    // -------------------------------------------------------------------------
+
+    fun importExternalAudiobooks(uris: List<Uri>) {
+        if (uris.isEmpty() || _isImportingAudiobook.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isImportingAudiobook.value = true
+            val appCtx = getApplication<Application>()
+            var importedCount = 0
+            var lastErr: String? = null
+            for (uri in uris) {
+                libraryManager.importExternalAudiobookFromUri(appCtx, uri)
+                    .onSuccess { importedCount++ }
+                    .onFailure { lastErr = it.localizedMessage }
+            }
+            _audiobooks.value = libraryManager.loadExternalAudiobooks()
+            _isImportingAudiobook.value = false
+            _statusMessage.value = when {
+                importedCount > 0 -> "Đã thêm $importedCount tệp sách nói vào thư viện"
+                !lastErr.isNullOrBlank() -> "Không thêm được sách nói: $lastErr"
+                else -> "Không thể nhập tệp âm thanh đã chọn"
+            }
+        }
+    }
+
+    fun playOrToggleAudiobook(item: ExternalAudiobookItem) {
+        val appCtx = getApplication<Application>()
+        ExternalAudiobookPlayer.playOrToggle(appCtx, item, libraryManager)
+    }
+
+    fun stopAudiobook() {
+        val appCtx = getApplication<Application>()
+        ExternalAudiobookPlayer.stop(appCtx)
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobooks.value = libraryManager.loadExternalAudiobooks()
+        }
+    }
+
+    fun seekAudiobookBy(deltaMs: Long) {
+        ExternalAudiobookPlayer.seekBy(deltaMs)
+    }
+
+    fun setAudiobookSpeed(speed: Float) {
+        ExternalAudiobookPlayer.setSpeed(speed)
+    }
+
+    fun renameAudiobook(id: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobooks.value = libraryManager.renameExternalAudiobook(id, clean)
+            _statusMessage.value = "Đã đổi tên sách nói"
+        }
+    }
+
+    fun deleteAudiobook(id: String) {
+        val appCtx = getApplication<Application>()
+        ExternalAudiobookPlayer.onAudiobookDeleted(appCtx, id)
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobooks.value = libraryManager.deleteExternalAudiobook(id)
+            _statusMessage.value = "Đã xóa sách nói"
         }
     }
 
@@ -451,7 +546,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         newGenre: String,
         selectedTemplate: BookCoverTemplate?,
         customCoverUri: Uri?,
-        coverAccentColor: Int? = null
+        coverAccentColor: Int? = null,
+        readingStatus: BookReadingStatus? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val appCtx = getApplication<Application>()
@@ -496,7 +592,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     newAuthor = newAuthor,
                     newGenre = newGenre,
                     generatedCoverBitmap = generatedBitmap,
-                    customCoverUri = if (selectedTemplate == null) customCoverUri else null
+                    customCoverUri = if (selectedTemplate == null) customCoverUri else null,
+                    readingStatus = readingStatus
                 )
                 _books.value = updatedBooks
                 if (updatedBook != null && _readerState.value.book?.id == bookId) {

@@ -85,13 +85,19 @@ fun ReaderWaterDropletButton(
                 val radius = this.size.minDimension / 2f
                 val center = Offset(this.size.width / 2f, this.size.height / 2f)
 
-                // 1. Bóng khúc xạ mềm phía dưới giọt nước (tạo cảm giác giọt nước nổi lên trên trang giấy)
+                // 1. Bóng khúc xạ mềm + bóng nổi khối sắc nét nhẹ (đồng bộ phong cách nổi khối toàn app)
+                val hardOffsetCenter = Offset(center.x + 1.8.dp.toPx(), center.y + 2.8.dp.toPx())
+                drawCircle(
+                    color = if (isDarkReaderPaper) Color(0x52000000) else Color(0x2E1C1917),
+                    radius = radius,
+                    center = hardOffsetCenter
+                )
                 val dropShadowCenter = Offset(center.x + 1.5.dp.toPx(), center.y + 4.dp.toPx())
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to if (isDarkReaderPaper) Color(0x52000000) else Color(0x2A23180C),
-                            0.72f to if (isDarkReaderPaper) Color(0x2E000000) else Color(0x1623180C),
+                            0.0f to if (isDarkReaderPaper) Color(0x48000000) else Color(0x2223180C),
+                            0.72f to if (isDarkReaderPaper) Color(0x28000000) else Color(0x1223180C),
                             1.0f to Color.Transparent
                         ),
                         center = dropShadowCenter,
@@ -210,6 +216,20 @@ fun ReaderWaterDropletButton(
                     center = center,
                     style = Stroke(width = strokeWidth)
                 )
+                // 8. Nét viền mực nổi khối mảnh bên ngoài giúp giọt nước hòa quyện với giao diện nổi khối chung
+                val neoRimWidth = 1.15.dp.toPx()
+                drawCircle(
+                    color = if (accentColor != null) {
+                        accentColor.copy(alpha = 0.52f)
+                    } else if (isDarkReaderPaper) {
+                        Color(0x44FFFFFF)
+                    } else {
+                        Color(0x461C1917)
+                    },
+                    radius = radius - neoRimWidth / 2f,
+                    center = center,
+                    style = Stroke(width = neoRimWidth)
+                )
             }
             .clip(CircleShape)
             .clickable(
@@ -319,6 +339,15 @@ fun ReaderTranslucentGlassPillContainer(
                     size = Size(size.width - strokeWidth, size.height - strokeWidth),
                     cornerRadius = CornerRadius(rPx - strokeWidth / 2f, rPx - strokeWidth / 2f),
                     style = Stroke(width = strokeWidth)
+                )
+                // 6. Viền mực nổi khối mảnh tinh tế đồng bộ phong cách Neo-Paper toàn app
+                val neoOuterStroke = 1.15.dp.toPx()
+                drawRoundRect(
+                    color = if (isDarkReaderPaper) Color(0x40FFFFFF) else Color(0x441C1917),
+                    topLeft = Offset(neoOuterStroke / 2f, neoOuterStroke / 2f),
+                    size = Size(size.width - neoOuterStroke, size.height - neoOuterStroke),
+                    cornerRadius = CornerRadius(rPx - neoOuterStroke / 2f, rPx - neoOuterStroke / 2f),
+                    style = Stroke(width = neoOuterStroke)
                 )
             }
             .clip(shape)
@@ -446,6 +475,21 @@ fun ReaderGlassInnerButton(
                     size = Size(size.width - stroke, size.height - stroke),
                     cornerRadius = CornerRadius(r, r),
                     style = Stroke(width = stroke)
+                )
+                // Nét mực nổi khối nhẹ bao ngoài nút kính
+                val neoStroke = 1.05.dp.toPx()
+                drawRoundRect(
+                    color = if (accentColor != null) {
+                        accentColor.copy(alpha = 0.55f)
+                    } else if (isDarkReaderPaper) {
+                        Color(0x3AFFFFFF)
+                    } else {
+                        Color(0x3E1C1917)
+                    },
+                    topLeft = Offset(neoStroke / 2f, neoStroke / 2f),
+                    size = Size(size.width - neoStroke, size.height - neoStroke),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = neoStroke)
                 )
             }
             .clip(shape)

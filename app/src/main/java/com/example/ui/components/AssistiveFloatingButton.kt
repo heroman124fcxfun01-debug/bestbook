@@ -385,10 +385,10 @@ private fun LiquidGlassOrbCanvas(
             style = Stroke(width = 1.dp.toPx())
         )
 
-        // 7. Viền kép tương phản cao (viền tối ngoài + viền sáng trong) để luôn nổi rõ trên mọi trang web
-        val rimStroke = 1.25.dp.toPx()
+        // 7. Viền kép nổi khối (viền mực nổi ngoài + viền sáng kính trong) đồng bộ giao diện chung
+        val rimStroke = 1.55.dp.toPx()
         drawCircle(
-            color = Color(0xFF0F172A).copy(alpha = 0.58f),
+            color = Color(0xFF1C1917).copy(alpha = 0.72f),
             radius = radius - rimStroke / 2f,
             center = center,
             style = Stroke(width = rimStroke)
@@ -396,16 +396,16 @@ private fun LiquidGlassOrbCanvas(
         drawCircle(
             brush = Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.92f),
-                    Color.White.copy(alpha = 0.42f),
-                    Color.White.copy(alpha = 0.78f)
+                    Color.White.copy(alpha = 0.94f),
+                    Color.White.copy(alpha = 0.44f),
+                    Color.White.copy(alpha = 0.80f)
                 ),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
             ),
             radius = radius - rimStroke * 1.35f,
             center = center,
-            style = Stroke(width = 1.dp.toPx())
+            style = Stroke(width = 1.05.dp.toPx())
         )
     }
 }

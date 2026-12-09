@@ -216,7 +216,9 @@ fun TwoTapDeleteMenuItem(
     onConfirmedDelete: () -> Unit,
     modifier: Modifier = Modifier,
     armedLabel: String = "Bấm lần nữa để xóa",
-    icon: ImageVector = Icons.Rounded.DeleteOutline
+    icon: ImageVector = Icons.Rounded.DeleteOutline,
+    fontSize: androidx.compose.ui.unit.TextUnit = 12.5.sp,
+    iconSize: androidx.compose.ui.unit.Dp = 17.dp
 ) {
     val armedState = rememberTwoTapDeleteArmed(key = menuExpanded)
     LaunchedEffect(menuExpanded) {
@@ -230,7 +232,7 @@ fun TwoTapDeleteMenuItem(
         text = {
             Text(
                 text = if (isArmed) armedLabel else label,
-                fontSize = 12.5.sp,
+                fontSize = fontSize,
                 fontWeight = FontWeight.ExtraBold,
                 color = if (isArmed) Color.White else IosRed
             )
@@ -240,7 +242,7 @@ fun TwoTapDeleteMenuItem(
                 imageVector = if (isArmed) Icons.Rounded.DeleteForever else icon,
                 contentDescription = null,
                 tint = if (isArmed) Color.White else IosRed,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(iconSize)
             )
         },
         onClick = {

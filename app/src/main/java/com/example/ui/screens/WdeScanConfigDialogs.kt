@@ -50,12 +50,14 @@ import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwipeLeft
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -107,8 +109,11 @@ import com.example.ui.theme.NeoInkLight
 import com.example.wde.WdeAppendTarget
 import com.example.wde.WdeCollectRangeConfig
 import com.example.wde.WdeCollectRangeMode
+import com.example.wde.WdeCustomNextTarget
 import com.example.wde.WdeDetectedPageType
 import com.example.wde.WdeDetectedStory
+import com.example.wde.WdeLivePageTurnMode
+import com.example.wde.WdeLiveReaderEngine
 import com.example.wde.WdePageTurnMode
 import com.example.wde.WdeScanCheckpoint
 import com.example.wde.WdeScanConfig
@@ -133,11 +138,10 @@ fun WdeScanConfigDialog(
     initialBookTitle: String,
     detectedStory: WdeDetectedStory?,
     isInspectingSourcePage: Boolean,
-    hasSavedCustomTarget: Boolean,
+    savedNextTarget: WdeCustomNextTarget? = null,
     initialMaxBackgroundMinutes: Int = 30,
-    initialMinPageDelayMs: Long = 300L,
-    initialTurboModeEnabled: Boolean = true,
-    onRefreshSourcePage: () -> Unit,
+    onStartPickNextButton: (() -> Unit)? = null,
+    onClearSavedNextTarget: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onStartScan: (config: WdeScanConfig, bookTitle: String) -> Unit
 ) {
@@ -148,13 +152,11 @@ fun WdeScanConfigDialog(
         WdeScanConfigPanelContent(
             initialBookTitle = initialBookTitle,
             detectedStory = detectedStory,
-            isInspectingSourcePage = isInspectingSourcePage,
             appendTargetBook = null,
-            hasSavedCustomTarget = hasSavedCustomTarget,
+            savedNextTarget = savedNextTarget,
             initialMaxBackgroundMinutes = initialMaxBackgroundMinutes,
-            initialMinPageDelayMs = initialMinPageDelayMs,
-            initialTurboModeEnabled = initialTurboModeEnabled,
-            onRefreshSourcePage = onRefreshSourcePage,
+            onStartPickNextButton = onStartPickNextButton,
+            onClearSavedNextTarget = onClearSavedNextTarget,
             onBackToBookPicker = null,
             onDismiss = onDismiss,
             onStartScan = onStartScan
@@ -165,8 +167,8 @@ fun WdeScanConfigDialog(
 /**
  * Hộp thoại 2 bước chuyển động lò xo mượt mà cho nút "Quét tiếp" trên thanh công cụ WDE (PHẦN 7):
  * - Bước 1: Chọn sách từ danh sách "Các sách quét từ web gần đây" (PHẦN 1) kèm ảnh bìa, tên sách, số chương hiện có
- * - Bước 2: Bảng cấu hình hợp nhất 2 chế độ (Trang nguồn Mục lục siêu tốc / Lật trang trực tiếp WebView)
- *           + Hẹn giờ chạy ẩn + "Quét tại chỗ" / "Chạy ẩn" để tự động nối chương mới vào cuối tệp EPUB sách đã chọn.
+ * - Bước 2: Dùng chung 2 chế độ sang trang mượt của Đọc sách (Vuốt ngang / Tìm nút chương)
+ *           + Giới hạn quét + Hẹn giờ chạy ẩn + "Quét tại chỗ" / "Chạy ẩn" để tự động nối chương mới vào cuối EPUB.
  */
 @Composable
 fun WdeContinueScanFlowDialog(
@@ -174,11 +176,10 @@ fun WdeContinueScanFlowDialog(
     otherEpubBooks: List<LibraryBook>,
     detectedStory: WdeDetectedStory?,
     isInspectingSourcePage: Boolean,
-    hasSavedCustomTarget: Boolean,
+    savedNextTarget: WdeCustomNextTarget? = null,
     initialMaxBackgroundMinutes: Int = 30,
-    initialMinPageDelayMs: Long = 300L,
-    initialTurboModeEnabled: Boolean = true,
-    onRefreshSourcePage: () -> Unit,
+    onStartPickNextButton: (() -> Unit)? = null,
+    onClearSavedNextTarget: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onStartAppendScan: (config: WdeScanConfig) -> Unit
 ) {
@@ -222,13 +223,11 @@ fun WdeContinueScanFlowDialog(
                 WdeScanConfigPanelContent(
                     initialBookTitle = targetBook.title,
                     detectedStory = detectedStory,
-                    isInspectingSourcePage = isInspectingSourcePage,
                     appendTargetBook = targetBook,
-                    hasSavedCustomTarget = hasSavedCustomTarget,
+                    savedNextTarget = savedNextTarget,
                     initialMaxBackgroundMinutes = initialMaxBackgroundMinutes,
-                    initialMinPageDelayMs = initialMinPageDelayMs,
-                    initialTurboModeEnabled = initialTurboModeEnabled,
-                    onRefreshSourcePage = onRefreshSourcePage,
+                    onStartPickNextButton = onStartPickNextButton,
+                    onClearSavedNextTarget = onClearSavedNextTarget,
                     onBackToBookPicker = { selectedBook = null },
                     onDismiss = onDismiss,
                     onStartScan = { config, _ ->
@@ -245,6 +244,31 @@ fun WdeContinueScanFlowDialog(
                 )
             }
         }
+    }
+}
+
+/**
+ * Hộp thoại chọn tệp EPUB đích cho nút "Gom tiếp" bên cạnh "Gom EPUB" trong chế độ Đọc sách (Live Reader OCR).
+ */
+@Composable
+fun WdeLiveReaderAppendBookPickerDialog(
+    recentWebBooks: List<LibraryBook>,
+    otherEpubBooks: List<LibraryBook>,
+    onSelectBook: (LibraryBook) -> Unit,
+    onDismiss: () -> Unit
+) {
+    WdeSpringRaisedDialogFrame(
+        onDismissRequest = onDismiss,
+        testTag = "wde_live_reader_append_picker_dialog"
+    ) {
+        WdeRecentWebBooksPickerStep(
+            recentWebBooks = recentWebBooks,
+            otherEpubBooks = otherEpubBooks,
+            headerTitle = "Chọn file EPUB để gom tiếp",
+            headerSubtitle = "Chọn sách đã lưu — sau đó bấm Nghe đọc (OCR) để vừa nghe VieNeu vừa lưu tiếp vào sách này",
+            onSelectBook = onSelectBook,
+            onDismiss = onDismiss
+        )
     }
 }
 
@@ -744,6 +768,8 @@ private fun WdeSpringRaisedDialogFrame(
 private fun WdeRecentWebBooksPickerStep(
     recentWebBooks: List<LibraryBook>,
     otherEpubBooks: List<LibraryBook>,
+    headerTitle: String = "Quét tiếp sách gần đây",
+    headerSubtitle: String = "Chọn truyện để nối thêm chương mới vào cuối tệp EPUB",
     onSelectBook: (LibraryBook) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -783,14 +809,14 @@ private fun WdeRecentWebBooksPickerStep(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Quét tiếp sách gần đây",
+                    text = headerTitle,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk,
                     maxLines = 1
                 )
                 Text(
-                    text = "Chọn truyện để nối thêm chương mới vào cuối tệp EPUB",
+                    text = headerSubtitle,
                     fontSize = 11.sp,
                     color = secondaryInk,
                     maxLines = 2
@@ -1029,13 +1055,11 @@ private fun WdeRecentBookPickerRow(
 private fun WdeScanConfigPanelContent(
     initialBookTitle: String,
     detectedStory: WdeDetectedStory?,
-    isInspectingSourcePage: Boolean,
     appendTargetBook: LibraryBook?,
-    hasSavedCustomTarget: Boolean,
+    savedNextTarget: WdeCustomNextTarget?,
     initialMaxBackgroundMinutes: Int = 30,
-    initialMinPageDelayMs: Long = 300L,
-    initialTurboModeEnabled: Boolean = true,
-    onRefreshSourcePage: () -> Unit,
+    onStartPickNextButton: (() -> Unit)? = null,
+    onClearSavedNextTarget: (() -> Unit)? = null,
     onBackToBookPicker: (() -> Unit)?,
     onDismiss: () -> Unit,
     onStartScan: (config: WdeScanConfig, bookTitle: String) -> Unit
@@ -1046,90 +1070,37 @@ private fun WdeScanConfigPanelContent(
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    val totalDetectedChapters = detectedStory?.chapters?.size ?: 0
-    val defaultFromChapter = if (appendTargetBook != null && appendTargetBook.chapterCount > 0) {
-        (appendTargetBook.chapterCount + 1).coerceAtMost(totalDetectedChapters.coerceAtLeast(appendTargetBook.chapterCount + 1))
-    } else {
-        1
-    }
-
-    // 2 thẻ chọn chế độ quét hợp nhất ở trên cùng
-    var selectedEngineMode by remember { mutableStateOf(WdeScanEngineMode.SOURCE_TOC_FAST) }
-
-    // Trạng thái Chế độ 1 (Trang nguồn / Mục lục siêu tốc)
-    var sourceRangeMode by remember(appendTargetBook?.id) {
+    // Dùng chung ĐÚNG 2 chế độ sang trang mượt của mục Đọc sách: Vuốt ngang & Tìm nút chương
+    var selectedLiveMode by remember { mutableStateOf(WdeLiveReaderEngine.state.value.pageTurnMode) }
+    var selectedUnit by remember {
         mutableStateOf(
-            if (appendTargetBook != null) WdeCollectRangeMode.CUSTOM_RANGE
-            else WdeCollectRangeMode.ALL
+            if (selectedLiveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) WdeScanUnit.PAGES
+            else WdeScanUnit.CHAPTERS
         )
     }
-    var fromChapterInput by remember(appendTargetBook?.id) { mutableStateOf(defaultFromChapter.toString()) }
-    var toChapterInput by remember(appendTargetBook?.id) {
-        mutableStateOf(
-            if (totalDetectedChapters > 0) totalDetectedChapters.toString()
-            else (defaultFromChapter + 49).toString()
-        )
-    }
-    var userEditedToChapter by remember(appendTargetBook?.id) { mutableStateOf(false) }
-    var nextNInput by remember { mutableStateOf("50") }
-
-    // Tự động điền mốc "Đến chương" theo tổng số chương vừa quét được từ DOM/Mục lục
-    LaunchedEffect(totalDetectedChapters) {
-        if (totalDetectedChapters > 0 && !userEditedToChapter) {
-            toChapterInput = totalDetectedChapters.toString()
-        }
-    }
-
-    // Trạng thái Chế độ 2 (Lật trang trực tiếp WebView)
-    var selectedTurnMode by remember { mutableStateOf(WdePageTurnMode.AUTO) }
-    var selectedUnit by remember { mutableStateOf(WdeScanUnit.CHAPTERS) }
     var countInput by remember { mutableStateOf("50") }
-    var turboModeEnabled by remember(initialTurboModeEnabled) { mutableStateOf(initialTurboModeEnabled) }
-    var minPageDelaySec by remember(initialMinPageDelayMs) {
-        mutableFloatStateOf((initialMinPageDelayMs / 1000f).coerceIn(0.2f, 3.0f))
-    }
-
-    // Dùng chung cho cả 2 chế độ: Hẹn giờ chạy ẩn tối đa (phút)
     var maxBgMinutesInput by remember(initialMaxBackgroundMinutes) {
         mutableStateOf(if (initialMaxBackgroundMinutes > 0) initialMaxBackgroundMinutes.toString() else "")
     }
 
     val parsedCount = (countInput.toIntOrNull() ?: 50).coerceIn(1, 2000)
-    val parsedFromChap = (fromChapterInput.toIntOrNull() ?: defaultFromChapter).coerceAtLeast(1)
-    val parsedToChap = (toChapterInput.toIntOrNull() ?: maxOf(parsedFromChap, totalDetectedChapters))
-        .coerceAtLeast(parsedFromChap)
-    val parsedNextN = (nextNInput.toIntOrNull() ?: 50).coerceIn(1, 2000)
     val parsedMaxBgMinutes = (maxBgMinutesInput.toIntOrNull() ?: 0).coerceIn(0, 720)
-    val roundedDelaySec = ((minPageDelaySec * 10f).roundToInt() / 10f).coerceIn(0.2f, 3.0f)
-    val minPageDelayMs = (roundedDelaySec * 1000f).roundToInt().toLong()
-
     val effectiveBookTitle = detectedStory?.bookTitle?.ifBlank { null }
         ?: initialBookTitle.ifBlank { "Truyện Web đang mở" }
 
     fun launchWithBackground(runInBackground: Boolean) {
-        val rangeCfg = WdeCollectRangeConfig(
-            mode = sourceRangeMode,
-            fromChapter = parsedFromChap,
-            toChapter = parsedToChap,
-            nextCount = parsedNextN
-        )
-        val computedTarget = if (selectedEngineMode == WdeScanEngineMode.SOURCE_TOC_FAST) {
-            when (sourceRangeMode) {
-                WdeCollectRangeMode.ALL -> if (totalDetectedChapters > 0) totalDetectedChapters else 2000
-                WdeCollectRangeMode.CUSTOM_RANGE -> (parsedToChap - parsedFromChap + 1).coerceIn(1, 2000)
-                WdeCollectRangeMode.NEXT_N -> parsedNextN
-                WdeCollectRangeMode.NEXT_50 -> 50
-                WdeCollectRangeMode.NEXT_100 -> 100
-            }
+        // Đồng bộ chế độ sang trang sang Live Reader để 2 tính năng luôn đồng nhất
+        WdeLiveReaderEngine.setPageTurnMode(selectedLiveMode)
+        val mappedTurnMode = if (selectedLiveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) {
+            WdePageTurnMode.TAP_RIGHT_EDGE
         } else {
-            parsedCount
+            WdePageTurnMode.CLICK_NEXT_CHAPTER
         }
         val cfg = WdeScanConfig(
-            engineMode = selectedEngineMode,
-            sourceRangeConfig = rangeCfg,
-            turnMode = selectedTurnMode,
-            unit = if (selectedEngineMode == WdeScanEngineMode.SOURCE_TOC_FAST) WdeScanUnit.CHAPTERS else selectedUnit,
-            targetCount = computedTarget,
+            engineMode = WdeScanEngineMode.WEBVIEW_DIRECT_TURN,
+            turnMode = mappedTurnMode,
+            unit = selectedUnit,
+            targetCount = parsedCount,
             runInBackground = runInBackground,
             appendTarget = appendTargetBook?.let {
                 WdeAppendTarget(
@@ -1139,8 +1110,8 @@ private fun WdeScanConfigPanelContent(
                 )
             },
             maxBackgroundMinutes = parsedMaxBgMinutes,
-            minPageDelayMs = minPageDelayMs,
-            turboModeEnabled = turboModeEnabled
+            minPageDelayMs = WdeLiveReaderEngine.PAGE_SETTLE_DELAY_MS,
+            turboModeEnabled = false
         )
         onStartScan(cfg, effectiveBookTitle)
     }
@@ -1265,7 +1236,7 @@ private fun WdeScanConfigPanelContent(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Hiện có ${appendTargetBook.chapterCount} chương • Tự gộp nối tiếp từ chương ${appendTargetBook.chapterCount + 1}",
+                        text = "Hiện có ${appendTargetBook.chapterCount} chương • Tự gộp nối tiếp vào cuối sách",
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = secondaryInk,
@@ -1277,10 +1248,10 @@ private fun WdeScanConfigPanelContent(
 
         HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.2f))
 
-        // 2. HAI THẺ CHỌN CHẾ ĐỘ QUÉT HỢP NHẤT Ở TRÊN CÙNG
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        // 2. HAI CHẾ ĐỘ SANG TRANG DÙNG CHUNG VỚI MỤC "ĐỌC SÁCH" (VUỐT NGANG / TÌM NÚT CHƯƠNG)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Chọn chế độ quét",
+                text = "Chế độ sang trang (dùng chung Đọc sách)",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = primaryInk
@@ -1289,572 +1260,310 @@ private fun WdeScanConfigPanelContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                WdeEngineModeSelectorCard(
-                    icon = Icons.Rounded.FormatListBulleted,
-                    mode = WdeScanEngineMode.SOURCE_TOC_FAST,
-                    accentColor = IosGreen,
-                    selected = selectedEngineMode == WdeScanEngineMode.SOURCE_TOC_FAST,
-                    onClick = { selectedEngineMode = WdeScanEngineMode.SOURCE_TOC_FAST },
-                    testTag = "wde_engine_mode_source_toc",
-                    modifier = Modifier.weight(1f)
-                )
-                WdeEngineModeSelectorCard(
-                    icon = Icons.Rounded.AutoStories,
-                    mode = WdeScanEngineMode.WEBVIEW_DIRECT_TURN,
-                    accentColor = IosBlue,
-                    selected = selectedEngineMode == WdeScanEngineMode.WEBVIEW_DIRECT_TURN,
-                    onClick = { selectedEngineMode = WdeScanEngineMode.WEBVIEW_DIRECT_TURN },
-                    testTag = "wde_engine_mode_webview_turn",
-                    modifier = Modifier.weight(1f)
-                )
+                val swipeSelected = selectedLiveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE
+                NeoBrutalistPressBox(
+                    onClick = {
+                        selectedLiveMode = WdeLivePageTurnMode.HORIZONTAL_SWIPE
+                        selectedUnit = WdeScanUnit.PAGES
+                    },
+                    cornerRadius = 14.dp,
+                    shadowOffset = if (swipeSelected) 3.dp else 1.5.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = if (swipeSelected) 1.8.dp else 1.2.dp,
+                    containerColor = if (swipeSelected) IosBlue.copy(alpha = 0.15f) else trayBg,
+                    borderColor = if (swipeSelected) IosBlue else borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("wde_turn_mode_right_edge")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(if (swipeSelected) IosBlue else borderCol.copy(alpha = 0.08f))
+                                .border(1.2.dp, borderCol, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (swipeSelected) Icons.Rounded.Check else Icons.Rounded.SwipeLeft,
+                                contentDescription = null,
+                                tint = if (swipeSelected) Color.White else primaryInk,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Text(
+                            text = "Vuốt ngang",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "ArrowRight → vuốt an toàn & OCR mượt",
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.5.sp,
+                            color = secondaryInk,
+                            maxLines = 2
+                        )
+                    }
+                }
+
+                val scrollSelected = selectedLiveMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+                NeoBrutalistPressBox(
+                    onClick = {
+                        selectedLiveMode = WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+                        selectedUnit = WdeScanUnit.CHAPTERS
+                    },
+                    cornerRadius = 14.dp,
+                    shadowOffset = if (scrollSelected) 3.dp else 1.5.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = if (scrollSelected) 1.8.dp else 1.2.dp,
+                    containerColor = if (scrollSelected) IosGreen.copy(alpha = 0.15f) else trayBg,
+                    borderColor = if (scrollSelected) IosGreen else borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("wde_turn_mode_next_chapter")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(if (scrollSelected) IosGreen else borderCol.copy(alpha = 0.08f))
+                                .border(1.2.dp, borderCol, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (scrollSelected) Icons.Rounded.Check else Icons.Rounded.VerticalAlignBottom,
+                                contentDescription = null,
+                                tint = if (scrollSelected) Color.White else primaryInk,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Text(
+                            text = "Tìm nút chương",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Cuộn đáy & bấm nút sang chương",
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.5.sp,
+                            color = secondaryInk,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
+
+            // Khi chọn "Tìm nút chương": cho phép khóa nút chuyển chương thủ công ngay từ bảng Quét
+            if (selectedLiveMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT && onStartPickNextButton != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(trayBg)
+                        .border(1.2.dp, borderCol.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(IosBlue.copy(alpha = 0.16f))
+                            .border(1.dp, IosBlue.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onStartPickNextButton)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("wde_scan_pick_next_chapter_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MyLocation,
+                            contentDescription = "Chọn nút chuyển chương",
+                            tint = IosBlue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Chọn nút chuyển chương",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IosBlue,
+                            maxLines = 1
+                        )
+                    }
+                    if (savedNextTarget != null) {
+                        Text(
+                            text = "Đã khóa: ${savedNextTarget.displayLabel}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IosGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onClearSavedNextTarget != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(IosRed.copy(alpha = 0.16f))
+                                    .clickable(onClick = onClearSavedNextTarget),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Bỏ khóa nút",
+                                    tint = IosRed,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Tự tìm ở cuối trang",
+                            fontSize = 10.5.sp,
+                            color = secondaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
         HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.2f))
 
-        // 3. NỘI DUNG TÙY CHỌN THEO CHẾ ĐỘ ĐANG CHỌN
-        if (selectedEngineMode == WdeScanEngineMode.SOURCE_TOC_FAST) {
-            // ================= CHẾ ĐỘ 1: QUÉT THEO TRANG NGUỒN (MỤC LỤC SIÊU TỐC) =================
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Thẻ kết quả phân tích DOM/Mục lục theo yêu cầu
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(trayBg)
-                        .border(1.4.dp, borderCol, RoundedCornerShape(14.dp))
-                        .padding(11.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isInspectingSourcePage) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = IosGreen
-                            )
-                            Text(
-                                text = "Đang quét DOM & dò trang Mục lục…",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk,
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = effectiveBookTitle,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = primaryInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val metaLine = buildList {
-                                    if (!detectedStory?.author.isNullOrBlank()) add(detectedStory!!.author)
-                                    if (!detectedStory?.genre.isNullOrBlank()) add(detectedStory!!.genre)
-                                }.joinToString(" • ")
-                                if (metaLine.isNotBlank()) {
-                                    Text(
-                                        text = metaLine,
-                                        fontSize = 10.sp,
-                                        color = secondaryInk,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-
-                        // Nút quét lại DOM trang nguồn theo yêu cầu
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(borderCol.copy(alpha = 0.08f))
-                                .border(1.dp, borderCol.copy(alpha = 0.45f), CircleShape)
-                                .clickable(enabled = !isInspectingSourcePage, onClick = onRefreshSourcePage)
-                                .testTag("wde_refresh_source_toc_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Quét lại trang nguồn",
-                                tint = primaryInk,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-
-                    // Huy hiệu số chương tìm thấy & ảnh bìa web
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val badgeColor = when {
-                            totalDetectedChapters > 0 -> IosGreen
-                            detectedStory?.pageType == WdeDetectedPageType.CHAPTER -> IosBlue
-                            else -> IosOrange
-                        }
-                        val badgeTextColor = if (badgeColor == IosOrange) NeoInkLight else Color.White
-                        val badgeLabel = when {
-                            isInspectingSourcePage -> "Đang đếm chương…"
-                            totalDetectedChapters > 0 -> "Tìm thấy $totalDetectedChapters chương"
-                            detectedStory?.pageType == WdeDetectedPageType.CHAPTER -> "Trang đọc chương • Tự bám Chương sau"
-                            else -> "Chưa thấy danh sách chương • Bám Chương sau"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(badgeColor)
-                                .border(1.1.dp, borderCol, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = badgeLabel,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = badgeTextColor,
-                                softWrap = true,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        if (!detectedStory?.coverUrl.isNullOrBlank()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(IosBlue.copy(alpha = 0.14f))
-                                    .border(1.dp, borderCol.copy(alpha = 0.6f), RoundedCornerShape(50))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Image,
-                                    contentDescription = null,
-                                    tint = IosBlue,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "Có bìa web",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryInk
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Phạm vi tải: Tất cả chương / Từ chương X đến Y / N chương tiếp theo
+        // 3. GIỚI HẠN QUÉT (Đơn vị Trang / Chương + Ô nhập + Chọn nhanh 10 / 30 / 50 / 100)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = "Phạm vi tải",
+                    text = "Giới hạn quét",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = primaryInk
+                    color = primaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
                 )
 
-                WdeRangeOptionCard(
-                    title = if (totalDetectedChapters > 0) {
-                        "Tất cả chương ($totalDetectedChapters chương)"
-                    } else {
-                        "Tất cả chương (đến hết truyện)"
-                    },
-                    subtitle = "Tải tuần tự toàn bộ HTML bằng Cookie & User-Agent của WebView",
-                    selected = sourceRangeMode == WdeCollectRangeMode.ALL,
-                    onClick = { sourceRangeMode = WdeCollectRangeMode.ALL },
-                    testTag = "wde_source_range_all"
-                )
-
-                WdeRangeOptionCard(
-                    title = "Từ chương X đến Y",
-                    subtitle = "Chọn đúng khoảng chương muốn tải hoặc nối tiếp",
-                    selected = sourceRangeMode == WdeCollectRangeMode.CUSTOM_RANGE,
-                    onClick = { sourceRangeMode = WdeCollectRangeMode.CUSTOM_RANGE },
-                    testTag = "wde_source_range_custom"
-                )
-
-                if (sourceRangeMode == WdeCollectRangeMode.CUSTOM_RANGE) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        WdeCompactNumericBox(
-                            label = "Từ chương",
-                            value = fromChapterInput,
-                            onValueChange = { raw -> fromChapterInput = raw.filter { it.isDigit() }.take(5) },
-                            testTag = "wde_source_from_chapter_input",
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "→",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk
-                        )
-                        WdeCompactNumericBox(
-                            label = "Đến chương",
-                            value = toChapterInput,
-                            onValueChange = { raw ->
-                                userEditedToChapter = true
-                                toChapterInput = raw.filter { it.isDigit() }.take(5)
-                            },
-                            testTag = "wde_source_to_chapter_input",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                WdeRangeOptionCard(
-                    title = "N chương tiếp theo ($parsedNextN chương)",
-                    subtitle = "Bắt đầu từ vị trí chương hiện tại (hoặc chương kế tiếp của sách)",
-                    selected = sourceRangeMode == WdeCollectRangeMode.NEXT_N,
-                    onClick = { sourceRangeMode = WdeCollectRangeMode.NEXT_N },
-                    testTag = "wde_source_range_next_n"
-                )
-
-                if (sourceRangeMode == WdeCollectRangeMode.NEXT_N) {
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        WdeCompactNumericBox(
-                            label = "Số chương tiếp theo (N)",
-                            value = nextNInput,
-                            onValueChange = { raw -> nextNInput = raw.filter { it.isDigit() }.take(4) },
-                            testTag = "wde_source_next_n_input",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WdeScanUnit.entries.forEach { unit ->
+                        val isSel = selectedUnit == unit
+                        NeoBrutalistPressBox(
+                            onClick = { selectedUnit = unit },
+                            isPill = true,
+                            shadowOffset = if (isSel) 2.dp else 1.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = if (isSel) IosOrange else trayBg,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .height(30.dp)
+                                .testTag("wde_scan_unit_${unit.name.lowercase()}")
                         ) {
-                            WDE_QUICK_NEXT_N_COUNTS.forEach { preset ->
-                                val isSel = parsedNextN == preset && nextNInput == preset.toString()
-                                NeoBrutalistPressBox(
-                                    onClick = { nextNInput = preset.toString() },
-                                    cornerRadius = 11.dp,
-                                    shadowOffset = if (isSel) 2.5.dp else 1.5.dp,
-                                    pressDepth = 1.5.dp,
-                                    borderWidth = if (isSel) 1.5.dp else 1.2.dp,
-                                    containerColor = if (isSel) IosGreen else trayBg,
-                                    borderColor = borderCol,
-                                    shadowColor = shadowCol,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                        .testTag("wde_source_next_n_preset_$preset")
-                                ) {
-                                    Text(
-                                        text = "$preset",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (isSel) Color.White else primaryInk
-                                    )
-                                }
-                            }
+                            Text(
+                                text = unit.titleLabel,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (isSel) NeoInkLight else primaryInk,
+                                maxLines = 1,
+                                softWrap = true,
+                                modifier = Modifier.padding(horizontal = 11.dp)
+                            )
                         }
                     }
                 }
             }
-        } else {
-            // ================= CHẾ ĐỘ 2: QUÉT LẬT TRANG TRỰC TIẾP (MÀN HÌNH WEBVIEW) =================
-            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                // Kiểu lật trang (3 options)
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Kiểu lật trang",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (hasSavedCustomTarget && selectedTurnMode != WdePageTurnMode.TAP_RIGHT_EDGE) {
-                            Text(
-                                text = "• Đã có điểm đỏ",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFC62828),
-                                maxLines = 1,
-                                softWrap = true,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
 
-                    WdeTurnModeCard(
-                        icon = Icons.Rounded.AutoAwesome,
-                        mode = WdePageTurnMode.AUTO,
-                        selected = selectedTurnMode == WdePageTurnMode.AUTO,
-                        onClick = { selectedTurnMode = WdePageTurnMode.AUTO },
-                        testTag = "wde_turn_mode_auto"
-                    )
-                    WdeTurnModeCard(
-                        icon = Icons.Rounded.SwipeLeft,
-                        mode = WdePageTurnMode.TAP_RIGHT_EDGE,
-                        selected = selectedTurnMode == WdePageTurnMode.TAP_RIGHT_EDGE,
-                        onClick = {
-                            selectedTurnMode = WdePageTurnMode.TAP_RIGHT_EDGE
-                            selectedUnit = WdeScanUnit.PAGES
-                        },
-                        testTag = "wde_turn_mode_right_edge"
-                    )
-                    WdeTurnModeCard(
-                        icon = Icons.Rounded.FastForward,
-                        mode = WdePageTurnMode.CLICK_NEXT_CHAPTER,
-                        selected = selectedTurnMode == WdePageTurnMode.CLICK_NEXT_CHAPTER,
-                        onClick = {
-                            selectedTurnMode = WdePageTurnMode.CLICK_NEXT_CHAPTER
-                            selectedUnit = WdeScanUnit.CHAPTERS
-                        },
-                        testTag = "wde_turn_mode_next_chapter"
-                    )
-                }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(trayBg)
+                    .border(1.4.dp, borderCol, RoundedCornerShape(13.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoStories,
+                    contentDescription = null,
+                    tint = IosBlue,
+                    modifier = Modifier.size(16.dp)
+                )
+                BasicTextField(
+                    value = countInput,
+                    onValueChange = { raw -> countInput = raw.filter { it.isDigit() }.take(4) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = TextStyle(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk
+                    ),
+                    cursorBrush = SolidColor(IosBlue),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("wde_scan_count_input")
+                )
+                Text(
+                    text = "${selectedUnit.label} muốn quét",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = secondaryInk,
+                    maxLines = 1,
+                    softWrap = true,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.2f))
-
-                // Giới hạn quét (Đơn vị Chương / Trang + Ô nhập số lượng + Nút chọn nhanh 10 / 30 / 50 / 100)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Giới hạn quét",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            WdeScanUnit.entries.forEach { unit ->
-                                val isSel = selectedUnit == unit
-                                NeoBrutalistPressBox(
-                                    onClick = { selectedUnit = unit },
-                                    isPill = true,
-                                    shadowOffset = if (isSel) 2.dp else 1.dp,
-                                    pressDepth = 1.5.dp,
-                                    borderWidth = 1.3.dp,
-                                    containerColor = if (isSel) IosOrange else trayBg,
-                                    borderColor = borderCol,
-                                    shadowColor = shadowCol,
-                                    modifier = Modifier
-                                        .height(30.dp)
-                                        .testTag("wde_scan_unit_${unit.name.lowercase()}")
-                                ) {
-                                    Text(
-                                        text = unit.titleLabel,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (isSel) NeoInkLight else primaryInk,
-                                        maxLines = 1,
-                                        softWrap = true,
-                                        modifier = Modifier.padding(horizontal = 11.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                WDE_QUICK_SCAN_COUNTS.forEach { preset ->
+                    val isSel = parsedCount == preset && countInput == preset.toString()
+                    NeoBrutalistPressBox(
+                        onClick = { countInput = preset.toString() },
+                        cornerRadius = 11.dp,
+                        shadowOffset = if (isSel) 2.5.dp else 1.5.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = if (isSel) 1.5.dp else 1.2.dp,
+                        containerColor = if (isSel) IosBlue else trayBg,
+                        borderColor = borderCol,
+                        shadowColor = shadowCol,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(trayBg)
-                            .border(1.4.dp, borderCol, RoundedCornerShape(13.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoStories,
-                            contentDescription = null,
-                            tint = IosBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        BasicTextField(
-                            value = countInput,
-                            onValueChange = { raw -> countInput = raw.filter { it.isDigit() }.take(4) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            textStyle = TextStyle(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = primaryInk
-                            ),
-                            cursorBrush = SolidColor(IosBlue),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("wde_scan_count_input")
-                        )
-                        Text(
-                            text = "${selectedUnit.label} muốn quét",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = secondaryInk,
-                            maxLines = 1,
-                            softWrap = true,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        WDE_QUICK_SCAN_COUNTS.forEach { preset ->
-                            val isSel = parsedCount == preset && countInput == preset.toString()
-                            NeoBrutalistPressBox(
-                                onClick = { countInput = preset.toString() },
-                                cornerRadius = 11.dp,
-                                shadowOffset = if (isSel) 2.5.dp else 1.5.dp,
-                                pressDepth = 1.5.dp,
-                                borderWidth = if (isSel) 1.5.dp else 1.2.dp,
-                                containerColor = if (isSel) IosBlue else trayBg,
-                                borderColor = borderCol,
-                                shadowColor = shadowCol,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .testTag("wde_scan_preset_$preset")
-                            ) {
-                                Text(
-                                    text = "$preset",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isSel) Color.White else primaryInk
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.2f))
-
-                // Quét siêu tốc & Thanh chỉnh tốc độ lật (0.2s – 3.0s)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Bolt,
-                                contentDescription = null,
-                                tint = if (turboModeEnabled) IosGreen else secondaryInk,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Quét siêu tốc (3x–5x)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = primaryInk,
-                                softWrap = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        NeoBrutalistPressBox(
-                            onClick = { turboModeEnabled = !turboModeEnabled },
-                            isPill = true,
-                            shadowOffset = 1.8.dp,
-                            pressDepth = 1.4.dp,
-                            borderWidth = 1.3.dp,
-                            containerColor = if (turboModeEnabled) IosGreen else trayBg,
-                            borderColor = borderCol,
-                            shadowColor = shadowCol,
-                            modifier = Modifier
-                                .height(28.dp)
-                                .testTag("wde_turbo_mode_toggle")
-                        ) {
-                            Text(
-                                text = if (turboModeEnabled) "Đang bật" else "Đã tắt",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (turboModeEnabled) Color.White else primaryInk,
-                                maxLines = 1,
-                                softWrap = true,
-                                modifier = Modifier.padding(horizontal = 10.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "Tắt tải ảnh, chặn CSS/video/quảng cáo, bỏ hiệu ứng lật trang & bắt chữ tức thì mỗi 150ms.",
-                        fontSize = 10.sp,
-                        lineHeight = 13.5.sp,
-                        color = secondaryInk,
-                        softWrap = true
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .weight(1f)
+                            .height(36.dp)
+                            .testTag("wde_scan_preset_$preset")
                     ) {
                         Text(
-                            text = "Tốc độ / độ trễ tối thiểu mỗi trang",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryInk,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.1fs", roundedDelaySec),
-                            fontSize = 11.5.sp,
+                            text = "$preset",
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = IosBlue,
-                            maxLines = 1
-                        )
-                    }
-
-                    LiquidDropletSlider(
-                        value = minPageDelaySec,
-                        onValueChange = { minPageDelaySec = it },
-                        valueRange = 0.2f..3.0f,
-                        steps = 27,
-                        accentColor = IosBlue,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("wde_min_page_delay_slider")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "0.2s (Siêu nhanh)",
-                            fontSize = 9.5.sp,
-                            color = secondaryInk,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "3.0s (Web chậm)",
-                            fontSize = 9.5.sp,
-                            color = secondaryInk,
-                            softWrap = true,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1f)
+                            color = if (isSel) Color.White else primaryInk
                         )
                     }
                 }

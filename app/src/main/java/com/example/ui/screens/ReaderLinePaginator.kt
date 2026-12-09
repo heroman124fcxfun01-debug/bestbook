@@ -106,7 +106,8 @@ object ReaderLinePaginator {
         imageBlockHeightPx: Int,
         bilingualInnerGapPx: Int = 12,
         translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF,
-        translatedParagraphs: Map<Int, String> = emptyMap()
+        translatedParagraphs: Map<Int, String> = emptyMap(),
+        firstImageBlockHeightPx: Int = imageBlockHeightPx
     ): List<ReaderPageData> {
         if (paragraphs.isEmpty()) {
             return listOf(ReaderPageData(isFirstPageOfChapter = true, slices = emptyList()))
@@ -136,7 +137,12 @@ object ReaderLinePaginator {
 
             // Hình ảnh minh họa trong EPUB/PDF: luôn giữ nguyên khối trên 1 trang
             if (ReaderMediaToken.isImageParagraph(rawOriginal)) {
-                val needed = imageBlockHeightPx.coerceIn(160, safePageHeight)
+                val targetImageHeight = if (isFirstPage && currentSlices.isEmpty()) {
+                    firstImageBlockHeightPx
+                } else {
+                    imageBlockHeightPx
+                }
+                val needed = targetImageHeight.coerceIn(160, safePageHeight)
                 val gapBefore = if (currentSlices.isNotEmpty()) safeGap else 0
                 if (usedHeightPx + gapBefore + needed > safePageHeight && currentSlices.isNotEmpty()) {
                     flushPage()

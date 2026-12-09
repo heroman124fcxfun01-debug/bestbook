@@ -46,6 +46,18 @@ import java.util.UUID
  * Chapter text is NEVER stored in the index — it is stored per-chapter on disk and loaded
  * on demand to guarantee smooth performance on 4GB RAM devices.
  */
+enum class BookReadingStatus(val storageKey: String, val label: String) {
+    READING("reading", "Đang đọc"),
+    COMPLETED("completed", "Hoàn thành"),
+    READ_LATER("read_later", "Để sau");
+
+    companion object {
+        fun fromKey(key: String?): BookReadingStatus {
+            return entries.firstOrNull { it.storageKey == key } ?: READING
+        }
+    }
+}
+
 data class LibraryBook(
     val id: String,
     val title: String,
@@ -60,7 +72,8 @@ data class LibraryBook(
     val readingMode: String = LibraryManager.READING_MODE_TEXT,
     val genre: String = "",
     val isWebScraped: Boolean = false,
-    val lastWebScrapedAtMillis: Long = 0L
+    val lastWebScrapedAtMillis: Long = 0L,
+    val readingStatus: BookReadingStatus = BookReadingStatus.READING
 ) {
     val isComic: Boolean
         get() = readingMode == LibraryManager.READING_MODE_COMIC_IMAGE ||
@@ -85,7 +98,21 @@ data class BookCollection(
     val id: String,
     val name: String,
     val createdAtMillis: Long,
-    val bookIds: List<String> = emptyList()
+    val bookIds: List<String> = emptyList(),
+    val colorArgb: Long? = null
+)
+
+/**
+ * External offline audiobook audio file imported by user into the "Sách nói" section.
+ */
+data class ExternalAudiobookItem(
+    val id: String,
+    val title: String,
+    val author: String,
+    val filePath: String,
+    val durationMs: Long,
+    val positionMs: Long = 0L,
+    val addedAtMillis: Long
 )
 
 data class LibraryChapterMeta(
@@ -132,6 +159,7 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     BOOK_BROWN("book_brown", "Giấy cổ điển"),
     WARM_CREAM("warm_cream", "Giấy vàng ấm"),
     PURE_WHITE("pure_white", "Giấy ngà sáng"),
+    EINK_WHITE("eink_white", "Giấy trắng"),
     DARK_NIGHT("dark_night", "Nền tối"),
     VINTAGE_FLORAL("vintage_floral", "Giấy cổ hoa văn"),
     OLD_BOOK_PAPER("old_book_paper", "Sách giấy cũ"),
@@ -632,7 +660,8 @@ class LibraryManager(
                         readingMode = obj.optString("readingMode").ifBlank { defaultMode },
                         genre = obj.optString("genre", "").trim(),
                         isWebScraped = obj.optBoolean("isWebScraped", false),
-                        lastWebScrapedAtMillis = obj.optLong("lastWebScrapedAtMillis", 0L)
+                        lastWebScrapedAtMillis = obj.optLong("lastWebScrapedAtMillis", 0L),
+                        readingStatus = BookReadingStatus.fromKey(obj.optString("readingStatus", ""))
                     )
                 )
             }
@@ -653,12 +682,18 @@ class LibraryManager(
                         ids.add(bid)
                     }
                 }
+                val colorVal = if (obj.has("colorArgb") && !obj.isNull("colorArgb")) {
+                    obj.optLong("colorArgb", 0L).takeIf { it != 0L }
+                } else {
+                    null
+                }
                 collections.add(
                     BookCollection(
                         id = id,
                         name = name,
                         createdAtMillis = obj.optLong("createdAtMillis", 0L),
-                        bookIds = ids
+                        bookIds = ids,
+                        colorArgb = colorVal
                     )
                 )
             }
@@ -691,6 +726,7 @@ class LibraryManager(
                     put("genre", book.genre)
                     put("isWebScraped", book.isWebScraped)
                     put("lastWebScrapedAtMillis", book.lastWebScrapedAtMillis)
+                    put("readingStatus", book.readingStatus.storageKey)
                 }
             )
         }
@@ -704,6 +740,9 @@ class LibraryManager(
                     put("name", col.name)
                     put("createdAtMillis", col.createdAtMillis)
                     put("bookIds", idsArr)
+                    if (col.colorArgb != null) {
+                        put("colorArgb", col.colorArgb)
+                    }
                 }
             )
         }
@@ -1534,7 +1573,8 @@ class LibraryManager(
         newAuthor: String,
         newGenre: String,
         generatedCoverBitmap: Bitmap? = null,
-        customCoverUri: Uri? = null
+        customCoverUri: Uri? = null,
+        readingStatus: BookReadingStatus? = null
     ): Pair<List<LibraryBook>, LibraryBook?> {
         val (books, collections) = loadLibraryIndex()
         val existing = books.firstOrNull { it.id == bookId } ?: return sortAllBooks(books) to null
@@ -1575,7 +1615,8 @@ class LibraryManager(
             title = newTitle.trim().ifBlank { existing.title },
             author = newAuthor.trim().ifBlank { "Không rõ tác giả" },
             genre = newGenre.trim(),
-            coverPath = resolvedCoverPath
+            coverPath = resolvedCoverPath,
+            readingStatus = readingStatus ?: existing.readingStatus
         )
 
         val updatedBooks = books.map { if (it.id == bookId) updatedBook else it }
@@ -2323,10 +2364,208 @@ class LibraryManager(
     }
 
     @Synchronized
+    fun renameCollection(collectionId: String, rawNewName: String): List<BookCollection> {
+        val cleanName = rawNewName.trim()
+        val (books, collections) = loadLibraryIndex()
+        if (cleanName.isEmpty()) return collections
+        val updated = collections.map { col ->
+            if (col.id == collectionId) col.copy(name = cleanName) else col
+        }
+        saveLibraryIndex(books, updated)
+        return updated
+    }
+
+    @Synchronized
+    fun updateCollectionColor(collectionId: String, colorArgb: Long?): List<BookCollection> {
+        val (books, collections) = loadLibraryIndex()
+        val updated = collections.map { col ->
+            if (col.id == collectionId) col.copy(colorArgb = colorArgb) else col
+        }
+        saveLibraryIndex(books, updated)
+        return updated
+    }
+
+    @Synchronized
     fun deleteCollection(collectionId: String): List<BookCollection> {
         val (books, collections) = loadLibraryIndex()
         val updated = collections.filterNot { it.id == collectionId }
         saveLibraryIndex(books, updated)
+        return updated
+    }
+
+    // -------------------------------------------------------------------------
+    // External Audiobooks ("Sách nói") Offline Storage & Import
+    // -------------------------------------------------------------------------
+
+    private val externalAudiobooksDir: File
+        get() = File(libraryRootDir, "external_audiobooks")
+
+    private val externalAudiobooksIndexFile: File
+        get() = File(libraryRootDir, "external_audiobooks_index.json")
+
+    @Synchronized
+    fun loadExternalAudiobooks(): List<ExternalAudiobookItem> {
+        if (!externalAudiobooksIndexFile.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(externalAudiobooksIndexFile.readText(Charsets.UTF_8))
+            val out = ArrayList<ExternalAudiobookItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val filePath = obj.optString("filePath").trim()
+                if (id.isEmpty() || filePath.isEmpty() || !File(filePath).isFile) continue
+                out.add(
+                    ExternalAudiobookItem(
+                        id = id,
+                        title = obj.optString("title").ifBlank { "Sách nói chưa đặt tên" },
+                        author = obj.optString("author").ifBlank { "Nguồn ngoài" },
+                        filePath = filePath,
+                        durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                        positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                        addedAtMillis = obj.optLong("addedAtMillis", 0L)
+                    )
+                )
+            }
+            out.sortedByDescending { it.addedAtMillis }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    private fun saveExternalAudiobooks(items: List<ExternalAudiobookItem>) {
+        libraryRootDir.mkdirs()
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("title", item.title)
+                    put("author", item.author)
+                    put("filePath", item.filePath)
+                    put("durationMs", item.durationMs)
+                    put("positionMs", item.positionMs)
+                    put("addedAtMillis", item.addedAtMillis)
+                }
+            )
+        }
+        val tmp = File(libraryRootDir, "external_audiobooks_index.json.tmp")
+        tmp.writeText(arr.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(externalAudiobooksIndexFile)) {
+            externalAudiobooksIndexFile.writeText(arr.toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    suspend fun importExternalAudiobookFromUri(
+        context: Context,
+        uri: Uri
+    ): Result<ExternalAudiobookItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = context.contentResolver
+            var displayName = "Sách nói"
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        displayName = cursor.getString(idx)?.trim().orEmpty().ifBlank { displayName }
+                    }
+                }
+            }
+            val rawExt = displayName.substringAfterLast('.', "").lowercase()
+            val safeExt = if (rawExt in setOf("mp3", "m4a", "m4b", "wav", "ogg", "aac", "flac", "opus", "webm")) {
+                rawExt
+            } else {
+                "mp3"
+            }
+            val fallbackTitle = displayName.substringBeforeLast('.').trim().ifBlank { "Sách nói mới" }
+            val id = UUID.randomUUID().toString()
+            externalAudiobooksDir.mkdirs()
+            val destFile = File(externalAudiobooksDir, "$id.$safeExt")
+
+            val input = resolver.openInputStream(uri)
+                ?: throw IllegalStateException("Không thể đọc tệp âm thanh đã chọn.")
+            input.use { src ->
+                FileOutputStream(destFile).use { dst ->
+                    src.copyTo(dst, bufferSize = 32 * 1024)
+                }
+            }
+            if (!destFile.isFile || destFile.length() <= 0L) {
+                destFile.delete()
+                throw IllegalStateException("Tệp âm thanh rỗng hoặc không hợp lệ.")
+            }
+
+            var extractedTitle = fallbackTitle
+            var extractedAuthor = "Sách nói ngoại tuyến"
+            var durationMs = 0L
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(destFile.absolutePath)
+                val metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()
+                val metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()
+                val metaDur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                if (!metaTitle.isNullOrBlank()) extractedTitle = metaTitle
+                if (!metaArtist.isNullOrBlank()) extractedAuthor = metaArtist
+                if (metaDur != null && metaDur > 0L) durationMs = metaDur
+            } catch (_: Throwable) {
+                // Keep fallback metadata
+            } finally {
+                runCatching { retriever.release() }
+            }
+
+            val created = ExternalAudiobookItem(
+                id = id,
+                title = extractedTitle,
+                author = extractedAuthor,
+                filePath = destFile.absolutePath,
+                durationMs = durationMs,
+                positionMs = 0L,
+                addedAtMillis = System.currentTimeMillis()
+            )
+            synchronized(this@LibraryManager) {
+                val current = loadExternalAudiobooks()
+                saveExternalAudiobooks(listOf(created) + current)
+            }
+            created
+        }
+    }
+
+    @Synchronized
+    fun updateExternalAudiobookProgress(id: String, positionMs: Long, durationMs: Long) {
+        val current = loadExternalAudiobooks()
+        var changed = false
+        val updated = current.map { item ->
+            if (item.id == id) {
+                changed = true
+                item.copy(
+                    positionMs = positionMs.coerceAtLeast(0L),
+                    durationMs = if (durationMs > 0L) durationMs else item.durationMs
+                )
+            } else item
+        }
+        if (changed) {
+            saveExternalAudiobooks(updated)
+        }
+    }
+
+    @Synchronized
+    fun renameExternalAudiobook(id: String, rawNewTitle: String): List<ExternalAudiobookItem> {
+        val clean = rawNewTitle.trim()
+        val current = loadExternalAudiobooks()
+        if (clean.isEmpty()) return current
+        val updated = current.map { item ->
+            if (item.id == id) item.copy(title = clean) else item
+        }
+        saveExternalAudiobooks(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun deleteExternalAudiobook(id: String): List<ExternalAudiobookItem> {
+        val current = loadExternalAudiobooks()
+        val target = current.firstOrNull { it.id == id }
+        target?.let { runCatching { File(it.filePath).delete() } }
+        val updated = current.filterNot { it.id == id }
+        saveExternalAudiobooks(updated)
         return updated
     }
 

@@ -259,6 +259,7 @@ class BookAudioPlaybackService : Service() {
             activePrefs = libraryManager.getReaderPreferences()
             when (intent?.action) {
                 ACTION_PLAY_AT -> {
+                    runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
                     val bookId = intent.getStringExtra(EXTRA_BOOK_ID)
                     if (bookId == null) {
                         ensureForegroundNotification(
@@ -281,11 +282,18 @@ class BookAudioPlaybackService : Service() {
                 }
 
                 ACTION_TOGGLE_PLAY_PAUSE -> {
+                    val requestedBookId = intent.getStringExtra(EXTRA_BOOK_ID)
+                    val extState = com.example.audio.ExternalAudiobookPlayer.state.value
+                    if (requestedBookId == null && extState.activeId != null && !isPlaying) {
+                        com.example.audio.ExternalAudiobookPlayer.toggleCurrent(applicationContext)
+                        return START_NOT_STICKY
+                    }
                     if (isPlaying) {
-                        pausePlayback(keepAmbientOnPause = true)
+                        pausePlayback()
                     } else {
-                        val bookId = intent.getStringExtra(EXTRA_BOOK_ID) ?: activeBookId
+                        val bookId = requestedBookId ?: activeBookId
                         if (bookId != null) {
+                            runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
                             val chapIdx = if (intent.hasExtra(EXTRA_CHAPTER_INDEX)) {
                                 intent.getIntExtra(EXTRA_CHAPTER_INDEX, activeChapterIndex)
                             } else {
@@ -314,7 +322,7 @@ class BookAudioPlaybackService : Service() {
                     }
                 }
 
-                ACTION_PAUSE -> pausePlayback(keepAmbientOnPause = true)
+                ACTION_PAUSE -> pausePlayback()
                 ACTION_PREV_PARAGRAPH -> stepParagraph(-1)
                 ACTION_NEXT_PARAGRAPH -> stepParagraph(+1)
                 ACTION_SYNC_SETTINGS -> reloadSettingsAndRefreshActiveAudio()
@@ -427,6 +435,29 @@ class BookAudioPlaybackService : Service() {
             ACTION_SET_SLEEP_TIMER -> {
                 val minutes = intent.getIntExtra(EXTRA_SLEEP_TIMER_MINUTES, 0)
                 applySleepTimer(minutes)
+            }
+
+            ACTION_SYNC_EXTERNAL_AUDIOBOOK -> {
+                val extTitle = intent.getStringExtra(EXTRA_EXT_AUDIO_TITLE).orEmpty().ifBlank { "Sách nói" }
+                val extAuthor = intent.getStringExtra(EXTRA_EXT_AUDIO_AUTHOR).orEmpty().ifBlank { "Sách nói ngoại tuyến" }
+                val extPlaying = intent.getBooleanExtra(EXTRA_EXT_AUDIO_PLAYING, false)
+                val extActive = intent.getBooleanExtra(EXTRA_EXT_AUDIO_ACTIVE, false)
+                if (extActive) {
+                    ensureForegroundNotification(
+                        title = extTitle,
+                        subtitle = if (extPlaying) extAuthor else "$extAuthor · Đã tạm dừng",
+                        playing = extPlaying
+                    )
+                } else if (!isPlaying && !AudioPlaybackStateHolder.state.value.hasActiveSession) {
+                    stopForegroundAndSelf()
+                }
+            }
+
+            ACTION_STOP_TTS_FOR_AUDIOBOOK -> {
+                if (isPlaying || isPreviewingAmbient || isPreviewingVoice) {
+                    pausePlayback()
+                }
+                runCatching { com.example.wde.WdeLiveReaderEngine.stopSpeaking() }
             }
 
                 ACTION_STOP -> stopPlaybackAndService()
@@ -1853,15 +1884,14 @@ class BookAudioPlaybackService : Service() {
         activeParagraphGeneration += 1L
         isPlaying = false
         isSynthesizingAi = false
-        isSessionPausedWithAmbient = keepAmbientOnPause &&
-            activeBookId != null &&
-            activePrefs.autoPlayAmbientWithAudio &&
-            activePrefs.isAnyAmbientActive
+        isPreviewingAmbient = false
+        isSessionPausedWithAmbient = false
         paragraphFinalUtteranceId = ""
         runCatching { ttsEngine?.stop() }
         if (::vieNeuPlayer.isInitialized) {
             vieNeuPlayer.stop()
         }
+        ambientEngine.stop()
         syncAmbientPlayback()
         publishState()
         persistProgressAsync(activeBookId, activeChapterIndex, speakingParagraphIndex.coerceAtLeast(0))
@@ -2249,7 +2279,7 @@ class BookAudioPlaybackService : Service() {
             isSessionPausedWithAmbient = false
         }
         val voiceSpeaking = isPlaying || isPreviewingVoice
-        val shouldPlayForBook = (isPlaying || isSessionPausedWithAmbient) && activePrefs.autoPlayAmbientWithAudio
+        val shouldPlayForBook = isPlaying && activePrefs.autoPlayAmbientWithAudio
         if (shouldPlayForBook || isPreviewingAmbient) {
             when {
                 !customPath.isNullOrBlank() -> {
@@ -2635,6 +2665,8 @@ class BookAudioPlaybackService : Service() {
         }
         isSynthesizingAi = false
         ambientEngine.stop()
+        runCatching { com.example.wde.WdeLiveReaderEngine.stopSpeaking() }
+        runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
         persistProgressAsync(activeBookId, activeChapterIndex, speakingParagraphIndex.coerceAtLeast(0))
         activeBookId = null
         activeBookCoverPath = null
@@ -2692,7 +2724,7 @@ class BookAudioPlaybackService : Service() {
 
                         override fun onPause() {
                             if (isPlaying) {
-                                pausePlayback(keepAmbientOnPause = true)
+                                pausePlayback()
                             }
                         }
 
@@ -2879,9 +2911,14 @@ class BookAudioPlaybackService : Service() {
             "Chuyển tiếp",
             serviceActionPending(ACTION_NEXT_PARAGRAPH, 13)
         ).build()
+        val stopAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+            "Tắt",
+            serviceActionPending(ACTION_STOP, 14)
+        ).build()
 
         val mediaStyle = Notification.MediaStyle()
-            .setShowActionsInCompactView(0, 1, 2)
+            .setShowActionsInCompactView(0, 1, 3)
             .apply {
                 if (session != null) {
                     setMediaSession(session.sessionToken)
@@ -2909,6 +2946,7 @@ class BookAudioPlaybackService : Service() {
             .addAction(prevAction)
             .addAction(toggleAction)
             .addAction(nextAction)
+            .addAction(stopAction)
             .setStyle(mediaStyle)
 
         if (coverBitmap != null) {
@@ -2938,6 +2976,29 @@ class BookAudioPlaybackService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        isPreviewingAmbient = false
+        isSessionPausedWithAmbient = false
+        val extState = com.example.audio.ExternalAudiobookPlayer.state.value
+        if (!isPlaying && !extState.isPlaying) {
+            stopPlaybackAndService()
+        } else if (extState.isPlaying) {
+            ensureForegroundNotification(
+                title = extState.title.ifBlank { "Đang phát sách nói" },
+                subtitle = extState.author.ifBlank { "Nhấn Tắt để dừng toàn bộ âm thanh" },
+                playing = true
+            )
+        } else {
+            // Giữ popup điều khiển trên thông báo & màn hình khóa kèm nút "Tắt" để tắt toàn bộ âm thanh
+            ensureForegroundNotification(
+                title = activeBookTitle.ifBlank { "Đang phát sách nói" },
+                subtitle = activeChapterTitle.ifBlank { "Nhấn Tắt để dừng toàn bộ âm thanh" },
+                playing = true
+            )
+        }
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         sleepTimerHandler.removeCallbacksAndMessages(null)
@@ -2947,6 +3008,7 @@ class BookAudioPlaybackService : Service() {
         cachedCoverBitmap = null
         cachedCoverPath = null
         ambientEngine.stop()
+        runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
         if (::vieNeuPlayer.isInitialized) {
             vieNeuPlayer.shutdown()
         }
@@ -2979,6 +3041,8 @@ class BookAudioPlaybackService : Service() {
         private const val ACTION_STOP_PREVIEW = "com.example.service.AUDIO_STOP_PREVIEW"
         private const val ACTION_PREVIEW_AMBIENT = "com.example.service.AUDIO_PREVIEW_AMBIENT"
         private const val ACTION_SET_SLEEP_TIMER = "com.example.service.AUDIO_SET_SLEEP_TIMER"
+        private const val ACTION_SYNC_EXTERNAL_AUDIOBOOK = "com.example.service.AUDIO_SYNC_EXTERNAL_AUDIOBOOK"
+        private const val ACTION_STOP_TTS_FOR_AUDIOBOOK = "com.example.service.AUDIO_STOP_TTS_FOR_AUDIOBOOK"
         private const val ACTION_STOP = "com.example.service.AUDIO_STOP"
 
         const val PRONUNCIATION_PREVIEW_TAG = "pronunciation_phrase_preview"
@@ -2998,6 +3062,10 @@ class BookAudioPlaybackService : Service() {
         private const val EXTRA_PREVIEW_TEXT = "extra_preview_text"
         private const val EXTRA_AMBIENT_PREVIEW_ACTIVE = "extra_ambient_preview_active"
         private const val EXTRA_SLEEP_TIMER_MINUTES = "extra_sleep_timer_minutes"
+        private const val EXTRA_EXT_AUDIO_TITLE = "extra_ext_audio_title"
+        private const val EXTRA_EXT_AUDIO_AUTHOR = "extra_ext_audio_author"
+        private const val EXTRA_EXT_AUDIO_PLAYING = "extra_ext_audio_playing"
+        private const val EXTRA_EXT_AUDIO_ACTIVE = "extra_ext_audio_active"
 
         fun playAt(
             context: Context,
@@ -3162,6 +3230,38 @@ class BookAudioPlaybackService : Service() {
             val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
                 action = ACTION_SET_SLEEP_TIMER
                 putExtra(EXTRA_SLEEP_TIMER_MINUTES, minutes)
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+
+        fun syncExternalAudiobookNotification(
+            context: Context,
+            title: String,
+            author: String,
+            isPlaying: Boolean,
+            isActive: Boolean
+        ) {
+            val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
+                action = ACTION_SYNC_EXTERNAL_AUDIOBOOK
+                putExtra(EXTRA_EXT_AUDIO_TITLE, title)
+                putExtra(EXTRA_EXT_AUDIO_AUTHOR, author)
+                putExtra(EXTRA_EXT_AUDIO_PLAYING, isPlaying)
+                putExtra(EXTRA_EXT_AUDIO_ACTIVE, isActive)
+            }
+            if (isActive && isPlaying) {
+                runCatching {
+                    ContextCompat.startForegroundService(context.applicationContext, intent)
+                }.onFailure {
+                    runCatching { context.applicationContext.startService(intent) }
+                }
+            } else {
+                runCatching { context.applicationContext.startService(intent) }
+            }
+        }
+
+        fun stopTtsOnlyForExternalAudiobook(context: Context) {
+            val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
+                action = ACTION_STOP_TTS_FOR_AUDIOBOOK
             }
             runCatching { context.applicationContext.startService(intent) }
         }

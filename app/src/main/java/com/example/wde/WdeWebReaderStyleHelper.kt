@@ -106,6 +106,13 @@ object WdeWebReaderStyleHelper {
             borderRgba = "rgba(51, 51, 51, 0.18)",
             veilRgba = "rgba(48, 42, 34, 0.05)"
         )
+        ReaderPaperTheme.EINK_WHITE -> PaperWebPalette(
+            bgHex = "#FFFFFF",
+            inkHex = "#000000",
+            linkHex = "#1D5CD6",
+            borderRgba = "rgba(0, 0, 0, 0.18)",
+            veilRgba = "rgba(0, 0, 0, 0)"
+        )
         ReaderPaperTheme.DARK_NIGHT -> PaperWebPalette(
             bgHex = "#141416",
             inkHex = "#F4F1EA",
@@ -307,7 +314,8 @@ object WdeWebReaderStyleHelper {
         val isTexturedSolidPaper = config.paperTheme in setOf(
             ReaderPaperTheme.BOOK_BROWN,
             ReaderPaperTheme.WARM_CREAM,
-            ReaderPaperTheme.PURE_WHITE
+            ReaderPaperTheme.PURE_WHITE,
+            ReaderPaperTheme.EINK_WHITE
         )
         val paperBgCss = if (palette.drawableRes != null) {
             val ext = if (palette.mimeType == "image/png") "png" else "jpg"

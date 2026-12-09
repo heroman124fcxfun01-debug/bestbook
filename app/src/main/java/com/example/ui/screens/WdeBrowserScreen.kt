@@ -18,6 +18,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import com.example.ui.components.LiquidDropletSelectionContainer
 import com.example.ui.components.LiquidDropletSlider
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -198,9 +199,13 @@ fun WdeBrowserScreen(
     var urlDraft by remember { mutableStateOf(wdeState.currentUrl) }
     var showScanConfigDialog by remember { mutableStateOf(false) }
     var showContinueScanDialog by remember { mutableStateOf(false) }
+    var showLiveAppendPickerDialog by remember { mutableStateOf(false) }
+    var resumeDialogAfterPickNext by remember { mutableStateOf<String?>(null) }
     var showWebReaderPopover by remember { mutableStateOf(false) }
     var pendingBookTitle by remember { mutableStateOf("") }
     var exitCheckpointPrompt by remember { mutableStateOf<WdeScanCheckpoint?>(null) }
+    var exitPromptShouldCloseWde by remember { mutableStateOf(false) }
+    var exitPromptTriggeredByLiveReader by remember { mutableStateOf(false) }
 
     // Recent web-scraped EPUB books from Library (PHẦN 1) for "Quét tiếp"
     val recentRecordMap = remember(wdeState.recentBooks) {
@@ -267,14 +272,30 @@ fun WdeBrowserScreen(
         }
     }
 
+    fun promptSaveLiveCollectedIfAny(closeWdeOnDefer: Boolean): Boolean {
+        if (!WdeScraperEngine.hasUnsavedCollectedChapters()) return false
+        val checkpoint = WdeScraperEngine.prepareExitCheckpointForPrompt(context)
+        if (checkpoint != null && checkpoint.chapterCount > 0) {
+            exitPromptShouldCloseWde = closeWdeOnDefer
+            exitPromptTriggeredByLiveReader = !closeWdeOnDefer
+            exitCheckpointPrompt = checkpoint
+            return true
+        }
+        return false
+    }
+
     fun requestExitWdeBrowser() {
         focusManager.clearFocus()
         isAssistiveMenuOpen = false
         showWebReaderPopover = false
         showResultsPopup = false
+        showLiveAppendPickerDialog = false
+        resumeDialogAfterPickNext = null
         WdeLiveReaderEngine.exitLiveReader()
         val checkpoint = WdeScraperEngine.prepareExitCheckpointForPrompt(context)
         if (checkpoint != null && checkpoint.chapterCount > 0) {
+            exitPromptShouldCloseWde = true
+            exitPromptTriggeredByLiveReader = false
             exitCheckpointPrompt = checkpoint
         } else {
             if (wdeState.isActiveJob) {
@@ -287,9 +308,20 @@ fun WdeBrowserScreen(
     // Back button closes dialogs/popups/menus first, then navigates WebView history, then exits browser
     BackHandler {
         when {
-            exitCheckpointPrompt != null -> exitCheckpointPrompt = null
+            exitCheckpointPrompt != null -> {
+                exitCheckpointPrompt = null
+                exitPromptTriggeredByLiveReader = false
+            }
+            showLiveAppendPickerDialog -> showLiveAppendPickerDialog = false
             liveReaderState.isBlackScreenSaver -> WdeLiveReaderEngine.setBlackScreenSaver(false)
-            liveReaderState.isPickingNextButton -> WdeLiveReaderEngine.setPickingNextButton(false)
+            liveReaderState.isPickingNextButton -> {
+                WdeLiveReaderEngine.setPickingNextButton(false)
+                when (resumeDialogAfterPickNext) {
+                    "scan" -> showScanConfigDialog = true
+                    "continue_scan" -> showContinueScanDialog = true
+                }
+                resumeDialogAfterPickNext = null
+            }
             wdeState.phase == WdeScrapePhase.READY_TO_SAVE -> WdeScraperEngine.dismissReadyToSaveDialog()
             showContinueScanDialog -> showContinueScanDialog = false
             showScanConfigDialog -> showScanConfigDialog = false
@@ -1212,20 +1244,57 @@ fun WdeBrowserScreen(
                 savedNextTarget = wdeState.savedNextTargetForHost,
                 isDarkSurface = isDarkDroplet,
                 onTogglePlayPause = { WdeLiveReaderEngine.togglePlayPauseSpeaking(context) },
-                onStopSpeaking = { WdeLiveReaderEngine.stopSpeaking() },
-                onManualNextPage = { WdeLiveReaderEngine.triggerManualNextPage() },
+                onStopSpeaking = {
+                    WdeLiveReaderEngine.stopSpeaking()
+                    if (liveReaderState.isCollectingEpub && WdeScraperEngine.hasUnsavedCollectedChapters()) {
+                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
+                    }
+                },
+                onToggleCollectNewEpub = {
+                    val turnedOn = WdeLiveReaderEngine.toggleCollectNewEpub(context)
+                    if (!turnedOn && WdeScraperEngine.hasUnsavedCollectedChapters()) {
+                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
+                    }
+                },
+                onOpenAppendBookPicker = {
+                    focusManager.clearFocus()
+                    showWebReaderPopover = false
+                    showResultsPopup = false
+                    isAssistiveMenuOpen = false
+                    showLiveAppendPickerDialog = true
+                },
+                onClearAppendTarget = {
+                    val hadUnsaved = WdeScraperEngine.hasUnsavedCollectedChapters()
+                    WdeLiveReaderEngine.clearAppendTargetBook()
+                    if (hadUnsaved) {
+                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
+                    }
+                },
                 onSelectPageTurnMode = { mode -> WdeLiveReaderEngine.setPageTurnMode(mode) },
-                onStartPickNextButton = { WdeLiveReaderEngine.setPickingNextButton(true) },
-                onCancelPickNextButton = { WdeLiveReaderEngine.setPickingNextButton(false) },
+                onStartPickNextButton = {
+                    resumeDialogAfterPickNext = null
+                    WdeLiveReaderEngine.setPickingNextButton(true)
+                },
+                onCancelPickNextButton = {
+                    WdeLiveReaderEngine.setPickingNextButton(false)
+                    when (resumeDialogAfterPickNext) {
+                        "scan" -> showScanConfigDialog = true
+                        "continue_scan" -> showContinueScanDialog = true
+                    }
+                    resumeDialogAfterPickNext = null
+                },
                 onPickNextButtonCoordinate = { relX, relY ->
                     WdeScraperEngine.inspectPointForNextTarget(context, relX, relY) { target ->
                         WdeScraperEngine.saveCustomNextTarget(context, target)
                         WdeLiveReaderEngine.setPickingNextButton(false)
+                        when (resumeDialogAfterPickNext) {
+                            "scan" -> showScanConfigDialog = true
+                            "continue_scan" -> showContinueScanDialog = true
+                        }
+                        resumeDialogAfterPickNext = null
                     }
                 },
                 onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
-                onToggleAutoTurnTimer = { enabled -> WdeLiveReaderEngine.toggleAutoTurnTimer(context, enabled) },
-                onChangeAutoTurnInterval = { sec -> WdeLiveReaderEngine.setAutoTurnIntervalSec(sec) },
                 onOpenStylePopover = {
                     if (!wdeState.webReaderEnabled) {
                         WdeScraperEngine.setWebReaderEnabled(
@@ -1239,7 +1308,13 @@ fun WdeBrowserScreen(
                 },
                 onSetControlsVisible = { visible -> WdeLiveReaderEngine.setControlsVisible(visible) },
                 onSetBlackScreenSaver = { enabled -> WdeLiveReaderEngine.setBlackScreenSaver(enabled) },
-                onExitLiveReader = { WdeLiveReaderEngine.exitLiveReader() }
+                onExitLiveReader = {
+                    val hadUnsaved = WdeScraperEngine.hasUnsavedCollectedChapters()
+                    WdeLiveReaderEngine.exitLiveReader()
+                    if (hadUnsaved) {
+                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
+                    }
+                }
             )
 
             // =====================================================================
@@ -1304,20 +1379,64 @@ fun WdeBrowserScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 320.dp)
+                        .neoHardOffsetShadow(
+                            cornerRadius = 28.dp,
+                            offsetX = 3.dp,
+                            offsetY = 4.dp,
+                            shadowColor = if (isDarkDroplet) Color(0x66000000) else shadowCol
+                        )
                         .clip(RoundedCornerShape(28.dp))
                         .background(padSurface)
-                        .border(1.4.dp, padBorder, RoundedCornerShape(28.dp))
-                        .border(0.8.dp, padOuterStroke, RoundedCornerShape(28.dp))
+                        .border(1.5.dp, borderCol.copy(alpha = if (isDarkDroplet) 0.55f else 0.72f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {}
                         )
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                         .testTag("wde_assistive_action_pad"),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Header: Tiêu đề WDE + Nút dấu X đỏ nổi bật thoát ngay khỏi chế độ WDE
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Công cụ WDE",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = dropletInk.copy(alpha = 0.88f),
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { requestExitWdeBrowser() }
+                                .testTag("wde_assistive_header_exit_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(IosRed.copy(alpha = if (isDarkDroplet) 0.24f else 0.14f))
+                                    .border(1.2.dp, IosRed.copy(alpha = 0.70f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Thoát chế độ WDE",
+                                    tint = IosRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
                     // Row 1: Quét/Dừng · Quét tiếp · Lưu
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1504,7 +1623,11 @@ fun WdeBrowserScreen(
                                 } else if (!liveReaderState.areControlsVisible) {
                                     WdeLiveReaderEngine.setControlsVisible(true)
                                 } else {
+                                    val hadUnsaved = WdeScraperEngine.hasUnsavedCollectedChapters()
                                     WdeLiveReaderEngine.exitLiveReader()
+                                    if (hadUnsaved) {
+                                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
+                                    }
                                 }
                             },
                             modifier = Modifier.width(104.dp)
@@ -1568,11 +1691,14 @@ fun WdeBrowserScreen(
             initialBookTitle = pendingBookTitle,
             detectedStory = wdeState.detectedStory,
             isInspectingSourcePage = wdeState.isInspectingSourcePage,
-            hasSavedCustomTarget = false,
+            savedNextTarget = wdeState.savedNextTargetForHost,
             initialMaxBackgroundMinutes = wdeState.maxBackgroundMinutes,
-            initialMinPageDelayMs = wdeState.minPageDelayMs,
-            initialTurboModeEnabled = wdeState.turboModeEnabled,
-            onRefreshSourcePage = { WdeScraperEngine.inspectCurrentSourcePage(context) },
+            onStartPickNextButton = {
+                resumeDialogAfterPickNext = "scan"
+                showScanConfigDialog = false
+                WdeLiveReaderEngine.setPickingNextButton(true)
+            },
+            onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
             onDismiss = { showScanConfigDialog = false },
             onStartScan = { config, bookTitle ->
                 showScanConfigDialog = false
@@ -1598,11 +1724,14 @@ fun WdeBrowserScreen(
             otherEpubBooks = otherEpubBooks,
             detectedStory = wdeState.detectedStory,
             isInspectingSourcePage = wdeState.isInspectingSourcePage,
-            hasSavedCustomTarget = false,
+            savedNextTarget = wdeState.savedNextTargetForHost,
             initialMaxBackgroundMinutes = wdeState.maxBackgroundMinutes,
-            initialMinPageDelayMs = wdeState.minPageDelayMs,
-            initialTurboModeEnabled = wdeState.turboModeEnabled,
-            onRefreshSourcePage = { WdeScraperEngine.inspectCurrentSourcePage(context) },
+            onStartPickNextButton = {
+                resumeDialogAfterPickNext = "continue_scan"
+                showContinueScanDialog = false
+                WdeLiveReaderEngine.setPickingNextButton(true)
+            },
+            onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
             onDismiss = { showContinueScanDialog = false },
             onStartAppendScan = { config ->
                 showContinueScanDialog = false
@@ -1615,6 +1744,26 @@ fun WdeBrowserScreen(
                     onMinimizeToBackground()
                 }
             }
+        )
+    }
+
+    // =========================================================================
+    // 3c. LIVE READER "GOM TIẾP" BOOK PICKER DIALOG (Chọn file EPUB để lưu tiếp khi nghe đọc OCR)
+    // =========================================================================
+    if (showLiveAppendPickerDialog) {
+        WdeLiveReaderAppendBookPickerDialog(
+            recentWebBooks = recentWebBooks,
+            otherEpubBooks = otherEpubBooks,
+            onSelectBook = { book ->
+                showLiveAppendPickerDialog = false
+                WdeLiveReaderEngine.selectAppendTargetBook(
+                    context = context,
+                    bookId = book.id,
+                    bookTitle = book.title,
+                    existingChapterCount = book.chapterCount
+                )
+            },
+            onDismiss = { showLiveAppendPickerDialog = false }
         )
     }
 
@@ -1646,35 +1795,52 @@ fun WdeBrowserScreen(
     }
 
     // =========================================================================
-    // 5. EXIT CHECKPOINT PROMPT ("Quét tiếp" / "Lưu" / "Để sau") — chỉ hiện khi thoát WDE có phiên quét dở
+    // 5. EXIT / LIVE READER CHECKPOINT PROMPT ("Tiếp tục" / "Lưu" / "Để sau")
     // =========================================================================
     val exitCheckpoint = exitCheckpointPrompt
     if (exitCheckpoint != null) {
         WdeCheckpointRecoveryDialog(
             checkpoint = exitCheckpoint,
             onResumeScan = {
+                val fromLiveReader = exitPromptTriggeredByLiveReader
                 exitCheckpointPrompt = null
-                ensureNotificationPermission()
-                WdeScraperEngine.resumeFromCheckpoint(context)
-                if (exitCheckpoint.config.runInBackground) {
-                    onMinimizeToBackground()
+                exitPromptTriggeredByLiveReader = false
+                if (fromLiveReader) {
+                    WdeLiveReaderEngine.setLiveReaderActive(true)
+                    WdeLiveReaderEngine.startSpeaking(context)
+                } else {
+                    ensureNotificationPermission()
+                    WdeScraperEngine.resumeFromCheckpoint(context)
+                    if (exitCheckpoint.config.runInBackground) {
+                        onMinimizeToBackground()
+                    }
                 }
             },
             onSaveNow = {
                 exitCheckpointPrompt = null
+                exitPromptTriggeredByLiveReader = false
                 WdeScraperEngine.openSaveDialogFromCheckpoint(context)
             },
             onDeferForLater = {
+                val shouldClose = exitPromptShouldCloseWde
                 exitCheckpointPrompt = null
-                onCloseBrowser()
+                exitPromptTriggeredByLiveReader = false
+                if (shouldClose) {
+                    onCloseBrowser()
+                }
             },
             onDiscardCheckpoint = {
+                val shouldClose = exitPromptShouldCloseWde
                 exitCheckpointPrompt = null
+                exitPromptTriggeredByLiveReader = false
                 WdeScraperEngine.discardPendingCheckpoint(context)
-                onCloseBrowser()
+                if (shouldClose) {
+                    onCloseBrowser()
+                }
             },
             onDismiss = {
                 exitCheckpointPrompt = null
+                exitPromptTriggeredByLiveReader = false
             }
         )
     }
@@ -2083,10 +2249,26 @@ private fun WdeWebReaderStylePopover(
                     color = primaryInk
                 )
 
+                LiquidDropletSelectionContainer(
+                    selectedKey = prefs.paperTheme,
+                    accentColor = IosBlue,
+                    cornerRadius = 10.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    WdePaperColorSwatch(
+                        color = Color(0xFFFFFFFF),
+                        label = "Trắng",
+                        labelInk = Color(0xFF000000),
+                        selected = prefs.paperTheme == ReaderPaperTheme.EINK_WHITE,
+                        tag = "wde_paper_eink_white",
+                        onClick = { onSelectPaperTheme(ReaderPaperTheme.EINK_WHITE) },
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.EINK_WHITE)
+                    )
                     WdePaperColorSwatch(
                         color = ReaderBrownPaper,
                         label = "Cổ điển",
@@ -2094,7 +2276,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.BOOK_BROWN,
                         tag = "wde_paper_brown",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.BOOK_BROWN) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.BOOK_BROWN)
                     )
                     WdePaperColorSwatch(
                         color = ReaderCreamPaper,
@@ -2103,7 +2285,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.WARM_CREAM,
                         tag = "wde_paper_cream",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.WARM_CREAM) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.WARM_CREAM)
                     )
                     WdePaperColorSwatch(
                         color = ReaderWhitePaper,
@@ -2112,7 +2294,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.PURE_WHITE,
                         tag = "wde_paper_white",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.PURE_WHITE) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.PURE_WHITE)
                     )
                     WdePaperColorSwatch(
                         color = ReaderDarkPaper,
@@ -2121,7 +2303,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.DARK_NIGHT,
                         tag = "wde_paper_dark",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.DARK_NIGHT) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.DARK_NIGHT)
                     )
                 }
 
@@ -2135,7 +2317,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.OLD_BOOK_PAPER,
                         tag = "wde_paper_old_book",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.OLD_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.OLD_BOOK_PAPER)
                     )
                     WdePaperImageSwatch(
                         drawableRes = R.drawable.img_paper_yellowed_book,
@@ -2143,7 +2325,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.YELLOWED_BOOK_PAPER,
                         tag = "wde_paper_yellowed_book",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.YELLOWED_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.YELLOWED_BOOK_PAPER)
                     )
                 }
 
@@ -2158,7 +2340,7 @@ private fun WdeWebReaderStylePopover(
                         tag = "wde_paper_aged_book",
                         imageScale = 1.06f,
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.AGED_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.AGED_BOOK_PAPER)
                     )
                     WdePaperImageSwatch(
                         drawableRes = R.drawable.img_paper_mulberry_book,
@@ -2166,7 +2348,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.MULBERRY_BOOK_PAPER,
                         tag = "wde_paper_mulberry_book",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MULBERRY_BOOK_PAPER)
                     )
                 }
 
@@ -2180,7 +2362,7 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
                         tag = "wde_paper_vintage_floral",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.VINTAGE_FLORAL)
                     )
                     WdePaperImageSwatch(
                         drawableRes = R.drawable.img_paper_antique_parchment,
@@ -2188,8 +2370,10 @@ private fun WdeWebReaderStylePopover(
                         selected = prefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
                         tag = "wde_paper_antique_parchment",
                         onClick = { onSelectPaperTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.ANTIQUE_PARCHMENT)
                     )
+                }
+                }
                 }
             }
         }

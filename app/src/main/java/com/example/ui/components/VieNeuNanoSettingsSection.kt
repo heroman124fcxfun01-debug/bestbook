@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,7 +76,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Bộ chọn chuyển đổi giữa TTS Hệ thống và VieNeu-TTS v3 Turbo (AI ONNX 48 kHz).
+ * Bộ chọn chuyển đổi giữa TTS hệ thống và VieNeu V3 Turbo nằm gọn trên 1 hình viên thuốc dài,
+ * có giọt nước kính lỏng trắng sữa trượt mượt qua lại (đồng bộ thanh dock & tab Thư viện).
  */
 @Composable
 fun TtsEngineModeSelector(
@@ -82,90 +85,66 @@ fun TtsEngineModeSelector(
     onSelectEngine: (TtsEngineType) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardBg = neoSecondaryPaperColor()
-    val itemBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
     val borderCol = neoInkBorderColor()
     val shadowCol = neoHardShadowColor()
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(end = 3.dp, bottom = 3.dp)
-            .neoHardOffsetShadow(cornerRadius = 15.dp, offsetX = 3.dp, offsetY = 3.dp, shadowColor = shadowCol)
-            .clip(RoundedCornerShape(15.dp))
-            .background(cardBg)
-            .border(1.5.dp, borderCol, RoundedCornerShape(15.dp))
-            .padding(12.dp)
-            .testTag("tts_engine_selector_card"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(end = 2.dp, bottom = 2.dp)
+            .neoHardOffsetShadow(
+                cornerRadius = 999.dp,
+                offsetX = 2.5.dp,
+                offsetY = 2.5.dp,
+                shadowColor = shadowCol
+            )
+            .clip(CircleShape)
+            .background(trayBg)
+            .border(1.4.dp, borderCol, CircleShape)
+            .padding(4.dp)
+            .testTag("tts_engine_selector_card")
     ) {
-        Text(
-            text = "Bộ máy đọc sách (TTS Engine)",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = primaryInk
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        LiquidDropletSelectionContainer(
+            selectedKey = selectedEngine.storageKey,
+            accentColor = IosBlue,
+            cornerRadius = 22.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            TtsEngineType.entries.forEach { engine ->
-                val selected = selectedEngine == engine
-                val icon = when (engine) {
-                    TtsEngineType.SYSTEM_TTS -> Icons.Rounded.RecordVoiceOver
-                    TtsEngineType.VIENEU_TURBO -> Icons.Rounded.GraphicEq
-                }
-                val shortTitle = when (engine) {
-                    TtsEngineType.SYSTEM_TTS -> "TTS Hệ thống"
-                    TtsEngineType.VIENEU_TURBO -> "VieNeu v3 Turbo"
-                }
-                val subLabel = when (engine) {
-                    TtsEngineType.SYSTEM_TTS -> "Giọng gốc có sẵn"
-                    TtsEngineType.VIENEU_TURBO -> "AI Offline 48 kHz"
-                }
-                NeoBrutalistPressBox(
-                    onClick = { onSelectEngine(engine) },
-                    isPill = false,
-                    cornerRadius = 12.dp,
-                    shadowOffset = 2.dp,
-                    pressDepth = 2.dp,
-                    borderWidth = 1.5.dp,
-                    containerColor = if (selected) IosBlue else itemBg,
-                    borderColor = borderCol,
-                    shadowColor = shadowCol,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tts_engine_option_${engine.storageKey}")
-                ) {
-                    Column(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TtsEngineType.entries.forEach { engine ->
+                    val selected = selectedEngine == engine
+                    val label = when (engine) {
+                        TtsEngineType.SYSTEM_TTS -> "TTS hệ thống"
+                        TtsEngineType.VIENEU_TURBO -> "VieNeu V3 Turbo"
+                    }
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .liquidDropletOption(engine.storageKey)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectEngine(engine) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                            .testTag("tts_engine_option_${engine.storageKey}"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = engine.label,
-                            tint = if (selected) Color.White else IosBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
                         Text(
-                            text = shortTitle,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (selected) Color.White else primaryInk,
+                            text = label,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = if (selected) primaryInk else secondaryInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = subLabel,
-                            fontSize = 9.5.sp,
-                            color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
-                            maxLines = 1
                         )
                     }
                 }
@@ -213,7 +192,8 @@ fun VieNeuNanoSettingsSection(
     onToggleClarityBoost: (Boolean) -> Unit = {},
     onChangeSpeechRate: (Float) -> Unit,
     onChangeSentencePauseMs: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bottomContent: (@Composable () -> Unit)? = null
 ) {
     val cardBg = neoSecondaryPaperColor()
     val itemBg = neoPaperSurfaceColor()
@@ -279,7 +259,11 @@ fun VieNeuNanoSettingsSection(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "VieNeu-TTS v3 Turbo (AI 48 kHz)",
+                    text = if (showVoiceCloning) {
+                        "VieNeu-TTS v3 Turbo (AI 48 kHz)"
+                    } else {
+                        "Thư viện giọng"
+                    },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk
@@ -288,7 +272,7 @@ fun VieNeuNanoSettingsSection(
                     text = if (showVoiceCloning) {
                         "MOSS Codec 48 kHz • Prefetch mượt & mát máy • Nhân bản giọng 3–8 giây"
                     } else {
-                        "Chọn giọng đọc 48 kHz, tốc độ & ngắt nghỉ"
+                        "Tạo giọng ở Studio"
                     },
                     fontSize = 10.sp,
                     color = secondaryInk
@@ -539,17 +523,19 @@ fun VieNeuNanoSettingsSection(
 
         // 2. Chọn giọng đọc (mở Thư viện giọng VieNeu Turbo 48 kHz) + Nghe thử
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Thư viện giọng",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk
-                )
+            if (showVoiceCloning) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Thư viện giọng",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryInk
+                    )
+                }
             }
 
             Row(
@@ -990,70 +976,37 @@ fun VieNeuNanoSettingsSection(
 
         HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
 
-        // 3. Tốc độ đọc & Độ ngắt nghỉ giữa các câu
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Tốc độ đọc",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk,
-                    softWrap = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = String.format(Locale.US, "%.2fx", effectiveSpeed),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = IosBlue
-                )
-            }
+        // 3. Tốc độ đọc & Độ ngắt nghỉ giữa các câu (Tiêu đề bên trái — [ - ] [ số ] [ + ] bên phải)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LiquidDropletSlider(
+                label = "Tốc độ đọc",
                 value = effectiveSpeed.coerceIn(LibraryManager.MIN_ADVANCED_RATE, LibraryManager.MAX_ADVANCED_RATE),
                 onValueChange = onChangeSpeechRate,
                 valueRange = LibraryManager.MIN_ADVANCED_RATE..LibraryManager.MAX_ADVANCED_RATE,
+                stepDelta = LibraryManager.STEP_ADVANCED_RATE,
+                valueFormatter = { String.format(Locale.US, "%.2fx", it) },
                 accentColor = IosBlue,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("vieneu_speed_slider")
+                modifier = Modifier.testTag("vieneu_speed_slider")
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Độ ngắt nghỉ giữa câu",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk,
-                    softWrap = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "${readerPrefs.sentencePauseMs} ms",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = IosBlue
-                )
-            }
             LiquidDropletSlider(
+                label = "Độ ngắt nghỉ giữa câu",
                 value = readerPrefs.sentencePauseMs.toFloat().coerceIn(
                     LibraryManager.MIN_SENTENCE_PAUSE_MS.toFloat(),
                     LibraryManager.MAX_SENTENCE_PAUSE_MS.toFloat()
                 ),
                 onValueChange = { onChangeSentencePauseMs(it.roundToInt()) },
                 valueRange = LibraryManager.MIN_SENTENCE_PAUSE_MS.toFloat()..LibraryManager.MAX_SENTENCE_PAUSE_MS.toFloat(),
+                stepDelta = LibraryManager.STEP_SENTENCE_PAUSE_MS.toFloat(),
+                valueFormatter = { "${it.roundToInt()} ms" },
                 accentColor = IosBlue,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("vieneu_pause_slider")
+                modifier = Modifier.testTag("vieneu_pause_slider")
             )
+        }
+
+        if (bottomContent != null) {
+            HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
+            bottomContent()
         }
     }
 

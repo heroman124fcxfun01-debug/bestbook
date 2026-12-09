@@ -495,142 +495,61 @@ fun AdvancedCustomVoiceSettingsSection(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // 1. Độ cao giọng (Pitch): 0.60f -> 1.40f
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Độ cao",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk,
-                    maxLines = 1,
-                    softWrap = true,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(min = 52.dp)
-                )
-                LiquidDropletSlider(
-                    value = draftPitch,
-                    enabled = isEnabled,
-                    onValueChange = { raw ->
-                        draftPitch = LibraryManager.snapFloatStep(
-                            value = raw,
-                            step = LibraryManager.STEP_ADVANCED_PITCH,
-                            min = LibraryManager.MIN_ADVANCED_PITCH,
-                            max = LibraryManager.MAX_ADVANCED_PITCH
-                        )
-                    },
-                    valueRange = LibraryManager.MIN_ADVANCED_PITCH..LibraryManager.MAX_ADVANCED_PITCH,
-                    steps = 15,
-                    accentColor = IosBlue,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("advanced_pitch_slider")
-                )
-                Text(
-                    text = String.format(Locale.US, "%.2fx", draftPitch),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isEnabled) IosBlue else secondaryInk,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    modifier = Modifier.widthIn(min = 40.dp)
-                )
-            }
+            LiquidDropletSlider(
+                label = "Độ cao",
+                value = draftPitch,
+                enabled = isEnabled,
+                onValueChange = { raw ->
+                    draftPitch = LibraryManager.snapFloatStep(
+                        value = raw,
+                        step = LibraryManager.STEP_ADVANCED_PITCH,
+                        min = LibraryManager.MIN_ADVANCED_PITCH,
+                        max = LibraryManager.MAX_ADVANCED_PITCH
+                    )
+                },
+                valueRange = LibraryManager.MIN_ADVANCED_PITCH..LibraryManager.MAX_ADVANCED_PITCH,
+                stepDelta = LibraryManager.STEP_ADVANCED_PITCH,
+                valueFormatter = { String.format(Locale.US, "%.2fx", it) },
+                accentColor = IosBlue,
+                modifier = Modifier.testTag("advanced_pitch_slider")
+            )
 
             // 2. Tốc độ đọc (Speech Rate): 0.70f -> 1.80f
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Tốc độ",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk,
-                    maxLines = 1,
-                    softWrap = true,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(min = 52.dp)
-                )
-                LiquidDropletSlider(
-                    value = draftRate,
-                    enabled = isEnabled,
-                    onValueChange = { raw ->
-                        draftRate = LibraryManager.snapFloatStep(
-                            value = raw,
-                            step = LibraryManager.STEP_ADVANCED_RATE,
-                            min = LibraryManager.MIN_ADVANCED_RATE,
-                            max = LibraryManager.MAX_ADVANCED_RATE
-                        )
-                    },
-                    valueRange = LibraryManager.MIN_ADVANCED_RATE..LibraryManager.MAX_ADVANCED_RATE,
-                    steps = 21,
-                    accentColor = IosBlue,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("advanced_rate_slider")
-                )
-                Text(
-                    text = String.format(Locale.US, "%.2fx", draftRate),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isEnabled) IosBlue else secondaryInk,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    modifier = Modifier.widthIn(min = 40.dp)
-                )
-            }
+            LiquidDropletSlider(
+                label = "Tốc độ",
+                value = draftRate,
+                enabled = isEnabled,
+                onValueChange = { raw ->
+                    draftRate = LibraryManager.snapFloatStep(
+                        value = raw,
+                        step = LibraryManager.STEP_ADVANCED_RATE,
+                        min = LibraryManager.MIN_ADVANCED_RATE,
+                        max = LibraryManager.MAX_ADVANCED_RATE
+                    )
+                },
+                valueRange = LibraryManager.MIN_ADVANCED_RATE..LibraryManager.MAX_ADVANCED_RATE,
+                stepDelta = LibraryManager.STEP_ADVANCED_RATE,
+                valueFormatter = { String.format(Locale.US, "%.2fx", it) },
+                accentColor = IosBlue,
+                modifier = Modifier.testTag("advanced_rate_slider")
+            )
 
             // 3. Ngắt nghỉ giữa các câu: 150ms -> 800ms
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Ngắt câu",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk,
-                    maxLines = 1,
-                    softWrap = true,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(min = 52.dp)
-                )
-                LiquidDropletSlider(
-                    value = draftPauseMs.toFloat(),
-                    enabled = isEnabled,
-                    onValueChange = { raw ->
-                        val step = LibraryManager.STEP_SENTENCE_PAUSE_MS
-                        draftPauseMs = ((raw / step).roundToInt() * step)
-                            .coerceIn(LibraryManager.MIN_SENTENCE_PAUSE_MS, LibraryManager.MAX_SENTENCE_PAUSE_MS)
-                    },
-                    valueRange = LibraryManager.MIN_SENTENCE_PAUSE_MS.toFloat()..LibraryManager.MAX_SENTENCE_PAUSE_MS.toFloat(),
-                    steps = 12,
-                    accentColor = IosBlue,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("advanced_pause_slider")
-                )
-                Text(
-                    text = "${draftPauseMs}ms",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isEnabled) IosBlue else secondaryInk,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    modifier = Modifier.widthIn(min = 40.dp)
-                )
-            }
+            LiquidDropletSlider(
+                label = "Ngắt câu",
+                value = draftPauseMs.toFloat(),
+                enabled = isEnabled,
+                onValueChange = { raw ->
+                    val step = LibraryManager.STEP_SENTENCE_PAUSE_MS
+                    draftPauseMs = ((raw / step).roundToInt() * step)
+                        .coerceIn(LibraryManager.MIN_SENTENCE_PAUSE_MS, LibraryManager.MAX_SENTENCE_PAUSE_MS)
+                },
+                valueRange = LibraryManager.MIN_SENTENCE_PAUSE_MS.toFloat()..LibraryManager.MAX_SENTENCE_PAUSE_MS.toFloat(),
+                stepDelta = LibraryManager.STEP_SENTENCE_PAUSE_MS.toFloat(),
+                valueFormatter = { "${it.roundToInt()}ms" },
+                accentColor = IosBlue,
+                modifier = Modifier.testTag("advanced_pause_slider")
+            )
 
             // Hàng nút bấm gọn: Nghe thử (chỉ nghe tạm) | Mặc định | OK (xác nhận lưu)
             Row(

@@ -34,6 +34,11 @@ enum class WdeScanEngineMode(
         title = "Lật trang trực tiếp",
         badge = "WebView",
         subtitle = "Lấy chữ trực tiếp & tự lật trang ngay trên màn hình"
+    ),
+    PURE_HTML_JSOUP(
+        title = "Quét HTML (Jsoup)",
+        badge = "Thuần HTML",
+        subtitle = "Tải thuần HTML bằng Jsoup không dùng WebView, tự đóng gói EPUB"
     )
 }
 

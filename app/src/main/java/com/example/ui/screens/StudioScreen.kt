@@ -651,10 +651,10 @@ fun StudioScreen(
                                 .fillMaxWidth()
                                 .liquidDropletOption("builtin_${track.storageKey}")
                                 .clip(RoundedCornerShape(11.dp))
-                                .background(if (selected) IosBlue.copy(alpha = 0.12f) else trayBg)
+                                .background(if (selected) Color.Transparent else trayBg)
                                 .border(
-                                    width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) IosBlue else borderCol,
+                                    width = 1.dp,
+                                    color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                     shape = RoundedCornerShape(11.dp)
                                 )
                                 .clickable {
@@ -725,10 +725,10 @@ fun StudioScreen(
                                 .fillMaxWidth()
                                 .liquidDropletOption(customTrack.id)
                                 .clip(RoundedCornerShape(11.dp))
-                                .background(if (selected) IosBlue.copy(alpha = 0.12f) else trayBg)
+                                .background(if (selected) Color.Transparent else trayBg)
                                 .border(
-                                    width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) IosBlue else borderCol,
+                                    width = 1.dp,
+                                    color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                     shape = RoundedCornerShape(11.dp)
                                 )
                                 .clickable { onSelectCustomAmbient(customTrack.id) }
@@ -881,35 +881,18 @@ fun StudioScreen(
                 }
 
                 if (readerPrefs.isAnyAmbientActive) {
-                    Row(
+                    LiquidDropletSlider(
+                        label = "Âm lượng nền",
+                        value = readerPrefs.ambientVolume,
+                        onValueChange = onChangeAmbientVolume,
+                        valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
+                        stepDelta = 0.05f,
+                        valueFormatter = { "${(it * 100f).roundToInt()}%" },
+                        accentColor = IosBlue,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Âm lượng nền",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryInk
-                        )
-                        LiquidDropletSlider(
-                            value = readerPrefs.ambientVolume,
-                            onValueChange = onChangeAmbientVolume,
-                            valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
-                            accentColor = IosBlue,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("studio_ambient_volume_slider")
-                        )
-                        Text(
-                            text = "${(readerPrefs.ambientVolume * 100f).roundToInt()}%",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = IosBlue
-                        )
-                    }
+                            .padding(top = 4.dp)
+                            .testTag("studio_ambient_volume_slider")
+                    )
                 }
             }
         }

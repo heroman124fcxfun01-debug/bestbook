@@ -1224,12 +1224,12 @@ private fun EpubCleanNavHost(
                             },
                             onResumeCheckpoint = {
                                 val runInBg = wdeState.pendingCheckpoint?.config?.runInBackground == true
-                                WdeScraperEngine.resumeFromCheckpoint(context)
                                 if (!runInBg) {
                                     navController.navigate(ROUTE_WDE_BROWSER) {
                                         launchSingleTop = true
                                     }
                                 }
+                                WdeScraperEngine.resumeFromCheckpoint(context)
                             },
                             onSaveCheckpointNow = {
                                 WdeScraperEngine.openSaveDialogFromCheckpoint(context)
@@ -1525,7 +1525,8 @@ private fun EpubCleanNavHost(
                             launchSingleTop = true
                         }
                     }
-                }
+                },
+                onLibraryRefresh = { libraryViewModel.refreshLibrary() }
             )
         }
 

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
@@ -564,10 +565,110 @@ fun WdeLiveReaderOverlay(
         }
 
         // =====================================================================
-        // 2. NÚT VIÊN THUỐC NHỎ MỞ LẠI THANH ĐIỀU KHIỂN KHI ĐANG THU GỌN
+        // 2. THÔNG BÁO "NGHE ẨN" GỌN NHẸ TRÊN ĐỈNH KHI ĐANG NGHE (CHẠM VÀO ĐỂ OUT RA)
+        //    Giữ trống hoàn toàn khung đọc WebView để thao tác sang trang không bao giờ ảnh hưởng việc nghe!
         // =====================================================================
         AnimatedVisibility(
             visible = liveState.isLiveReaderActive &&
+                liveState.isSpeaking &&
+                !liveState.areControlsVisible &&
+                !liveState.isBlackScreenSaver &&
+                !liveState.isPickingNextButton,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 6.dp, start = 12.dp, end = 12.dp)
+                .widthIn(max = 420.dp)
+        ) {
+            val pillShadow = if (isDarkSurface) Color(0x99000000) else Color(0x381A1B1E)
+            val collectSuffix = if (liveState.isCollectingEpub && liveState.collectedPageCount > 0) {
+                " • Gom ${liveState.collectedPageCount}"
+            } else {
+                ""
+            }
+            val voiceSuffix = liveState.activeVoiceLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+            Row(
+                modifier = Modifier
+                    .neoHardOffsetShadow(
+                        cornerRadius = 999.dp,
+                        offsetX = 1.5.dp,
+                        offsetY = 2.dp,
+                        shadowColor = pillShadow
+                    )
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xEB151922))
+                    .border(1.2.dp, IosGreen.copy(alpha = 0.72f), RoundedCornerShape(50))
+                    .clickable(onClick = onStopSpeaking)
+                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
+                    .testTag("wde_live_reader_discreet_listening_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(IosGreen.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (liveState.isOcrBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = IosGreen
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = "Đang nghe ẩn",
+                            tint = Color(0xFF7CF5A4),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        text = "Đang nghe ẩn • Trang ${liveState.currentReadingPageNumber.coerceAtLeast(1)}$voiceSuffix$collectSuffix",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Chạm vào thông báo này để dừng & thoát nghe",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFB7C4D6),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(IosRed.copy(alpha = 0.26f))
+                        .border(0.8.dp, IosRed.copy(alpha = 0.65f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Thoát chế độ nghe ẩn",
+                        tint = Color(0xFFFF8E8E),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+
+        // =====================================================================
+        // 2b. NÚT VIÊN THUỐC NHỎ MỞ LẠI THANH ĐIỀU KHIỂN KHI KHÔNG NGHE & ĐANG THU GỌN
+        // =====================================================================
+        AnimatedVisibility(
+            visible = liveState.isLiveReaderActive &&
+                !liveState.isSpeaking &&
                 !liveState.areControlsVisible &&
                 !liveState.isBlackScreenSaver &&
                 !liveState.isPickingNextButton,
@@ -600,15 +701,11 @@ fun WdeLiveReaderOverlay(
                 Icon(
                     imageVector = Icons.Rounded.AutoStories,
                     contentDescription = "Mở thanh điều khiển đọc sách",
-                    tint = if (liveState.isSpeaking) IosGreen else IosBlue,
+                    tint = IosBlue,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = if (liveState.isSpeaking) {
-                        "T${liveState.currentReadingPageNumber.coerceAtLeast(1)}"
-                    } else {
-                        "Đọc"
-                    },
+                    text = "Đọc",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryText,
@@ -624,11 +721,12 @@ fun WdeLiveReaderOverlay(
         }
 
         // =====================================================================
-        // 3. THANH PHỤ ĐỀ NỔI GỌN DƯỚI ĐÁY (HIỂN THỊ CHÍNH XÁC CÂU VIENEU ĐANG ĐỌC)
+        // 3. THANH PHỤ ĐỀ NỔI GỌN DƯỚI ĐÁY (CHỈ HIỆN KHI MỞ THANH ĐIỀU KHIỂN, KHÔNG CHE TRANG KHI NGHE ẨN)
         // =====================================================================
         AnimatedVisibility(
             visible = liveState.isLiveReaderActive &&
                 liveState.isSpeaking &&
+                liveState.areControlsVisible &&
                 (liveState.currentSubtitle.isNotBlank() || liveState.isOcrBusy) &&
                 !liveState.isBlackScreenSaver &&
                 !liveState.isPickingNextButton,

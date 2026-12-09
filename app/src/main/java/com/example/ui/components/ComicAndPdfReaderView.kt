@@ -645,50 +645,33 @@ private fun VisualReaderBottomScrubber(
     totalPages: Int,
     onSelectPage: (Int) -> Unit
 ) {
+    val safeTotal = totalPages.coerceAtLeast(1)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xE614161A))
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        IconButton(
-            onClick = { onSelectPage((currentPageIndex - 1).coerceAtLeast(0)) },
-            enabled = currentPageIndex > 0,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ChevronLeft,
-                contentDescription = "Trang trước",
-                tint = if (currentPageIndex > 0) Color.White else Color.White.copy(alpha = 0.3f)
-            )
-        }
-
+        Text(
+            text = "Chuyển trang",
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
         LiquidDropletSlider(
             value = currentPageIndex.toFloat(),
             onValueChange = { value ->
-                onSelectPage(value.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
+                onSelectPage(value.roundToInt().coerceIn(0, (safeTotal - 1).coerceAtLeast(0)))
             },
-            valueRange = 0f..(totalPages - 1).coerceAtLeast(1).toFloat(),
+            valueRange = 0f..(safeTotal - 1).coerceAtLeast(1).toFloat(),
+            stepDelta = 1f,
+            valueFormatter = { "${it.roundToInt() + 1} / $safeTotal" },
             accentColor = IosOrange,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("comic_pdf_page_slider")
+            modifier = Modifier.testTag("comic_pdf_page_slider")
         )
-
-        IconButton(
-            onClick = { onSelectPage((currentPageIndex + 1).coerceAtMost(totalPages - 1)) },
-            enabled = currentPageIndex < totalPages - 1,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "Trang sau",
-                tint = if (currentPageIndex < totalPages - 1) Color.White else Color.White.copy(alpha = 0.3f)
-            )
-        }
     }
 }
 

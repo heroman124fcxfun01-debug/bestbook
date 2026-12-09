@@ -167,6 +167,7 @@ object WdePageTurnController {
         )
 
         val downTime = SystemClock.uptimeMillis()
+        var finishedUp = false
         val downEv = MotionEvent.obtain(
             downTime,
             downTime,
@@ -186,17 +187,42 @@ object WdePageTurnController {
         webView.dispatchTouchEvent(downEv)
         downEv.recycle()
 
-        for (s in 1..steps) {
-            delay(stepDelayMs)
-            val t = s / steps.toFloat()
-            val eased = 1f - (1f - t) * (1f - t) * (1f - t) // Cubic ease-out tự nhiên như ngón tay thật
-            pointerCoords[0].x = startX + (endX - startX) * eased
-            pointerCoords[0].y = baseY + sin(t * Math.PI).toFloat() * 2.5f
-            pointerCoords[0].pressure = 0.75f
-            val moveEv = MotionEvent.obtain(
+        try {
+            for (s in 1..steps) {
+                delay(stepDelayMs)
+                val t = s / steps.toFloat()
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t) // Cubic ease-out tự nhiên như ngón tay thật
+                pointerCoords[0].x = startX + (endX - startX) * eased
+                pointerCoords[0].y = baseY + sin(t * Math.PI).toFloat() * 2.5f
+                pointerCoords[0].pressure = 0.75f
+                val moveEv = MotionEvent.obtain(
+                    downTime,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_MOVE,
+                    1,
+                    pointerProps,
+                    pointerCoords,
+                    0,
+                    0,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    InputDevice.SOURCE_TOUCHSCREEN,
+                    0
+                )
+                webView.dispatchTouchEvent(moveEv)
+                moveEv.recycle()
+            }
+
+            delay(28L)
+            pointerCoords[0].x = endX
+            pointerCoords[0].y = baseY
+            pointerCoords[0].pressure = 0f
+            val upEv = MotionEvent.obtain(
                 downTime,
                 SystemClock.uptimeMillis(),
-                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
                 1,
                 pointerProps,
                 pointerCoords,
@@ -209,32 +235,33 @@ object WdePageTurnController {
                 InputDevice.SOURCE_TOUCHSCREEN,
                 0
             )
-            webView.dispatchTouchEvent(moveEv)
-            moveEv.recycle()
+            webView.dispatchTouchEvent(upEv)
+            upEv.recycle()
+            finishedUp = true
+        } finally {
+            if (!finishedUp) {
+                runCatching {
+                    val cancelEv = MotionEvent.obtain(
+                        downTime,
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_CANCEL,
+                        1,
+                        pointerProps,
+                        pointerCoords,
+                        0,
+                        0,
+                        1f,
+                        1f,
+                        0,
+                        0,
+                        InputDevice.SOURCE_TOUCHSCREEN,
+                        0
+                    )
+                    webView.dispatchTouchEvent(cancelEv)
+                    cancelEv.recycle()
+                }
+            }
         }
-
-        delay(28L)
-        pointerCoords[0].x = endX
-        pointerCoords[0].y = baseY
-        pointerCoords[0].pressure = 0f
-        val upEv = MotionEvent.obtain(
-            downTime,
-            SystemClock.uptimeMillis(),
-            MotionEvent.ACTION_UP,
-            1,
-            pointerProps,
-            pointerCoords,
-            0,
-            0,
-            1f,
-            1f,
-            0,
-            0,
-            InputDevice.SOURCE_TOUCHSCREEN,
-            0
-        )
-        webView.dispatchTouchEvent(upEv)
-        upEv.recycle()
 
         if (alsoDispatchJsTouch) {
             evaluateJsSuspend(webView, WdeDomExtractorJs.SWIPE_RIGHT_TO_LEFT_JS)

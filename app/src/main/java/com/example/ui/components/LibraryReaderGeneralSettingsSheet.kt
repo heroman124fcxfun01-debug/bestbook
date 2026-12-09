@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -334,7 +335,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .liquidDropletOption(opt.id)
-                                        .background(if (selected) accentBlue.copy(alpha = 0.14f) else Color.Transparent)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             pendingDeleteFontId = null
                                             onSelectFont(opt.id)
@@ -352,8 +353,8 @@ fun LibraryReaderGeneralSettingsSheet(
                                             text = opt.displayName,
                                             fontSize = 13.5.sp,
                                             fontFamily = optFamily,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) accentBlue else primaryInk,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                            color = primaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -444,31 +445,31 @@ fun LibraryReaderGeneralSettingsSheet(
                             LiquidDropletSelectionContainer(
                                 selectedKey = readerPrefs.fontWeight,
                                 accentColor = accentBlue,
-                                cornerRadius = 10.dp,
-                                modifier = Modifier.fillMaxWidth()
+                                cornerRadius = 11.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(itemBg)
+                                    .border(1.3.dp, borderCol, RoundedCornerShape(14.dp))
+                                    .padding(3.dp)
                             ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 ReaderFontWeight.entries.forEach { weightOpt ->
                                     val selected = readerPrefs.fontWeight == weightOpt
                                     val previewWeight = ReaderFontRegistry.toComposeFontWeight(weightOpt)
-                                    NeoBrutalistPressBox(
-                                        onClick = { onSelectFontWeight(weightOpt) },
-                                        cornerRadius = 9.dp,
-                                        shadowOffset = 2.dp,
-                                        pressDepth = 1.5.dp,
-                                        borderWidth = if (selected) 1.8.dp else 1.3.dp,
-                                        containerColor = if (selected) accentBlue else itemBg,
-                                        borderColor = borderCol,
-                                        shadowColor = hardShadow,
+                                    Box(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(40.dp)
                                             .liquidDropletOption(weightOpt)
-                                            .testTag("general_font_weight_${weightOpt.storageKey}")
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .clickable { onSelectFontWeight(weightOpt) }
+                                            .testTag("general_font_weight_${weightOpt.storageKey}"),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Column(
                                             modifier = Modifier
@@ -482,8 +483,8 @@ fun LibraryReaderGeneralSettingsSheet(
                                                 fontSize = 11.5.sp,
                                                 lineHeight = 13.sp,
                                                 fontFamily = currentPreviewFamily,
-                                                fontWeight = previewWeight,
-                                                color = if (selected) Color.White else primaryInk,
+                                                fontWeight = if (selected) FontWeight.ExtraBold else previewWeight,
+                                                color = if (selected) primaryInk else secondaryInk,
                                                 maxLines = 1,
                                                 softWrap = true,
                                                 overflow = TextOverflow.Ellipsis
@@ -492,8 +493,8 @@ fun LibraryReaderGeneralSettingsSheet(
                                                 text = "${weightOpt.numericWeight}",
                                                 fontSize = 9.sp,
                                                 lineHeight = 10.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (selected) Color.White.copy(alpha = 0.85f) else secondaryInk,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) primaryInk.copy(alpha = 0.78f) else secondaryInk,
                                                 maxLines = 1
                                             )
                                         }
@@ -505,13 +506,13 @@ fun LibraryReaderGeneralSettingsSheet(
                     }
 
                     // =========================================================================
-                    // 2. CỠ CHỮ
+                    // 2. CỠ CHỮ (Tiêu đề bên trái — [ - ] [ số ] [ + ] gọn bên phải)
                     // =========================================================================
                     NeoSettingsBlockCard(cardBg = cardBg, borderCol = borderCol) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
                                 modifier = Modifier.weight(1f),
@@ -533,27 +534,6 @@ fun LibraryReaderGeneralSettingsSheet(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            Text(
-                                text = "${readerPrefs.fontSizeSp.roundToInt()} sp",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = accentBlue
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GeneralStepperButton(
-                                label = "−",
-                                enabled = readerPrefs.fontSizeSp > LibraryManager.MIN_FONT_SIZE_SP,
-                                itemBg = itemBg,
-                                borderCol = borderCol,
-                                ink = primaryInk,
-                                testTag = "general_font_size_decrease",
-                                onClick = { onAdjustFontSize(-1f) }
-                            )
                             LiquidDropletSlider(
                                 value = readerPrefs.fontSizeSp.coerceIn(
                                     LibraryManager.MIN_FONT_SIZE_SP,
@@ -561,19 +541,10 @@ fun LibraryReaderGeneralSettingsSheet(
                                 ),
                                 onValueChange = { onSetFontSize(it.roundToInt().toFloat()) },
                                 valueRange = LibraryManager.MIN_FONT_SIZE_SP..LibraryManager.MAX_FONT_SIZE_SP,
+                                stepDelta = 1f,
+                                valueFormatter = { "${it.roundToInt()} sp" },
                                 accentColor = accentBlue,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("general_font_size_slider")
-                            )
-                            GeneralStepperButton(
-                                label = "+",
-                                enabled = readerPrefs.fontSizeSp < LibraryManager.MAX_FONT_SIZE_SP,
-                                itemBg = itemBg,
-                                borderCol = borderCol,
-                                ink = primaryInk,
-                                testTag = "general_font_size_increase",
-                                onClick = { onAdjustFontSize(1f) }
+                                modifier = Modifier.testTag("general_font_size_slider")
                             )
                         }
                     }
@@ -1151,54 +1122,48 @@ fun LibraryReaderGeneralSettingsSheet(
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(
-                                            text = "Tốc độ lật trang",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = primaryInk,
-                                            softWrap = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
                                         ) {
                                             Text(
-                                                text = String.format(Locale.US, "%.1fx", readerPrefs.pageTurnSpeed),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = accentBlue
+                                                text = "Tốc độ lật trang",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = primaryInk,
+                                                softWrap = true
                                             )
                                             Text(
                                                 text = "Đặt lại",
-                                                fontSize = 10.5.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = secondaryInk,
+                                                color = accentBlue,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .clickable(onClick = onResetPageTurnSpeed)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
                                                     .testTag("general_reset_page_speed_button")
                                             )
                                         }
+                                        LiquidDropletSlider(
+                                            value = readerPrefs.pageTurnSpeed.coerceIn(
+                                                LibraryManager.MIN_PAGE_TURN_SPEED,
+                                                LibraryManager.MAX_PAGE_TURN_SPEED
+                                            ),
+                                            onValueChange = { raw ->
+                                                val snapped = (raw * 10f).roundToInt() / 10f
+                                                onSetPageTurnSpeed(snapped)
+                                            },
+                                            valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
+                                            stepDelta = 0.1f,
+                                            valueFormatter = { String.format(Locale.US, "%.1fx", it) },
+                                            accentColor = accentBlue,
+                                            modifier = Modifier.testTag("general_page_turn_speed_slider")
+                                        )
                                     }
-                                    LiquidDropletSlider(
-                                        value = readerPrefs.pageTurnSpeed.coerceIn(
-                                            LibraryManager.MIN_PAGE_TURN_SPEED,
-                                            LibraryManager.MAX_PAGE_TURN_SPEED
-                                        ),
-                                        onValueChange = { raw ->
-                                            val snapped = (raw * 10f).roundToInt() / 10f
-                                            onSetPageTurnSpeed(snapped)
-                                        },
-                                        valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
-                                        accentColor = accentBlue,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("general_page_turn_speed_slider")
-                                    )
                                 }
                             }
                         }
@@ -1404,34 +1369,24 @@ private fun GeneralSliderStepperControl(
     onDecrease: () -> Unit,
     onIncrease: () -> Unit
 ) {
-    Column(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = ink,
+            softWrap = true,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        )
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = ink,
-                softWrap = true,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = valueText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = accentBlue
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             GeneralStepperButton(
                 label = "−",
@@ -1442,18 +1397,25 @@ private fun GeneralSliderStepperControl(
                 testTag = decreaseTag,
                 onClick = onDecrease
             )
-            LiquidDropletSlider(
-                value = value.coerceIn(minValue, maxValue),
-                onValueChange = { raw ->
-                    val snapped = ((raw / step).roundToInt() * step).coerceIn(minValue, maxValue)
-                    onValueChange(snapped)
-                },
-                valueRange = minValue..maxValue,
-                accentColor = accentBlue,
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag(sliderTag)
-            )
+                    .widthIn(min = 52.dp)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(itemBg)
+                    .border(1.2.dp, borderCol.copy(alpha = 0.72f), RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp)
+                    .testTag(sliderTag),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = valueText,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ink,
+                    maxLines = 1
+                )
+            }
             GeneralStepperButton(
                 label = "+",
                 enabled = value < maxValue - 0.01f,

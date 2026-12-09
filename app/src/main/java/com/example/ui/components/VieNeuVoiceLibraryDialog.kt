@@ -561,12 +561,12 @@ fun VieNeuVoiceLibraryContent(
                             NeoBrutalistPressBox(
                                 onClick = { onSelectVoice(voice.name) },
                                 cornerRadius = 18.dp,
-                                shadowOffset = if (selected) 2.dp else 1.5.dp,
+                                shadowOffset = if (selected) 1.5.dp else 1.5.dp,
                                 pressDepth = 1.dp,
-                                borderWidth = if (selected) 1.6.dp else 1.2.dp,
-                                containerColor = if (selected) selectedBg else itemBg,
-                                borderColor = if (selected) IosBlue else borderCol,
-                                shadowColor = shadowCol,
+                                borderWidth = 1.2.dp,
+                                containerColor = if (selected) Color.Transparent else itemBg,
+                                borderColor = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
+                                shadowColor = if (selected) Color.Transparent else shadowCol,
                                 contentAlignment = Alignment.CenterStart,
                                 modifier = Modifier
                                     .fillMaxWidth()

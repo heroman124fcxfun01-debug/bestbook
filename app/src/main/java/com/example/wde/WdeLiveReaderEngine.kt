@@ -5,14 +5,18 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import android.webkit.WebView
 import com.example.audio.AmbientSoundEngine
 import com.example.audio.AmbientSoundTrack
@@ -159,14 +163,21 @@ object WdeLiveReaderEngine {
     private var systemTtsReady = false
     private val ttsCompletionMap = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
+    private const val LIVE_READER_TAG = "WdeLiveReaderEngine"
     private var activeMediaPlayer: MediaPlayer? = null
     private var activeAudioTrack: AudioTrack? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     @Volatile
     private var vieNeuEngine: VieNeuTurboOnnxEngine? = null
     private val ambientEngine = AmbientSoundEngine()
 
     @Volatile
     private var lastActiveCapturedPage: WdeCapturedPageContent? = null
+
+    private data class VieNeuPagePlaybackResult(
+        val totalWrittenFrames: Long,
+        val spokenPhraseCount: Int
+    )
 
     private sealed class PreparedAudio {
         data class Pcm48k(val samples: ShortArray) : PreparedAudio()
@@ -368,12 +379,49 @@ object WdeLiveReaderEngine {
     @Volatile
     private var lastAppContext: Context? = null
 
+    private fun requestSpeechAudioFocus(context: Context) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setWillPauseWhenDucked(false)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            }
+        }
+    }
+
+    private fun abandonSpeechAudioFocus(context: Context?) {
+        val ctx = context ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
+    }
+
     fun pauseSpeaking() {
         if (!_state.value.isSpeaking) return
         pauseFlag.set(true)
         runCatching { activeMediaPlayer?.pause() }
         runCatching { activeAudioTrack?.pause() }
         ambientEngine.stop()
+        abandonSpeechAudioFocus(lastAppContext)
         _state.update {
             it.copy(
                 isPaused = true,
@@ -385,6 +433,7 @@ object WdeLiveReaderEngine {
     fun resumeSpeaking() {
         if (!_state.value.isSpeaking) return
         pauseFlag.set(false)
+        lastAppContext?.let { requestSpeechAudioFocus(it) }
         runCatching { activeMediaPlayer?.start() }
         runCatching { activeAudioTrack?.play() }
         lastAppContext?.let { ctx ->
@@ -408,16 +457,18 @@ object WdeLiveReaderEngine {
         readingJob = null
         stopActiveAudioPlaybackOnly()
         ambientEngine.stop()
+        abandonSpeechAudioFocus(lastAppContext)
         _state.update {
             it.copy(
                 isSpeaking = false,
                 isPaused = false,
                 isOcrBusy = false,
+                areControlsVisible = true,
                 currentSubtitle = "",
                 bufferedPageNumber = 0,
                 isBlackScreenSaver = false,
                 statusMessage = if (it.collectedPageCount > 0) {
-                    "Đã dừng đọc • Đã gom ${it.collectedPageCount} trang"
+                    "Đã dừng nghe • Đã gom ${it.collectedPageCount} trang"
                 } else {
                     ""
                 }
@@ -467,6 +518,7 @@ object WdeLiveReaderEngine {
         _state.update {
             it.copy(
                 isLiveReaderActive = true,
+                areControlsVisible = false,
                 isSpeaking = true,
                 isPaused = false,
                 isOcrBusy = true,
@@ -484,6 +536,7 @@ object WdeLiveReaderEngine {
         readingJob = scope.launch {
             val cacheDir = File(appCtx.cacheDir, "wde_live_tts").apply { mkdirs() }
             cleanupDirectory(cacheDir)
+            requestSpeechAudioFocus(appCtx)
 
             // 1. Khởi tạo ĐẦY ĐỦ VieNeu-TTS v3 Turbo (48 kHz) — luôn ưu tiên giọng VieNeu của ứng dụng!
             var readyVieNeuEngine: VieNeuTurboOnnxEngine? = null
@@ -492,7 +545,7 @@ object WdeLiveReaderEngine {
 
             if (vieNeuModelsReady) {
                 withContext(Dispatchers.IO) {
-                    VietnameseCompoundDictionary.ensureLoaded(appCtx)
+                    runCatching { VietnameseCompoundDictionary.ensureLoaded(appCtx) }
                     val initResult = ensureVieNeuEngineInitialized(appCtx)
                     if (initResult != null) {
                         val loadedVoice = resolveVieNeuVoice(appCtx, prefs.activeVieNeuVoiceName)
@@ -500,12 +553,14 @@ object WdeLiveReaderEngine {
                             readyVieNeuEngine = initResult
                             vieNeuVoice = loadedVoice
                             voiceLabel = loadedVoice.meta.name
+                        } else {
+                            Log.w(LIVE_READER_TAG, "VieNeu voice could not be resolved for name=${prefs.activeVieNeuVoiceName}")
                         }
                     }
                 }
             }
 
-            val useVieNeu = readyVieNeuEngine != null && vieNeuVoice != null
+            var useVieNeu = readyVieNeuEngine != null && vieNeuVoice != null
             if (!useVieNeu) {
                 // Chỉ dùng Android TTS Hệ thống khi thiết bị chưa tải xong gói mô hình VieNeu-TTS
                 val sysOk = ensureSystemTtsInitialized(appCtx, prefs)
@@ -515,10 +570,12 @@ object WdeLiveReaderEngine {
                             isSpeaking = false,
                             isPaused = false,
                             isOcrBusy = false,
+                            areControlsVisible = true,
                             statusMessage = "Chưa sẵn sàng giọng đọc VieNeu-TTS. Hãy kiểm tra mô hình trong mục Studio."
                         )
                     }
                     ambientEngine.stop()
+                    abandonSpeechAudioFocus(appCtx)
                     return@launch
                 }
                 voiceLabel = "TTS Hệ thống"
@@ -546,6 +603,7 @@ object WdeLiveReaderEngine {
                         it.copy(
                             isSpeaking = false,
                             isOcrBusy = false,
+                            areControlsVisible = true,
                             statusMessage = "Không nhận diện được văn bản trên trang hiện tại."
                         )
                     }
@@ -567,10 +625,9 @@ object WdeLiveReaderEngine {
                 var currentPhrases: List<SpeechPhrase> = page1Phrases
 
                 // Nếu dùng VieNeu-TTS: mở 1 AudioTrack 48 kHz xuyên suốt toàn bộ phiên để đọc từng câu mượt mà không khựng
-                val sharedTrack: AudioTrack? = if (useVieNeu) {
+                var sharedTrack: AudioTrack? = if (useVieNeu) {
                     createPersistentVieNeuTrack().also {
                         activeAudioTrack = it
-                        it.play()
                     }
                 } else {
                     null
@@ -582,8 +639,9 @@ object WdeLiveReaderEngine {
                     launch(Dispatchers.Default) {
                         var lastSubtitle = ""
                         while (isActive && !stopFlag.get()) {
+                            val trackRef = sharedTrack ?: break
                             val headFrame = runCatching {
-                                sharedTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                                trackRef.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                             }.getOrDefault(0L)
 
                             while (true) {
@@ -618,7 +676,7 @@ object WdeLiveReaderEngine {
                     it.copy(
                         isOcrBusy = false,
                         currentReadingPageNumber = currentPageNum,
-                        statusMessage = "Đang đọc Trang $currentPageNum ($voiceLabel) • Đang đệm Trang ${currentPageNum + 1}..."
+                        statusMessage = "Đang tổng hợp & đọc Trang $currentPageNum ($voiceLabel)..."
                     )
                 }
 
@@ -628,12 +686,11 @@ object WdeLiveReaderEngine {
                         val nextPageNum = activePageNum + 1
                         val prevFingerprintForNext = currentFingerprint
 
-                        // =========================================================
-                        // BƯỚC 2: Gối đầu đúng 1 TRANG ĐỆM (Trang N+1) SONG SONG
-                        // - Trong lúc giọng VieNeu đang đọc Trang N (Trang chính):
-                        //   + Lật WebView đúng 1 lần sang Trang N+1 -> đợi 500ms -> OCR Trang N+1
-                        //   + Đợi Trang N tổng hợp xong câu cuối (trong lúc loa vẫn đang phát) -> tổng hợp trước 2 câu đầu của Trang N+1
-                        // =========================================================
+                        // Cổng đồng bộ: CHỈ lật sang Trang đệm sau khi Trang chính ĐÃ cất tiếng,
+                        // và CHỈ tổng hợp trước Trang đệm sau khi Trang chính tổng hợp xong -> tuyệt đối không tranh CPU/mutex!
+                        val firstPhraseStarted = CompletableDeferred<Unit>()
+                        val pageSynthDone = CompletableDeferred<Unit>()
+
                         val lookaheadJob: Deferred<LookaheadPageResult> = async(Dispatchers.Default) {
                             prepareNextPageLookahead(
                                 appCtx = appCtx,
@@ -644,41 +701,74 @@ object WdeLiveReaderEngine {
                                 useVieNeu = useVieNeu,
                                 vieNeuEngineReady = readyVieNeuEngine,
                                 vieNeuVoice = vieNeuVoice,
-                                cacheDir = cacheDir
+                                cacheDir = cacheDir,
+                                firstPhraseStarted = firstPhraseStarted,
+                                pageSynthDone = pageSynthDone
                             )
                         }
 
                         // Phát toàn bộ câu của Trang chính (Trang N) bằng giọng VieNeu-TTS ở tốc độ bình thường
                         if (useVieNeu && sharedTrack != null && readyVieNeuEngine != null && vieNeuVoice != null) {
-                            totalWrittenFrames = playPageWithVieNeuStreaming(
+                            val playRes = playPageWithVieNeuStreaming(
                                 pageNumber = activePageNum,
                                 phrases = currentPhrases,
                                 engine = readyVieNeuEngine!!,
                                 voice = vieNeuVoice!!,
                                 speed = readingSpeed,
-                                track = sharedTrack,
+                                track = sharedTrack!!,
                                 startTotalWrittenFrames = totalWrittenFrames,
-                                scheduledSubtitles = scheduledSubtitles
+                                scheduledSubtitles = scheduledSubtitles,
+                                firstPhraseStarted = firstPhraseStarted,
+                                pageSynthDone = pageSynthDone
                             )
+                            totalWrittenFrames = playRes.totalWrittenFrames
+
+                            // Nếu VieNeu không sinh được âm thanh nào cho trang hiện tại -> tự chuyển sang TTS hệ thống để không im lặng!
+                            if (playRes.spokenPhraseCount == 0 && currentPhrases.isNotEmpty() && !stopFlag.get()) {
+                                Log.w(LIVE_READER_TAG, "VieNeu produced 0 audio frames on page $activePageNum — falling back to System TTS")
+                                val sysReady = ensureSystemTtsInitialized(appCtx, prefs)
+                                if (sysReady) {
+                                    useVieNeu = false
+                                    voiceLabel = "TTS Hệ thống"
+                                    _state.update {
+                                        it.copy(
+                                            activeVoiceLabel = voiceLabel,
+                                            statusMessage = "Đang đọc Trang $activePageNum ($voiceLabel)..."
+                                        )
+                                    }
+                                    playPageWithSystemTts(
+                                        pageNumber = activePageNum,
+                                        phrases = currentPhrases,
+                                        prefs = prefs,
+                                        cacheDir = cacheDir,
+                                        firstPhraseStarted = firstPhraseStarted,
+                                        pageSynthDone = pageSynthDone
+                                    )
+                                }
+                            }
                         } else {
                             playPageWithSystemTts(
                                 pageNumber = activePageNum,
                                 phrases = currentPhrases,
                                 prefs = prefs,
-                                cacheDir = cacheDir
+                                cacheDir = cacheDir,
+                                firstPhraseStarted = firstPhraseStarted,
+                                pageSynthDone = pageSynthDone
                             )
                         }
+
+                        if (!firstPhraseStarted.isCompleted) firstPhraseStarted.complete(Unit)
+                        if (!pageSynthDone.isCompleted) pageSynthDone.complete(Unit)
 
                         if (stopFlag.get() || !isActive) {
                             lookaheadJob.cancel()
                             break
                         }
 
-                        // Đợi loa phát xong hoàn toàn các câu của Trang N TRƯỚC KHI lật tiếp sang Trang N+2
-                        // (đảm bảo luôn giữ đúng 1 trang chính đang đọc + 1 trang đệm, tuyệt đối không lật vọt!)
-                        if (sharedTrack != null) {
+                        // Đợi loa phát xong hoàn toàn các câu của Trang N TRƯỚC KHI chuyển sang Trang N+1
+                        if (useVieNeu && sharedTrack != null) {
                             waitUntilTrackReachesFrame(
-                                track = sharedTrack,
+                                track = sharedTrack!!,
                                 targetFrame = (totalWrittenFrames - (VIENEU_SAMPLE_RATE / 4L)).coerceAtLeast(0L)
                             )
                         }
@@ -695,14 +785,15 @@ object WdeLiveReaderEngine {
                         if (stopFlag.get() || !isActive) break
 
                         if (nextResult.reachedEndOfBook) {
-                            if (sharedTrack != null) {
-                                waitUntilTrackReachesFrame(sharedTrack, totalWrittenFrames)
+                            if (useVieNeu && sharedTrack != null) {
+                                waitUntilTrackReachesFrame(sharedTrack!!, totalWrittenFrames)
                             }
                             _state.update {
                                 it.copy(
                                     isSpeaking = false,
                                     isPaused = false,
                                     isOcrBusy = false,
+                                    areControlsVisible = true,
                                     currentSubtitle = "",
                                     bufferedPageNumber = 0,
                                     statusMessage = if (it.collectedPageCount > 0) {
@@ -746,12 +837,14 @@ object WdeLiveReaderEngine {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                Log.e(LIVE_READER_TAG, "Live reader playback failed", t)
                 if (!stopFlag.get()) {
                     _state.update {
                         it.copy(
                             isSpeaking = false,
                             isPaused = false,
                             isOcrBusy = false,
+                            areControlsVisible = true,
                             statusMessage = "Tạm dừng đọc trực tiếp: ${t.message ?: "Lỗi xử lý"}"
                         )
                     }
@@ -759,6 +852,7 @@ object WdeLiveReaderEngine {
                 }
             } finally {
                 stopActiveAudioPlaybackOnly()
+                abandonSpeechAudioFocus(appCtx)
                 cleanupDirectory(cacheDir)
             }
         }
@@ -791,10 +885,14 @@ object WdeLiveReaderEngine {
         useVieNeu: Boolean,
         vieNeuEngineReady: VieNeuTurboOnnxEngine?,
         vieNeuVoice: VieNeuTurboVoiceData?,
-        cacheDir: File
+        cacheDir: File,
+        firstPhraseStarted: CompletableDeferred<Unit>,
+        pageSynthDone: CompletableDeferred<Unit>
     ): LookaheadPageResult {
-        // Nhường nhịp ngắn để câu 1 của Trang chính cất tiếng trước
-        delay(320L)
+        // BẮT BUỘC đợi Trang chính đã tổng hợp xong câu đầu tiên & bắt đầu phát ra loa
+        // rồi mới lật WebView sang Trang đệm -> tuyệt đối không ảnh hưởng tới việc nghe!
+        firstPhraseStarted.await()
+        delay(600L)
         if (stopFlag.get()) {
             return LookaheadPageResult(nextPageNumber, null, prevFingerprint, emptyList(), false, false, true)
         }
@@ -892,6 +990,13 @@ object WdeLiveReaderEngine {
         }
 
         val plannedPhrases = planPageSpeechPhrases(appCtx, captured.rawText)
+
+        // Đợi Trang chính tổng hợp xong toàn bộ các câu (trong lúc loa vẫn đang phát phần cuối)
+        // rồi mới tổng hợp trước 2 cụm đầu Trang đệm -> không tranh CPU/mutex gây giật tiếng!
+        if (useVieNeu && !stopFlag.get()) {
+            pageSynthDone.await()
+        }
+
         val prepared = ArrayList<SpeechPhrase>(plannedPhrases.size)
         val preSynthLimit = min(LOOKAHEAD_PRE_SYNTH_PHRASES, plannedPhrases.size)
 
@@ -903,6 +1008,7 @@ object WdeLiveReaderEngine {
                         engine = vieNeuEngineReady,
                         voice = vieNeuVoice,
                         ttsInputText = phrase.ttsInputText,
+                        fallbackDisplayText = phrase.displayText,
                         speed = readingSpeed,
                         seed = 42L + (nextPageNumber * 131L) + (idx * 17L)
                     )
@@ -947,9 +1053,15 @@ object WdeLiveReaderEngine {
         speed: Float,
         track: AudioTrack,
         startTotalWrittenFrames: Long,
-        scheduledSubtitles: ConcurrentLinkedQueue<ScheduledSubtitleSpan>
-    ): Long {
-        if (phrases.isEmpty() || stopFlag.get()) return startTotalWrittenFrames
+        scheduledSubtitles: ConcurrentLinkedQueue<ScheduledSubtitleSpan>,
+        firstPhraseStarted: CompletableDeferred<Unit>,
+        pageSynthDone: CompletableDeferred<Unit>
+    ): VieNeuPagePlaybackResult {
+        if (phrases.isEmpty() || stopFlag.get()) {
+            firstPhraseStarted.complete(Unit)
+            pageSynthDone.complete(Unit)
+            return VieNeuPagePlaybackResult(startTotalWrittenFrames, 0)
+        }
 
         val speedPauseScale = (1.0f / speed.coerceIn(0.8f, 1.5f)).coerceIn(0.70f, 1.25f)
         val breathSilence = ShortArray(((VIENEU_SAMPLE_RATE * PhrasePauseTier.PHRASE_BREATH.pauseMs) / 1000 * speedPauseScale).roundToInt())
@@ -958,6 +1070,7 @@ object WdeLiveReaderEngine {
         val paragraphSilence = ShortArray(((VIENEU_SAMPLE_RATE * PhrasePauseTier.PARAGRAPH_END.pauseMs) / 1000 * speedPauseScale).roundToInt())
 
         var totalWrittenFrames = startTotalWrittenFrames
+        var spokenCount = 0
         val channel = Channel<RenderedLivePhrase>(capacity = 3)
 
         coroutineScope {
@@ -971,6 +1084,7 @@ object WdeLiveReaderEngine {
                                 engine = engine,
                                 voice = voice,
                                 ttsInputText = phrase.ttsInputText,
+                                fallbackDisplayText = phrase.displayText,
                                 speed = speed,
                                 seed = 42L + (pageNumber * 131L) + (idx * 17L)
                             )
@@ -987,6 +1101,7 @@ object WdeLiveReaderEngine {
                         }
                     }
                 } finally {
+                    pageSynthDone.complete(Unit)
                     channel.close()
                 }
             }
@@ -1017,17 +1132,25 @@ object WdeLiveReaderEngine {
                         )
                     )
 
-                    if (spokenStartFrame == startTotalWrittenFrames) {
+                    if (spokenCount == 0) {
                         _state.update {
                             it.copy(
                                 currentReadingPageNumber = pageNumber,
-                                currentSubtitle = rendered.displayText
+                                currentSubtitle = rendered.displayText,
+                                statusMessage = buildProgressMessage(pageNumber, it.bufferedPageNumber, it.activeVoiceLabel)
                             )
+                        }
+                        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            runCatching { track.play() }
                         }
                     }
 
                     writePcmChunkedWithPause(track, rendered.pcm16)
                     totalWrittenFrames += rendered.pcm16.size.toLong()
+                    spokenCount++
+                    if (!firstPhraseStarted.isCompleted) {
+                        firstPhraseStarted.complete(Unit)
+                    }
 
                     if (!stopFlag.get() && silence.isNotEmpty()) {
                         writePcmChunkedWithPause(track, silence)
@@ -1036,62 +1159,78 @@ object WdeLiveReaderEngine {
                 }
             } finally {
                 producer.cancel()
+                if (!pageSynthDone.isCompleted) pageSynthDone.complete(Unit)
+                if (!firstPhraseStarted.isCompleted && spokenCount > 0) firstPhraseStarted.complete(Unit)
             }
         }
 
-        return totalWrittenFrames
+        return VieNeuPagePlaybackResult(
+            totalWrittenFrames = totalWrittenFrames,
+            spokenPhraseCount = spokenCount
+        )
     }
 
     private suspend fun playPageWithSystemTts(
         pageNumber: Int,
         phrases: List<SpeechPhrase>,
         prefs: ReaderPreferences,
-        cacheDir: File
+        cacheDir: File,
+        firstPhraseStarted: CompletableDeferred<Unit>,
+        pageSynthDone: CompletableDeferred<Unit>
     ) {
         val sentencePauseMs = prefs.sentencePauseMs.toLong().coerceIn(120L, 1200L)
-        for (idx in phrases.indices) {
-            if (stopFlag.get()) return
-            waitWhilePaused()
-            if (stopFlag.get()) return
+        try {
+            for (idx in phrases.indices) {
+                if (stopFlag.get()) return
+                waitWhilePaused()
+                if (stopFlag.get()) return
 
-            val item = phrases[idx]
-            val sentenceText = item.displayText.trim()
-            if (sentenceText.isEmpty()) continue
+                val item = phrases[idx]
+                val sentenceText = item.displayText.trim()
+                if (sentenceText.isEmpty()) continue
 
-            _state.update {
-                it.copy(
-                    currentReadingPageNumber = pageNumber,
-                    currentSubtitle = sentenceText
-                )
-            }
-
-            val audio = item.preAudio ?: synthesizeSystemTtsPhrase(sentenceText, cacheDir)
-            if (stopFlag.get()) {
-                if (audio is PreparedAudio.WavFile) runCatching { audio.file.delete() }
-                return
-            }
-            waitWhilePaused()
-            if (stopFlag.get()) {
-                if (audio is PreparedAudio.WavFile) runCatching { audio.file.delete() }
-                return
-            }
-
-            when (audio) {
-                is PreparedAudio.WavFile -> {
-                    try {
-                        playWavFileSuspend(audio.file)
-                    } finally {
-                        runCatching { audio.file.delete() }
-                    }
+                _state.update {
+                    it.copy(
+                        currentReadingPageNumber = pageNumber,
+                        currentSubtitle = sentenceText
+                    )
                 }
-                is PreparedAudio.DirectSpeak -> speakSystemTtsDirectSuspend(audio.text)
-                is PreparedAudio.Pcm48k -> Unit
-                null -> Unit
-            }
 
-            if (idx < phrases.lastIndex && !stopFlag.get()) {
-                delay(sentencePauseMs)
+                val audio = item.preAudio ?: synthesizeSystemTtsPhrase(sentenceText, cacheDir)
+                if (stopFlag.get()) {
+                    if (audio is PreparedAudio.WavFile) runCatching { audio.file.delete() }
+                    return
+                }
+                waitWhilePaused()
+                if (stopFlag.get()) {
+                    if (audio is PreparedAudio.WavFile) runCatching { audio.file.delete() }
+                    return
+                }
+
+                if (!firstPhraseStarted.isCompleted) {
+                    firstPhraseStarted.complete(Unit)
+                }
+
+                when (audio) {
+                    is PreparedAudio.WavFile -> {
+                        try {
+                            playWavFileSuspend(audio.file)
+                        } finally {
+                            runCatching { audio.file.delete() }
+                        }
+                    }
+                    is PreparedAudio.DirectSpeak -> speakSystemTtsDirectSuspend(audio.text)
+                    is PreparedAudio.Pcm48k -> Unit
+                    null -> Unit
+                }
+
+                if (idx < phrases.lastIndex && !stopFlag.get()) {
+                    delay(sentencePauseMs)
+                }
             }
+        } finally {
+            if (!firstPhraseStarted.isCompleted) firstPhraseStarted.complete(Unit)
+            if (!pageSynthDone.isCompleted) pageSynthDone.complete(Unit)
         }
     }
 
@@ -1174,6 +1313,40 @@ object WdeLiveReaderEngine {
             .split('\n')
             .map { it.trim() }
             .filter { it.length >= 2 }
+
+        // Dự phòng DOM sạch từ analyzeObj nếu OCR/viewport trả về rỗng hoặc quá ngắn (< 25 ký tự)
+        if ((ocrParagraphs.isEmpty() || ocrText.trim().length < 25) && analyzeObj != null) {
+            val rawHtml = analyzeObj.optString("contentHtml")
+            val fbArr = analyzeObj.optJSONArray("fallbackParagraphs")
+            val fbList = buildList {
+                if (fbArr != null) {
+                    for (i in 0 until fbArr.length()) {
+                        val s = fbArr.optString(i).trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }
+            }
+            val cleaned = withContext(Dispatchers.Default) {
+                WdeContentCleaner.cleanExtractedChapter(
+                    rawChapterTitle = rawChapTitle,
+                    rawContentHtml = rawHtml,
+                    rawFallbackParagraphs = fbList,
+                    chapterIndex = 1,
+                    rawDetectedHeadings = detectedHeadings
+                )
+            }
+            if (cleaned.paragraphs.isNotEmpty()) {
+                return WdeCapturedPageContent(
+                    rawText = cleaned.paragraphs.joinToString("\n"),
+                    paragraphs = cleaned.paragraphs,
+                    pageUrl = resolvedUrl,
+                    bookTitle = cleanBookTitle,
+                    chapterTitle = rawChapTitle.ifBlank { cleaned.title },
+                    detectedHeadings = cleaned.detectedHeadings.ifEmpty { detectedHeadings },
+                    usedOcr = false
+                )
+            }
+        }
 
         return WdeCapturedPageContent(
             rawText = ocrText,
@@ -1265,6 +1438,8 @@ object WdeLiveReaderEngine {
                         if (cont.isActive) cont.resume("")
                     }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             ""
         }
@@ -1288,6 +1463,7 @@ object WdeLiveReaderEngine {
             if (existing != null) {
                 val res = existing.ensureInitialized()
                 if (res.isSuccess) return existing
+                Log.w(LIVE_READER_TAG, "Existing VieNeu engine re-init failed: ${res.exceptionOrNull()?.message}")
             }
             val created = VieNeuTurboOnnxEngine(appCtx)
             val initRes = created.ensureInitialized()
@@ -1295,6 +1471,8 @@ object WdeLiveReaderEngine {
                 vieNeuEngine = created
                 created
             } else {
+                Log.e(LIVE_READER_TAG, "VieNeu engine initialization failed", initRes.exceptionOrNull())
+                runCatching { created.close() }
                 null
             }
         }
@@ -1320,13 +1498,14 @@ object WdeLiveReaderEngine {
         engine: VieNeuTurboOnnxEngine,
         voice: VieNeuTurboVoiceData,
         ttsInputText: String,
+        fallbackDisplayText: String = ttsInputText,
         speed: Float,
         seed: Long
     ): ShortArray? = withContext(Dispatchers.IO) {
         if (ttsInputText.isBlank() || stopFlag.get()) return@withContext null
         vieNeuSynthMutex.withLock {
             if (stopFlag.get()) return@withLock null
-            val pcm = runCatching {
+            var pcm = runCatching {
                 engine.synthesizeTextChunkPcm16(
                     rawChunkText = ttsInputText,
                     voice = voice,
@@ -1335,7 +1514,25 @@ object WdeLiveReaderEngine {
                     alreadyNormalized = true,
                     isCancelled = { stopFlag.get() }
                 )
+            }.onFailure { err ->
+                Log.e(LIVE_READER_TAG, "VieNeu synth failed (normalized) for '${ttsInputText.take(48)}'", err)
             }.getOrNull()
+
+            if ((pcm == null || pcm.isEmpty()) && !stopFlag.get() && fallbackDisplayText.isNotBlank()) {
+                pcm = runCatching {
+                    engine.synthesizeTextChunkPcm16(
+                        rawChunkText = fallbackDisplayText,
+                        voice = voice,
+                        speed = speed.coerceIn(0.70f, 1.80f),
+                        seed = seed + 7L,
+                        alreadyNormalized = false,
+                        isCancelled = { stopFlag.get() }
+                    )
+                }.onFailure { err ->
+                    Log.e(LIVE_READER_TAG, "VieNeu synth retry failed for '${fallbackDisplayText.take(48)}'", err)
+                }.getOrNull()
+            }
+
             if (pcm != null && pcm.isNotEmpty()) {
                 applyEdgeFadeInOut(pcm)
                 pcm

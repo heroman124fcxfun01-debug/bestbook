@@ -2694,8 +2694,8 @@ fun BookReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.42f)
-                .heightIn(min = 240.dp, max = 380.dp)
+                .fillMaxHeight(0.53f)
+                .heightIn(min = 300.dp, max = 475.dp)
         ) {
             val currentDensity = LocalDensity.current
             CompositionLocalProvider(
@@ -4900,10 +4900,10 @@ private fun IosReaderAppearancePopover(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .liquidDropletOption(fontOpt.id)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             onSelectFont(fontOpt.id)
                                         }
-                                        .background(if (selected) IosBlue.copy(alpha = 0.12f) else Color.Transparent)
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                         .testTag("reader_font_option_${fontOpt.id}"),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4917,8 +4917,8 @@ private fun IosReaderAppearancePopover(
                                             text = fontOpt.displayName,
                                             fontSize = 12.5.sp,
                                             fontFamily = itemFamily,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) IosBlue else primaryInk,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                            color = primaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -4969,31 +4969,31 @@ private fun IosReaderAppearancePopover(
                 LiquidDropletSelectionContainer(
                     selectedKey = prefs.fontWeight,
                     accentColor = IosBlue,
-                    cornerRadius = 10.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    cornerRadius = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(trayBg)
+                        .border(1.3.dp, inkBorder, RoundedCornerShape(14.dp))
+                        .padding(3.dp)
                 ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ReaderFontWeight.entries.forEach { weightOpt ->
                         val selected = prefs.fontWeight == weightOpt
                         val previewWeight = ReaderFontRegistry.toComposeFontWeight(weightOpt)
-                        NeoBrutalistPressBox(
-                            onClick = { onSelectFontWeight(weightOpt) },
-                            cornerRadius = 9.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
-                            borderWidth = if (selected) 1.8.dp else 1.3.dp,
-                            containerColor = if (selected) IosBlue else trayBg,
-                            borderColor = inkBorder,
-                            shadowColor = hardShadow,
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(39.dp)
+                                .height(38.dp)
                                 .liquidDropletOption(weightOpt)
-                                .testTag("reader_font_weight_${weightOpt.storageKey}")
+                                .clip(RoundedCornerShape(11.dp))
+                                .clickable { onSelectFontWeight(weightOpt) }
+                                .testTag("reader_font_weight_${weightOpt.storageKey}"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Column(
                                 modifier = Modifier
@@ -5007,8 +5007,8 @@ private fun IosReaderAppearancePopover(
                                     fontSize = 11.sp,
                                     lineHeight = 12.5.sp,
                                     fontFamily = currentPreviewFamily,
-                                    fontWeight = previewWeight,
-                                    color = if (selected) Color.White else primaryInk,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else previewWeight,
+                                    color = if (selected) primaryInk else secondaryInk,
                                     maxLines = 1,
                                     softWrap = true,
                                     overflow = TextOverflow.Ellipsis
@@ -5017,8 +5017,8 @@ private fun IosReaderAppearancePopover(
                                     text = "${weightOpt.numericWeight}",
                                     fontSize = 8.5.sp,
                                     lineHeight = 9.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (selected) Color.White.copy(alpha = 0.85f) else secondaryInk,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) primaryInk.copy(alpha = 0.78f) else secondaryInk,
                                     maxLines = 1
                                 )
                             }
@@ -5191,84 +5191,90 @@ private fun IosReaderAppearancePopover(
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
 
-            // 1. Font Size (13..48 sp) with 3D A- / A+ keycaps AND quick slider
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // 1. Cỡ chữ (13..48 sp): Tiêu đề bên trái, nút giảm - số - nút tăng gọn bên phải
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Cỡ chữ",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Cỡ chữ (${prefs.fontSizeSp.toInt()}sp)",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk,
-                        softWrap = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    val canDecrease = prefs.fontSizeSp > LibraryManager.MIN_FONT_SIZE_SP
+                    val canIncrease = prefs.fontSizeSp < LibraryManager.MAX_FONT_SIZE_SP
+                    NeoBrutalistPressBox(
+                        onClick = onDecreaseFont,
+                        enabled = canDecrease,
+                        isCircle = true,
+                        shadowOffset = 1.8.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = 1.4.dp,
+                        containerColor = trayBg,
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("reader_font_decrease_button")
                     ) {
-                        val canDecrease = prefs.fontSizeSp > LibraryManager.MIN_FONT_SIZE_SP
-                        val canIncrease = prefs.fontSizeSp < LibraryManager.MAX_FONT_SIZE_SP
-                        NeoBrutalistPressBox(
-                            onClick = onDecreaseFont,
-                            enabled = canDecrease,
-                            isCircle = true,
-                            shadowOffset = 2.dp,
-                            pressDepth = 2.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = trayBg,
-                            borderColor = inkBorder,
-                            shadowColor = hardShadow,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("reader_font_decrease_button")
-                        ) {
-                            Text(
-                                text = "A-",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (canDecrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
-                                maxLines = 1,
-                                softWrap = true
-                            )
-                        }
-                        NeoBrutalistPressBox(
-                            onClick = onIncreaseFont,
-                            enabled = canIncrease,
-                            isCircle = true,
-                            shadowOffset = 2.dp,
-                            pressDepth = 2.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = trayBg,
-                            borderColor = inkBorder,
-                            shadowColor = hardShadow,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("reader_font_increase_button")
-                        ) {
-                            Text(
-                                text = "A+",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (canIncrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
-                                maxLines = 1,
-                                softWrap = true
-                            )
-                        }
+                        Text(
+                            text = "−",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (canDecrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = 52.dp)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(trayBg)
+                            .border(1.2.dp, inkBorder.copy(alpha = 0.72f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp)
+                            .testTag("reader_font_slider"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${prefs.fontSizeSp.toInt()} sp",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            maxLines = 1
+                        )
+                    }
+                    NeoBrutalistPressBox(
+                        onClick = onIncreaseFont,
+                        enabled = canIncrease,
+                        isCircle = true,
+                        shadowOffset = 1.8.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = 1.4.dp,
+                        containerColor = trayBg,
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("reader_font_increase_button")
+                    ) {
+                        Text(
+                            text = "+",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (canIncrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
+                            maxLines = 1
+                        )
                     }
                 }
-                LiquidDropletSlider(
-                    value = prefs.fontSizeSp,
-                    onValueChange = onSetFontSize,
-                    valueRange = LibraryManager.MIN_FONT_SIZE_SP..LibraryManager.MAX_FONT_SIZE_SP,
-                    accentColor = IosBlue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("reader_font_slider")
-                )
             }
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
@@ -5284,35 +5290,35 @@ private fun IosReaderAppearancePopover(
                 LiquidDropletSelectionContainer(
                     selectedKey = prefs.scrollDirection,
                     accentColor = IosBlue,
-                    cornerRadius = 16.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    cornerRadius = 50.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(trayBg)
+                        .border(1.3.dp, inkBorder, RoundedCornerShape(50))
+                        .padding(3.dp)
                 ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     ReaderScrollDirection.entries.forEach { dir ->
                         val active = prefs.scrollDirection == dir
-                        NeoBrutalistPressBox(
-                            onClick = { onSelectScrollDirection(dir) },
-                            isPill = true,
-                            shadowOffset = 2.5.dp,
-                            pressDepth = 1.8.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = if (active) IosBlue else trayBg,
-                            borderColor = inkBorder,
-                            shadowColor = hardShadow,
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(33.dp)
+                                .height(32.dp)
                                 .liquidDropletOption(dir)
-                                .testTag("reader_scroll_${dir.storageKey}")
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onSelectScrollDirection(dir) }
+                                .testTag("reader_scroll_${dir.storageKey}"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = dir.label,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (active) Color.White else primaryInk,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (active) primaryInk else secondaryInk,
                                 maxLines = 1
                             )
                         }
@@ -5333,13 +5339,18 @@ private fun IosReaderAppearancePopover(
                         selectedKey = prefs.horizontalPageEffect,
                         accentColor = IosBlue,
                         cornerRadius = 15.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(trayBg)
+                            .border(1.2.dp, inkBorder.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+                            .padding(3.dp)
                     ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         effectRows.forEach { rowEffects ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 rowEffects.forEach { effect ->
                                     val selected = prefs.horizontalPageEffect == effect
@@ -5351,26 +5362,21 @@ private fun IosReaderAppearancePopover(
                                         HorizontalPageEffect.FADE -> "Mờ dần"
                                         HorizontalPageEffect.NONE -> "Không hiệu ứng"
                                     }
-                                    NeoBrutalistPressBox(
-                                        onClick = { onSelectHorizontalPageEffect(effect) },
-                                        isPill = true,
-                                        shadowOffset = 2.dp,
-                                        pressDepth = 1.5.dp,
-                                        borderWidth = 1.2.dp,
-                                        containerColor = if (selected) IosBlue else trayBg,
-                                        borderColor = inkBorder,
-                                        shadowColor = hardShadow,
+                                    Box(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(30.dp)
                                             .liquidDropletOption(effect)
-                                            .testTag("popover_horizontal_effect_${effect.storageKey}")
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onSelectHorizontalPageEffect(effect) }
+                                            .testTag("popover_horizontal_effect_${effect.storageKey}"),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = shortName,
                                             fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (selected) Color.White else primaryInk,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (selected) primaryInk else secondaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -5381,55 +5387,60 @@ private fun IosReaderAppearancePopover(
                     }
                     }
 
-                    // Thanh trượt Tốc độ lật trang + nút Đặt lại
+                    // Tốc độ lật trang: Tiêu đề bên trái + nút Đặt lại + cụm [- 1.0x +] bên phải
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Tốc độ (${String.format(Locale.US, "%.1fx", prefs.pageTurnSpeed)})",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk,
-                                softWrap = true,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.weight(1f)
-                            )
-                            NeoBrutalistPressBox(
-                                onClick = onResetPageTurnSpeed,
-                                isPill = true,
-                                shadowOffset = 1.5.dp,
-                                pressDepth = 1.dp,
-                                borderWidth = 1.2.dp,
-                                containerColor = trayBg,
-                                borderColor = inkBorder,
-                                shadowColor = hardShadow,
-                                modifier = Modifier.testTag("popover_reset_page_speed_button")
                             ) {
                                 Text(
-                                    text = "Đặt lại",
-                                    fontSize = 10.sp,
+                                    text = "Tốc độ",
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = IosBlue,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    color = primaryInk,
+                                    maxLines = 1
                                 )
+                                NeoBrutalistPressBox(
+                                    onClick = onResetPageTurnSpeed,
+                                    isPill = true,
+                                    shadowOffset = 1.2.dp,
+                                    pressDepth = 1.dp,
+                                    borderWidth = 1.1.dp,
+                                    containerColor = trayBg,
+                                    borderColor = inkBorder,
+                                    shadowColor = hardShadow,
+                                    modifier = Modifier.testTag("popover_reset_page_speed_button")
+                                ) {
+                                    Text(
+                                        text = "Đặt lại",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IosBlue,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
+                            LiquidDropletSlider(
+                                value = prefs.pageTurnSpeed,
+                                onValueChange = onSetPageTurnSpeed,
+                                valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
+                                stepDelta = 0.1f,
+                                valueFormatter = { String.format(Locale.US, "%.1fx", it) },
+                                accentColor = IosBlue,
+                                modifier = Modifier.testTag("popover_page_speed_slider")
+                            )
                         }
-                        LiquidDropletSlider(
-                            value = prefs.pageTurnSpeed,
-                            onValueChange = onSetPageTurnSpeed,
-                            valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
-                            accentColor = IosBlue,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("popover_page_speed_slider")
-                        )
                         Text(
                             text = "Đọc: chạm 2 mép / vuốt ngang • Nghe: vuốt ngang, chạm chữ để đọc",
                             fontSize = 9.5.sp,
@@ -5968,26 +5979,6 @@ private fun PopoverSliderStepperControl(
                 }
             }
         }
-
-        LiquidDropletSlider(
-            value = value.coerceIn(minValue, maxValue),
-            onValueChange = { raw ->
-                val snapped = LibraryManager.snapFloatStep(
-                    value = raw,
-                    step = step,
-                    min = minValue,
-                    max = maxValue
-                )
-                if (snapped != value) {
-                    onValueChange(snapped)
-                }
-            },
-            valueRange = minValue..maxValue,
-            accentColor = IosBlue,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(sliderTag)
-        )
     }
 }
 

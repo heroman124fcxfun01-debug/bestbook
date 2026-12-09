@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -72,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -372,7 +374,19 @@ fun ReaderAudioSettingsSheetContent(
                     onPreviewLibraryVoice = onPreviewVieNeuLibraryVoice,
                     onSelectCfg = onSelectVieNeuCfg,
                     onChangeSpeechRate = onAdvancedRateChanged,
-                    onChangeSentencePauseMs = onSentencePauseChanged
+                    onChangeSentencePauseMs = onSentencePauseChanged,
+                    bottomContent = {
+                        CollapsibleAmbientSoundDropdown(
+                            readerPrefs = readerPrefs,
+                            customAmbientTracks = customAmbientTracks,
+                            onSelectAmbientSound = onSelectAmbientSound,
+                            onSelectCustomAmbient = onSelectCustomAmbient,
+                            onImportCustomAmbientClick = onImportCustomAmbientClick,
+                            onDeleteCustomAmbient = onDeleteCustomAmbient,
+                            onChangeAmbientVolume = onChangeAmbientVolume,
+                            embeddedInCard = true
+                        )
+                    }
                 )
             } else {
             // =================================================================
@@ -522,6 +536,23 @@ fun ReaderAudioSettingsSheetContent(
                 isPreviewPlaying = activePreviewTag == "reader_advanced_preview",
                 sectionEnabled = true
             )
+
+            AudioSectionBlock(
+                icon = Icons.Rounded.MusicNote,
+                title = "Âm thanh nền",
+                subtitle = "Chạm để mở danh sách nhạc nền dịu nhẹ sau giọng đọc"
+            ) {
+                CollapsibleAmbientSoundDropdown(
+                    readerPrefs = readerPrefs,
+                    customAmbientTracks = customAmbientTracks,
+                    onSelectAmbientSound = onSelectAmbientSound,
+                    onSelectCustomAmbient = onSelectCustomAmbient,
+                    onImportCustomAmbientClick = onImportCustomAmbientClick,
+                    onDeleteCustomAmbient = onDeleteCustomAmbient,
+                    onChangeAmbientVolume = onChangeAmbientVolume,
+                    embeddedInCard = false
+                )
+            }
             }
 
             // =================================================================
@@ -1369,34 +1400,189 @@ fun ReaderAudioSettingsSheetContent(
                 }
             }
 
-            // =================================================================
-            // 5. ÂM THANH NỀN (Tắt + 6 thể loại nhạc nền offline có EQ & Ducking)
-            // =================================================================
-            AudioSectionBlock(
-                icon = Icons.Rounded.MusicNote,
-                title = "Âm thanh nền",
-                subtitle = "Nhạc nền lùi ấm sau giọng đọc (tự giảm xuống 10% khi đọc, tăng 25% khi tạm dừng)"
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleAmbientSoundDropdown(
+    readerPrefs: ReaderPreferences,
+    customAmbientTracks: List<CustomAmbientTrack>,
+    onSelectAmbientSound: (AmbientSoundTrack) -> Unit,
+    onSelectCustomAmbient: (String) -> Unit,
+    onImportCustomAmbientClick: () -> Unit,
+    onDeleteCustomAmbient: (String) -> Unit,
+    onChangeAmbientVolume: (Float) -> Unit,
+    embeddedInCard: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val cardBg = neoSecondaryPaperColor()
+    val itemBg = neoPaperSurfaceColor()
+    val borderCol = neoInkBorderColor()
+    val shadowCol = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+
+    var expanded by remember { mutableStateOf(false) }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "ambient_dropdown_arrow_rotation"
+    )
+
+    val activeCustomTrack = remember(readerPrefs.selectedCustomAmbientId, customAmbientTracks) {
+        val id = readerPrefs.selectedCustomAmbientId
+        if (id.isNullOrBlank()) null else customAmbientTracks.firstOrNull { it.id == id }
+    }
+    val activeTitle = activeCustomTrack?.displayName ?: readerPrefs.ambientSound.label
+    val activeSubtitle = if (activeCustomTrack != null) {
+        "Nhạc nền đã import (lặp liên tục)"
+    } else {
+        readerPrefs.ambientSound.subtitle
+    }
+    val activeIcon = when {
+        activeCustomTrack != null -> Icons.Rounded.AudioFile
+        readerPrefs.ambientSound == AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
+        readerPrefs.ambientSound == AmbientSoundTrack.ANCIENT_CLASSICAL -> Icons.Rounded.MusicNote
+        readerPrefs.ambientSound == AmbientSoundTrack.EMOTIONAL -> Icons.Rounded.Favorite
+        readerPrefs.ambientSound == AmbientSoundTrack.LOFI_CHILL -> Icons.Rounded.Headphones
+        readerPrefs.ambientSound == AmbientSoundTrack.AFTERNOON_TEA -> Icons.Rounded.LocalCafe
+        readerPrefs.ambientSound == AmbientSoundTrack.MORNING_BELL -> Icons.Rounded.NotificationsActive
+        else -> Icons.Rounded.Shield
+    }
+
+    val containerModifier = if (embeddedInCard) {
+        modifier.fillMaxWidth()
+    } else {
+        modifier
+            .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(itemBg)
+            .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
+            .padding(10.dp)
+    }
+
+    Column(
+        modifier = containerModifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (embeddedInCard) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = 3.dp, bottom = 3.dp)
-                        .neoHardOffsetShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(itemBg)
-                        .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = IosBlue,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Âm thanh nền",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryInk
+                )
+            }
+        }
+
+        // Thanh bấm xổ danh sách âm thanh nền
+        NeoBrutalistPressBox(
+            onClick = { expanded = !expanded },
+            isPill = false,
+            cornerRadius = 12.dp,
+            shadowOffset = 2.dp,
+            pressDepth = 1.6.dp,
+            borderWidth = 1.4.dp,
+            containerColor = if (embeddedInCard) itemBg else cardBg,
+            borderColor = borderCol,
+            shadowColor = shadowCol,
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ambient_sound_dropdown_trigger")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    val tracks = AmbientSoundTrack.entries
-                    val activeAmbientKey = readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
-                        ?: "builtin_${readerPrefs.ambientSound.storageKey}"
-                    LiquidDropletSelectionContainer(
-                        selectedKey = activeAmbientKey,
-                        accentColor = IosBlue,
-                        cornerRadius = 11.dp,
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(if (readerPrefs.isAnyAmbientActive) IosBlue else cardBg)
+                            .border(1.dp, borderCol, CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
+                        Icon(
+                            imageVector = activeIcon,
+                            contentDescription = null,
+                            tint = if (readerPrefs.isAnyAmbientActive) Color.White else secondaryInk,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeTitle,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = activeSubtitle,
+                            fontSize = 10.sp,
+                            color = secondaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Thu gọn danh sách âm thanh nền" else "Mở danh sách âm thanh nền",
+                    tint = IosBlue,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(arrowRotation)
+                )
+            }
+        }
+
+        // Danh sách âm thanh nền xổ ra khi ấn vào
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (embeddedInCard) itemBg else cardBg)
+                    .border(1.2.dp, borderCol.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val tracks = AmbientSoundTrack.entries
+                val activeAmbientKey = readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
+                    ?: "builtin_${readerPrefs.ambientSound.storageKey}"
+                LiquidDropletSelectionContainer(
+                    selectedKey = activeAmbientKey,
+                    accentColor = IosBlue,
+                    cornerRadius = 11.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         tracks.forEach { track ->
                             val selected = readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
@@ -1415,10 +1601,10 @@ fun ReaderAudioSettingsSheetContent(
                                     .fillMaxWidth()
                                     .liquidDropletOption("builtin_${track.storageKey}")
                                     .clip(RoundedCornerShape(11.dp))
-                                    .background(if (selected) IosBlue.copy(alpha = 0.12f) else cardBg)
+                                    .background(if (selected) Color.Transparent else cardBg)
                                     .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) IosBlue else borderCol,
+                                        width = 1.dp,
+                                        color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                         shape = RoundedCornerShape(11.dp)
                                     )
                                     .clickable { onSelectAmbientSound(track) }
@@ -1481,10 +1667,10 @@ fun ReaderAudioSettingsSheetContent(
                                     .fillMaxWidth()
                                     .liquidDropletOption(customTrack.id)
                                     .clip(RoundedCornerShape(11.dp))
-                                    .background(if (selected) IosBlue.copy(alpha = 0.12f) else cardBg)
+                                    .background(if (selected) Color.Transparent else cardBg)
                                     .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) IosBlue else borderCol,
+                                        width = 1.dp,
+                                        color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                         shape = RoundedCornerShape(11.dp)
                                     )
                                     .clickable { onSelectCustomAmbient(customTrack.id) }
@@ -1554,87 +1740,62 @@ fun ReaderAudioSettingsSheetContent(
                                 }
                             }
                         }
-
-                        NeoBrutalistPressBox(
-                            onClick = onImportCustomAmbientClick,
-                            isPill = true,
-                            shadowOffset = 2.5.dp,
-                            pressDepth = 1.8.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = cardBg,
-                            borderColor = borderCol,
-                            shadowColor = neoHardShadowColor(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(36.dp)
-                                .testTag("reader_import_ambient_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.UploadFile,
-                                    contentDescription = null,
-                                    tint = IosBlue,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "+ Import nhạc nền (.mp3 / .m4a / .wav)",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryInk,
-                                    maxLines = 1,
-                                    softWrap = true,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                            }
-                        }
                     }
-                    }
+                }
 
-                    AnimatedVisibility(visible = readerPrefs.isAnyAmbientActive) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Âm lượng nền",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = secondaryInk,
-                                    softWrap = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "${((readerPrefs.ambientVolume / LibraryManager.MAX_AMBIENT_VOLUME) * 100).toInt()}%",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = IosBlue
-                                )
-                            }
-                            LiquidDropletSlider(
-                                value = readerPrefs.ambientVolume,
-                                onValueChange = onChangeAmbientVolume,
-                                valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
-                                accentColor = IosBlue,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("ambient_volume_slider")
-                            )
-                        }
+                NeoBrutalistPressBox(
+                    onClick = onImportCustomAmbientClick,
+                    isPill = true,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.8.dp,
+                    borderWidth = 1.5.dp,
+                    containerColor = cardBg,
+                    borderColor = borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .testTag("reader_import_ambient_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.UploadFile,
+                            contentDescription = null,
+                            tint = IosBlue,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "+ Import nhạc nền (.mp3 / .m4a / .wav)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryInk,
+                            maxLines = 1,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                     }
                 }
             }
+        }
+
+        AnimatedVisibility(visible = readerPrefs.isAnyAmbientActive) {
+            LiquidDropletSlider(
+                label = "Âm lượng nền",
+                value = readerPrefs.ambientVolume,
+                onValueChange = onChangeAmbientVolume,
+                valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
+                stepDelta = 0.05f,
+                valueFormatter = { "${((it / LibraryManager.MAX_AMBIENT_VOLUME) * 100f).toInt()}%" },
+                accentColor = IosBlue,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .testTag("ambient_volume_slider")
+            )
         }
     }
 }

@@ -1314,24 +1314,13 @@ fun CustomReaderBackgroundControlPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = "Độ phủ dịu mắt",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "$overlayPercent%",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = accentColor
-                    )
-                }
+                Text(
+                    text = "Tông lớp phủ",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk,
+                    maxLines = 1
+                )
 
                 // Chọn tông lớp phủ bán trong suốt: Kem (chữ đen nâu) hoặc Đen (chữ sáng dịu)
                 Row(
@@ -1379,6 +1368,7 @@ fun CustomReaderBackgroundControlPanel(
             }
 
             LiquidDropletSlider(
+                label = "Độ phủ dịu mắt",
                 value = clampedAlpha,
                 onValueChange = { raw ->
                     onOverlayAlphaChange(
@@ -1389,10 +1379,10 @@ fun CustomReaderBackgroundControlPanel(
                     )
                 },
                 valueRange = LibraryManager.MIN_CUSTOM_BG_OVERLAY_ALPHA..LibraryManager.MAX_CUSTOM_BG_OVERLAY_ALPHA,
+                stepDelta = 0.05f,
+                valueFormatter = { "${(it * 100f).roundToInt()}%" },
                 accentColor = accentColor,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("${tagPrefix}_custom_bg_overlay_slider")
+                modifier = Modifier.testTag("${tagPrefix}_custom_bg_overlay_slider")
             )
         }
     }

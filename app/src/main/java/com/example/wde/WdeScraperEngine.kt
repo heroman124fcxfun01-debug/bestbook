@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
+import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.util.Log
@@ -56,6 +57,8 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
 import java.text.Normalizer
+import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.resume
 
 // ==================== PHẦN 7: TRÌNH DUYỆT WEB QUÉT TRUYỆN & ĐỒNG BỘ (WebView, chạy ngầm, WebDAV, Google Drive, Dropbox) ====================
@@ -102,14 +105,20 @@ object WdeScraperEngine {
     private var webView: WebView? = null
     private var scrapeJob: Job? = null
 
-    private val collectedChapters = mutableListOf<WdeScrapedChapter>()
-    private val visitedUrls = LinkedHashSet<String>()
-    private val seenContentFingerprints = HashSet<Int>()
+    private val collectedChapters = CopyOnWriteArrayList<WdeScrapedChapter>()
+    private val visitedUrls: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    private val seenContentFingerprints: MutableSet<Int> = Collections.synchronizedSet(HashSet())
     private val customNextTargetsByHost = LinkedHashMap<String, WdeCustomNextTarget>()
-    private val activeRemainingSourceLinks = mutableListOf<WdeChapterLink>()
+    private val activeRemainingSourceLinks = CopyOnWriteArrayList<WdeChapterLink>()
 
     @Volatile
     private var activeSourceNextChainUrl: String = ""
+
+    @Volatile
+    private var lastKnownWebUrl: String = ""
+
+    @Volatile
+    private var isManualPauseOrStopRequested: Boolean = false
 
     @Volatile
     private var pageLoadSequence: Long = 0L
@@ -524,6 +533,7 @@ object WdeScraperEngine {
                     lastMainFrameError = null
                     val safeUrl = url.orEmpty()
                     if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+                        lastKnownWebUrl = safeUrl
                         persistLastUrl(safeUrl)
                     }
                     val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
@@ -563,6 +573,10 @@ object WdeScraperEngine {
                     pageLoadSequence++
                     runCatching { CookieManager.getInstance().flush() }
                     val safeUrl = url.orEmpty()
+                    if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+                        lastKnownWebUrl = safeUrl
+                        persistLastUrl(safeUrl)
+                    }
                     val safeTitle = view?.title?.trim().orEmpty()
                     if (view != null) {
                         if (isTurboScanActive) {
@@ -1001,6 +1015,19 @@ object WdeScraperEngine {
         }
     }
 
+    private fun getCurrentWebViewUrlMainSafe(fallbackStateUrl: String, fallbackChapterUrl: String): String {
+        val fromWebView = if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { webView?.url.orEmpty() }.getOrDefault("")
+        } else {
+            ""
+        }
+        return fromWebView.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: lastKnownWebUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: fallbackStateUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: fallbackChapterUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: fromWebView.ifBlank { fallbackStateUrl }.ifBlank { fallbackChapterUrl }
+    }
+
     /**
      * Lưu điểm dừng ngay lập tức xuống `wde_scan_checkpoint.json` (khi hết giờ, tạm dừng, vuốt tắt app hoặc đóng hộp thoại).
      */
@@ -1009,18 +1036,25 @@ object WdeScraperEngine {
         val snapshotChapters = collectedChapters.toList()
         if (snapshotChapters.isEmpty()) return
         val remainingLinksSnapshot = activeRemainingSourceLinks.toList()
+        val visitedSnapshot = synchronized(visitedUrls) { visitedUrls.toList() }
         val st = _state.value
         val resumeUrl = when (activeScanConfig.engineMode) {
-            WdeScanEngineMode.SOURCE_TOC_FAST -> {
+            WdeScanEngineMode.SOURCE_TOC_FAST,
+            WdeScanEngineMode.PURE_HTML_JSOUP -> {
                 remainingLinksSnapshot.firstOrNull()?.url
                     ?: activeSourceNextChainUrl.ifBlank { null }
                     ?: snapshotChapters.lastOrNull()?.sourceUrl.orEmpty()
             }
             WdeScanEngineMode.WEBVIEW_DIRECT_TURN -> {
-                runCatching { webView?.url.orEmpty() }.getOrDefault("")
-                    .ifBlank { st.currentUrl }
-                    .ifBlank { snapshotChapters.lastOrNull()?.sourceUrl.orEmpty() }
+                getCurrentWebViewUrlMainSafe(
+                    fallbackStateUrl = st.currentUrl,
+                    fallbackChapterUrl = snapshotChapters.lastOrNull()?.sourceUrl.orEmpty()
+                )
             }
+        }
+        if (resumeUrl.startsWith("http://") || resumeUrl.startsWith("https://")) {
+            lastKnownWebUrl = resumeUrl
+            persistLastUrl(resumeUrl)
         }
         val resolvedTitle = st.bookTitle.ifBlank { "Truyện Web EPUB" }
         val autoToc = WdeAutoTocBuilder.buildPreviewToc(snapshotChapters, resolvedTitle)
@@ -1032,7 +1066,7 @@ object WdeScraperEngine {
             resumeUrl = resumeUrl,
             lastChapterTitle = st.lastChapterTitle.ifBlank { snapshotChapters.lastOrNull()?.title.orEmpty() },
             chapters = snapshotChapters,
-            visitedUrls = visitedUrls.toList(),
+            visitedUrls = visitedSnapshot,
             config = activeScanConfig,
             savedAtMillis = System.currentTimeMillis(),
             stopReason = stopReason,
@@ -1055,7 +1089,8 @@ object WdeScraperEngine {
         val st = _state.value
         val hasUnsavedCollected = collectedChapters.isNotEmpty() && st.phase != WdeScrapePhase.COMPLETED
         if (hasUnsavedCollected) {
-            scrapeJob?.cancel()
+            isManualPauseOrStopRequested = true
+            runCatching { scrapeJob?.cancel() }
             scrapeJob = null
             setWebViewTurboMode(webView, false)
             WebScanForegroundService.stop(ctx)
@@ -1258,18 +1293,25 @@ object WdeScraperEngine {
         val snapshotChapters = collectedChapters.toList()
         if (snapshotChapters.isEmpty()) return
         val remainingLinksSnapshot = activeRemainingSourceLinks.toList()
+        val visitedSnapshot = synchronized(visitedUrls) { visitedUrls.toList() }
         val st = _state.value
         val resumeUrl = when (activeScanConfig.engineMode) {
-            WdeScanEngineMode.SOURCE_TOC_FAST -> {
+            WdeScanEngineMode.SOURCE_TOC_FAST,
+            WdeScanEngineMode.PURE_HTML_JSOUP -> {
                 remainingLinksSnapshot.firstOrNull()?.url
                     ?: activeSourceNextChainUrl.ifBlank { null }
                     ?: snapshotChapters.lastOrNull()?.sourceUrl.orEmpty()
             }
             WdeScanEngineMode.WEBVIEW_DIRECT_TURN -> {
-                runCatching { webView?.url.orEmpty() }.getOrDefault("")
-                    .ifBlank { st.currentUrl }
-                    .ifBlank { snapshotChapters.lastOrNull()?.sourceUrl.orEmpty() }
+                getCurrentWebViewUrlMainSafe(
+                    fallbackStateUrl = st.currentUrl,
+                    fallbackChapterUrl = snapshotChapters.lastOrNull()?.sourceUrl.orEmpty()
+                )
             }
+        }
+        if (resumeUrl.startsWith("http://") || resumeUrl.startsWith("https://")) {
+            lastKnownWebUrl = resumeUrl
+            persistLastUrl(resumeUrl)
         }
         val resolvedTitle = st.bookTitle.ifBlank { "Truyện Web EPUB" }
         val autoToc = WdeAutoTocBuilder.buildPreviewToc(snapshotChapters, resolvedTitle)
@@ -1281,7 +1323,7 @@ object WdeScraperEngine {
             resumeUrl = resumeUrl,
             lastChapterTitle = st.lastChapterTitle.ifBlank { snapshotChapters.lastOrNull()?.title.orEmpty() },
             chapters = snapshotChapters,
-            visitedUrls = visitedUrls.toList(),
+            visitedUrls = visitedSnapshot,
             config = activeScanConfig,
             savedAtMillis = System.currentTimeMillis(),
             stopReason = stopReason,
@@ -1322,7 +1364,8 @@ object WdeScraperEngine {
     fun handleBackgroundTimerExpired(context: Context) {
         ensureInitialized(context)
         val ctx = context.applicationContext
-        scrapeJob?.cancel()
+        isManualPauseOrStopRequested = true
+        runCatching { scrapeJob?.cancel() }
         scrapeJob = null
         setWebViewTurboMode(webView, false)
 
@@ -1468,16 +1511,22 @@ object WdeScraperEngine {
         }
         val effectiveConfig = baseCfg.copy(targetCount = nextLimit)
         activeScanConfig = effectiveConfig
+        isManualPauseOrStopRequested = false
+
+        val savedResumeUrl = checkpoint.resumeUrl
+            .ifBlank { checkpoint.chapters.lastOrNull()?.sourceUrl.orEmpty() }
+            .trim()
+        val hasValidResumeUrl = savedResumeUrl.startsWith("http://") || savedResumeUrl.startsWith("https://")
+        if (hasValidResumeUrl) {
+            lastKnownWebUrl = savedResumeUrl
+            persistLastUrl(savedResumeUrl)
+        }
 
         val wv = obtainWebView(ctx)
-        setWebViewTurboMode(wv, effectiveConfig.turboModeEnabled)
-        if (checkpoint.resumeUrl.startsWith("http://") || checkpoint.resumeUrl.startsWith("https://")) {
-            val curNorm = normalizeUrlKey(wv.url.orEmpty())
-            val targetNorm = normalizeUrlKey(checkpoint.resumeUrl)
-            if (curNorm != targetNorm) {
-                isPageCurrentlyLoading = true
-                wv.loadUrl(checkpoint.resumeUrl)
-            }
+        setWebViewTurboMode(wv, false)
+        if (hasValidResumeUrl) {
+            isPageCurrentlyLoading = true
+            wv.loadUrl(savedResumeUrl)
         }
 
         val unitLabel = effectiveConfig.unit.label
@@ -1485,8 +1534,8 @@ object WdeScraperEngine {
             it.copy(
                 phase = WdeScrapePhase.RUNNING,
                 isRunningInBackground = effectiveConfig.runInBackground,
-                currentUrl = checkpoint.resumeUrl.ifBlank { it.currentUrl },
-                currentHost = normalizeHost(checkpoint.resumeUrl.ifBlank { it.currentUrl }),
+                currentUrl = savedResumeUrl.ifBlank { it.currentUrl },
+                currentHost = normalizeHost(savedResumeUrl.ifBlank { it.currentUrl }),
                 bookTitle = checkpoint.bookTitle,
                 bookAuthor = checkpoint.bookAuthor,
                 bookGenre = checkpoint.bookGenre,
@@ -1496,7 +1545,11 @@ object WdeScraperEngine {
                 scrapedChaptersPreview = buildChapterSummaries(),
                 autoTocPreview = checkpoint.autoTocEntries.ifEmpty { buildAutoTocPreview(checkpoint.bookTitle) },
                 lastChapterTitle = checkpoint.lastChapterTitle,
-                statusMessage = "Đang quét tiếp từ điểm dừng (${collectedChapters.size}/$nextLimit $unitLabel)…",
+                statusMessage = if (hasValidResumeUrl) {
+                    "Đang mở lại trang đã dừng & chờ mạng tải trang…"
+                } else {
+                    "Đang quét tiếp từ điểm dừng (${collectedChapters.size}/$nextLimit $unitLabel)…"
+                },
                 obstacleReason = null,
                 errorMessage = null,
                 scanTurnMode = effectiveConfig.turnMode,
@@ -1518,7 +1571,7 @@ object WdeScraperEngine {
         WebScanForegroundService.startOrUpdate(
             context = ctx,
             bookTitle = checkpoint.bookTitle,
-            detail = "Đang quét tiếp từ điểm dừng (${collectedChapters.size}/$nextLimit $unitLabel)…",
+            detail = "Đang mở lại lịch sử trang đã dừng (${collectedChapters.size}/$nextLimit $unitLabel)…",
             chapterCount = collectedChapters.size,
             targetCount = nextLimit,
             unitLabel = unitLabel,
@@ -1530,7 +1583,8 @@ object WdeScraperEngine {
         launchScrapeLoop(
             ctx = ctx,
             maxChapterLimit = nextLimit,
-            openSaveDialogWhenDone = (appendTarget == null)
+            openSaveDialogWhenDone = (appendTarget == null),
+            initialResumeUrl = savedResumeUrl.takeIf { hasValidResumeUrl }
         )
     }
 
@@ -1871,20 +1925,116 @@ object WdeScraperEngine {
     }
 
     /**
-     * Gọi khi người dùng đã tự xử lý quảng cáo / Captcha xong trên WebView và bấm nút nổi "Tiếp tục quét".
+     * Người dùng chủ động bấm nút "Tạm dừng" khi đang quét truyện:
+     * - Hủy vòng lặp quét an toàn (không phát sinh lỗi Java/CancellationException)
+     * - Lưu ngay điểm dừng kèm URL lịch sử web hiện tại
+     * - Giữ nguyên trạng thái để bấm "Tiếp tục quét" hoặc "Dừng & Lưu" bất cứ lúc nào.
+     */
+    fun pauseScanningManually(context: Context) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        val currentPhase = _state.value.phase
+        if (currentPhase != WdeScrapePhase.RUNNING) return
+
+        isManualPauseOrStopRequested = true
+        runCatching { scrapeJob?.cancel() }
+        scrapeJob = null
+        runCatching {
+            val wv = webView
+            if (wv != null) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    setWebViewTurboMode(wv, false)
+                } else {
+                    wv.post { setWebViewTurboMode(wv, false) }
+                }
+            }
+        }
+
+        val count = collectedChapters.size
+        val unitLabel = activeScanConfig.unit.label
+        val pauseMsg = if (count > 0) {
+            "Đã tạm dừng quét (đã gom $count $unitLabel). Bấm Tiếp tục quét hoặc Dừng & Lưu."
+        } else {
+            "Đã tạm dừng quét. Bấm Tiếp tục quét hoặc Thoát quét."
+        }
+        if (count > 0) {
+            saveCheckpointAsync(ctx, stopReason = pauseMsg)
+        }
+        _state.update {
+            it.copy(
+                phase = WdeScrapePhase.PAUSED_OBSTACLE,
+                obstacleReason = pauseMsg,
+                statusMessage = pauseMsg,
+                errorMessage = null
+            )
+        }
+        runCatching {
+            WebScanForegroundService.notifyObstacle(
+                context = ctx,
+                reason = pauseMsg,
+                chapterCount = count
+            )
+        }
+    }
+
+    /**
+     * Gọi khi người dùng đã tạm dừng hoặc tự xử lý quảng cáo / Captcha xong trên WebView và bấm nút nổi "Tiếp tục quét".
      */
     fun resumeAfterObstacle(context: Context) {
         ensureInitialized(context)
         val ctx = context.applicationContext
         if (_state.value.phase != WdeScrapePhase.PAUSED_OBSTACLE) return
 
+        isManualPauseOrStopRequested = false
         lastMainFrameError = null
         val cfg = activeScanConfig
-        setWebViewTurboMode(webView, cfg.turboModeEnabled)
+        val wv = obtainWebView(ctx)
+        if (cfg.engineMode == WdeScanEngineMode.SOURCE_TOC_FAST) {
+            val pendingLinks = activeRemainingSourceLinks.toList().filter { normalizeUrlKey(it.url) !in visitedUrls }
+            val chainUrl = activeSourceNextChainUrl.takeIf { it.startsWith("http") }
+                ?: _state.value.currentUrl.takeIf { it.startsWith("http") }
+            val plannedTotal = if (pendingLinks.isNotEmpty()) {
+                (collectedChapters.size + pendingLinks.size).coerceAtMost(MAX_CHAPTERS_SAFETY)
+            } else {
+                cfg.targetCount.coerceAtLeast(collectedChapters.size + 1).coerceAtMost(MAX_CHAPTERS_SAFETY)
+            }
+            val effectiveCfg = cfg.copy(targetCount = plannedTotal)
+            activeScanConfig = effectiveCfg
+            _state.update {
+                it.copy(
+                    phase = WdeScrapePhase.RUNNING,
+                    obstacleReason = null,
+                    errorMessage = null,
+                    statusMessage = "Đang tiếp tục quét trang nguồn (${collectedChapters.size}/$plannedTotal chương)…"
+                )
+            }
+            val st = _state.value
+            WebScanForegroundService.startOrUpdate(
+                context = ctx,
+                bookTitle = st.bookTitle,
+                detail = "Đã tiếp tục quét trang nguồn…",
+                chapterCount = st.scrapedChapterCount,
+                targetCount = plannedTotal,
+                unitLabel = "chương",
+                configureTimer = false,
+                maxBackgroundMinutes = effectiveCfg.maxBackgroundMinutes,
+                attachWebViewToService = effectiveCfg.runInBackground
+            )
+            launchSourceTocFastLoop(
+                ctx = ctx,
+                config = effectiveCfg,
+                resumeLinks = pendingLinks.takeIf { it.isNotEmpty() },
+                resumeChainUrl = if (pendingLinks.isEmpty()) chainUrl else null
+            )
+            return
+        }
+
+        setWebViewTurboMode(wv, false)
         _state.update {
             it.copy(
                 phase = WdeScrapePhase.RUNNING,
                 obstacleReason = null,
+                errorMessage = null,
                 statusMessage = "Đang tiếp tục quét (${collectedChapters.size}/${cfg.targetCount} ${cfg.unit.label})…"
             )
         }
@@ -1892,7 +2042,7 @@ object WdeScraperEngine {
         WebScanForegroundService.startOrUpdate(
             context = ctx,
             bookTitle = st.bookTitle,
-            detail = "Đã tiếp tục quét sau khi xử lý sự cố…",
+            detail = "Đã tiếp tục quét…",
             chapterCount = st.scrapedChapterCount,
             targetCount = cfg.targetCount,
             unitLabel = cfg.unit.label,
@@ -2246,7 +2396,8 @@ object WdeScraperEngine {
         val rangeConfig = config.sourceRangeConfig
         val appendTarget = config.appendTarget
 
-        scrapeJob?.cancel()
+        isManualPauseOrStopRequested = false
+        runCatching { scrapeJob?.cancel() }
         scrapeJob = engineScope.launch {
             try {
                 var effectiveStory = _state.value.detectedStory
@@ -2354,7 +2505,7 @@ object WdeScraperEngine {
                         activeSourceNextChainUrl = link.url
                         val normLink = normalizeUrlKey(link.url)
                         if (normLink in visitedUrls) {
-                            activeRemainingSourceLinks.removeFirstOrNull()
+                            if (activeRemainingSourceLinks.isNotEmpty()) activeRemainingSourceLinks.removeAt(0)
                             continue
                         }
                         val chapNum = collectedChapters.size + 1
@@ -2369,7 +2520,7 @@ object WdeScraperEngine {
                         if (extracted != null && extracted.paragraphs.isNotEmpty()) {
                             consecutiveHttpFailures = 0
                             refererUrl = link.url
-                            activeRemainingSourceLinks.removeFirstOrNull()
+                            if (activeRemainingSourceLinks.isNotEmpty()) activeRemainingSourceLinks.removeAt(0)
                             activeSourceNextChainUrl = activeRemainingSourceLinks.firstOrNull()?.url.orEmpty()
                             appendCollectedChapter(
                                 ctx = ctx,
@@ -2392,12 +2543,13 @@ object WdeScraperEngine {
                                     engineMode = WdeScanEngineMode.WEBVIEW_DIRECT_TURN,
                                     targetCount = plannedTotal
                                 )
-                                setWebViewTurboMode(wv, config.turboModeEnabled)
+                                setWebViewTurboMode(wv, false)
                                 wv.loadUrl(link.url)
                                 launchScrapeLoop(
                                     ctx = ctx,
                                     maxChapterLimit = plannedTotal,
-                                    openSaveDialogWhenDone = (appendTarget == null)
+                                    openSaveDialogWhenDone = (appendTarget == null),
+                                    initialResumeUrl = link.url.takeIf { it.startsWith("http") }
                                 )
                                 return@launch
                             }
@@ -2405,7 +2557,7 @@ object WdeScraperEngine {
                                 pauseForObstacle(ctx, "Trang web yêu cầu xác minh trình duyệt (Cloudflare). Vui lòng xác minh rồi bấm Tiếp tục hoặc Lưu lại.")
                                 return@launch
                             }
-                            activeRemainingSourceLinks.removeFirstOrNull()
+                            if (activeRemainingSourceLinks.isNotEmpty()) activeRemainingSourceLinks.removeAt(0)
                         }
                         delay(90L)
                     }
@@ -2564,6 +2716,9 @@ object WdeScraperEngine {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                if (isManualPauseOrStopRequested || t is java.util.concurrent.CancellationException || t is InterruptedException) {
+                    return@launch
+                }
                 Log.e(TAG, "Source TOC fast scan failed", t)
                 WebScanForegroundService.stop(ctx)
                 if (collectedChapters.isNotEmpty()) {
@@ -2652,7 +2807,8 @@ object WdeScraperEngine {
     fun openSaveDialogForCollectedChapters(context: Context) {
         ensureInitialized(context)
         val ctx = context.applicationContext
-        scrapeJob?.cancel()
+        isManualPauseOrStopRequested = true
+        runCatching { scrapeJob?.cancel() }
         scrapeJob = null
         setWebViewTurboMode(webView, false)
 
@@ -2764,7 +2920,8 @@ object WdeScraperEngine {
     fun stopAndBuildEpub(context: Context) {
         ensureInitialized(context)
         val ctx = context.applicationContext
-        scrapeJob?.cancel()
+        isManualPauseOrStopRequested = true
+        runCatching { scrapeJob?.cancel() }
         scrapeJob = null
         setWebViewTurboMode(webView, false)
 
@@ -2803,7 +2960,8 @@ object WdeScraperEngine {
     fun cancelAndExitScraping(context: Context) {
         ensureInitialized(context)
         val ctx = context.applicationContext
-        scrapeJob?.cancel()
+        isManualPauseOrStopRequested = true
+        runCatching { scrapeJob?.cancel() }
         scrapeJob = null
         setWebViewTurboMode(webView, false)
         collectedChapters.clear()
@@ -2856,12 +3014,86 @@ object WdeScraperEngine {
         }
     }
 
+    private suspend fun waitForResumePageReady(
+        wv: WebView,
+        targetUrl: String,
+        isBackground: Boolean
+    ) {
+        val normTarget = normalizeUrlKey(targetUrl)
+
+        // Nếu đang ở chế độ hiển thị trực tiếp, chờ ngắn để AndroidView gắn kích thước WebView (tránh chụp OCR width = 0)
+        if (!isBackground) {
+            val layoutStart = SystemClock.elapsedRealtime()
+            while (SystemClock.elapsedRealtime() - layoutStart < 2_500L) {
+                val readySize = withContext(Dispatchers.Main) { wv.width >= 64 && wv.height >= 64 }
+                if (readySize) break
+                delay(120L)
+            }
+        }
+
+        // Bảo đảm WebView thực sự đang mở đúng URL đã lưu tạm
+        withContext(Dispatchers.Main) {
+            val curNorm = normalizeUrlKey(wv.url.orEmpty())
+            if (curNorm != normTarget && !isPageCurrentlyLoading) {
+                isPageCurrentlyLoading = true
+                wv.loadUrl(targetUrl)
+            }
+        }
+
+        // Đợi mạng tải xong hoàn toàn trang web (tối đa 15 giây)
+        val loadStartMs = SystemClock.elapsedRealtime()
+        var loadedConfirmed = false
+        while (SystemClock.elapsedRealtime() - loadStartMs < 15_000L) {
+            val (progress, currentWvUrl) = withContext(Dispatchers.Main) {
+                wv.progress to wv.url.orEmpty()
+            }
+            val pct = progress.coerceIn(5, 100)
+            _state.update {
+                it.copy(
+                    currentUrl = currentWvUrl.ifBlank { targetUrl },
+                    statusMessage = "Đang tải lại trang đã dừng ($pct%) — chờ mạng ổn định…"
+                )
+            }
+            val urlMatchesOrRedirected = currentWvUrl.startsWith("http://") || currentWvUrl.startsWith("https://")
+            if (!isPageCurrentlyLoading && progress >= 100 && urlMatchesOrRedirected) {
+                val domReady = runCatching {
+                    WdePageTurnController.evaluateJsSuspend(
+                        wv,
+                        "(function(){return (document && document.readyState) ? document.readyState : '';})()"
+                    )
+                }.getOrDefault("")
+                if (domReady.contains("complete", ignoreCase = true) ||
+                    domReady.contains("interactive", ignoreCase = true) ||
+                    SystemClock.elapsedRealtime() - loadStartMs > 4_000L
+                ) {
+                    loadedConfirmed = true
+                    break
+                }
+            }
+            delay(250L)
+        }
+
+        // Chờ thêm khoảng ổn định mạng & dựng giao diện JS/iframe trước khi bắt đầu quét
+        _state.update {
+            it.copy(
+                statusMessage = if (loadedConfirmed) {
+                    "Đã tải xong trang cũ • Chờ ổn định nội dung trước khi quét tiếp…"
+                } else {
+                    "Chuẩn bị quét tiếp từ trang đã dừng…"
+                }
+            )
+        }
+        delay(2_200L)
+    }
+
     private fun launchScrapeLoop(
         ctx: Context,
         maxChapterLimit: Int = MAX_CHAPTERS_SAFETY,
-        openSaveDialogWhenDone: Boolean = true
+        openSaveDialogWhenDone: Boolean = true,
+        initialResumeUrl: String? = null
     ) {
-        scrapeJob?.cancel()
+        isManualPauseOrStopRequested = false
+        runCatching { scrapeJob?.cancel() }
         scrapeJob = engineScope.launch {
             val wv = obtainWebView(ctx)
             val cfg = activeScanConfig
@@ -2882,6 +3114,34 @@ object WdeScraperEngine {
                 var lastNormalizedFp = collectedChapters.lastOrNull()?.let { ch ->
                     WdeLiveReaderEngine.buildNormalizedFingerprint(ch.paragraphs.joinToString("\n"))
                 }.orEmpty()
+
+                // Nếu vừa bấm "Quét tiếp" từ mục Lưu tạm -> chờ mạng tải xong đúng URL lịch sử đã dừng trước khi quét!
+                if (!initialResumeUrl.isNullOrBlank()) {
+                    waitForResumePageReady(
+                        wv = wv,
+                        targetUrl = initialResumeUrl,
+                        isBackground = cfg.runInBackground
+                    )
+                    // Nếu trang vừa mở đúng là chương/trang cuối đã có trong bản lưu tạm -> tự lật sang trang kế tiếp trước
+                    if (lastNormalizedFp.isNotBlank()) {
+                        val landed = WdeLiveReaderEngine.captureWebViewPageContent(wv, liveTurnMode)
+                        val landedFp = WdeLiveReaderEngine.buildNormalizedFingerprint(landed.rawText)
+                        if (landedFp.isNotBlank() && WdeLiveReaderEngine.isDuplicateTextContent(lastNormalizedFp, landedFp)) {
+                            _state.update {
+                                it.copy(statusMessage = "Đã vào đúng điểm dừng cũ • Đang lật sang $unitLabel kế tiếp…")
+                            }
+                            val hostKey = normalizeHost(
+                                landed.pageUrl.ifBlank { getCurrentWebViewUrlMainSafe(_state.value.currentUrl, initialResumeUrl) }
+                            )
+                            WdePageTurnController.performPageTurn(
+                                webView = wv,
+                                mode = liveTurnMode,
+                                customTarget = customNextTargetsByHost[hostKey]
+                            )
+                            delay(1_200L)
+                        }
+                    }
+                }
 
                 while (collectedChapters.size < effectiveLimit) {
                     val targetSlot = collectedChapters.size + 1
@@ -2925,7 +3185,9 @@ object WdeScraperEngine {
                                 )
                             }
                             if (step.shouldReTurn) {
-                                val hostKey = normalizeHost(wv.url.orEmpty().ifBlank { _state.value.currentUrl })
+                                val hostKey = normalizeHost(
+                                    getCurrentWebViewUrlMainSafe(_state.value.currentUrl, "")
+                                )
                                 WdePageTurnController.performPageTurn(wv, liveTurnMode, customNextTargetsByHost[hostKey])
                             }
                             val effectiveWaitMs = if (step.attemptIndex == 4) {
@@ -2959,7 +3221,13 @@ object WdeScraperEngine {
                     }
 
                     // 3. Lưu trang/chương mới vào bộ đệm EPUB kèm Mục lục tự động & Checkpoint mỗi 3 trang
-                    val pageUrl = captured.pageUrl.ifBlank { wv.url.orEmpty() }
+                    val pageUrl = captured.pageUrl.ifBlank {
+                        getCurrentWebViewUrlMainSafe(_state.value.currentUrl, "")
+                    }
+                    if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
+                        lastKnownWebUrl = pageUrl
+                        persistLastUrl(pageUrl)
+                    }
                     val normalizedUrlKey = normalizeUrlKey(pageUrl)
                     val intFp = buildContentFingerprint(captured.paragraphs)
                     if (intFp != 0) seenContentFingerprints.add(intFp)
@@ -3010,6 +3278,8 @@ object WdeScraperEngine {
                     val tocSnapshot = buildAutoTocPreview(updatedBookTitle)
                     _state.update {
                         it.copy(
+                            currentUrl = pageUrl.ifBlank { it.currentUrl },
+                            currentHost = normalizeHost(pageUrl.ifBlank { it.currentUrl }),
                             bookTitle = updatedBookTitle,
                             scrapedChapterCount = count,
                             scrapedChaptersPreview = summariesSnapshot,
@@ -3069,10 +3339,13 @@ object WdeScraperEngine {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                if (isManualPauseOrStopRequested || t is java.util.concurrent.CancellationException || t is InterruptedException) {
+                    return@launch
+                }
                 Log.e(TAG, "Unified auto-scrape loop failed", t)
                 pauseForObstacle(
                     ctx,
-                    "Lỗi trong lúc quét: ${t.localizedMessage ?: "Không xác định"}."
+                    "Quá trình quét tạm dừng do trang web phản hồi chậm. Hãy kiểm tra trang đọc rồi bấm Tiếp tục quét."
                 )
             }
         }

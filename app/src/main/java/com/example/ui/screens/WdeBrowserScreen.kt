@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -184,7 +186,8 @@ fun WdeBrowserScreen(
     onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
     onCloseBrowser: () -> Unit,
     onMinimizeToBackground: () -> Unit,
-    onOpenCompletedBook: (String) -> Unit
+    onOpenCompletedBook: (String) -> Unit,
+    onLibraryRefresh: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -198,6 +201,7 @@ fun WdeBrowserScreen(
 
     var urlDraft by remember { mutableStateOf(wdeState.currentUrl) }
     var showScanConfigDialog by remember { mutableStateOf(false) }
+    var openScanDialogInPureHtml by remember { mutableStateOf(false) }
     var showContinueScanDialog by remember { mutableStateOf(false) }
     var showLiveAppendPickerDialog by remember { mutableStateOf(false) }
     var resumeDialogAfterPickNext by remember { mutableStateOf<String?>(null) }
@@ -235,6 +239,7 @@ fun WdeBrowserScreen(
     var isAssistiveMenuOpen by remember { mutableStateOf(false) }
     var showResultsPopup by remember { mutableStateOf(false) }
     val liveReaderState by WdeLiveReaderEngine.state.collectAsStateWithLifecycle()
+    val pureHtmlState by com.example.wde.WdePureHtmlJsoupScraper.state.collectAsStateWithLifecycle()
 
     // Sync address bar whenever WebView navigates to a new URL
     LaunchedEffect(wdeState.currentUrl) {
@@ -788,30 +793,64 @@ fun WdeBrowserScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
+                                .background(IosOrange.copy(alpha = 0.16f))
+                                .border(1.dp, IosOrange.copy(alpha = 0.7f), RoundedCornerShape(50))
+                                .clickable {
+                                    WdeScraperEngine.pauseScanningManually(context)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("wde_browser_pause_scan_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = "Tạm dừng quét",
+                                    tint = IosOrange,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Tạm dừng",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = IosOrange,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
                                 .background(trayBg)
                                 .border(1.dp, borderCol.copy(alpha = 0.6f), RoundedCornerShape(50))
                                 .clickable {
                                     WdeScraperEngine.switchToBackgroundMode(context)
                                     onMinimizeToBackground()
                                 }
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
                                 .testTag("wde_browser_minimize_button")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "Chạy ẩn",
                                     tint = primaryInk,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = "Chạy ẩn",
+                                    text = "Ẩn",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = primaryInk
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -846,6 +885,141 @@ fun WdeBrowserScreen(
                                 color = Color.White,
                                 maxLines = 1,
                                 softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2c-bis. Floating Pure HTML Jsoup Progress / Completed Pill (when dialog is closed)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !showScanConfigDialog && !showContinueScanDialog &&
+                    (pureHtmlState.isBusy ||
+                        (pureHtmlState.phase == com.example.wde.WdePureHtmlPhase.COMPLETED &&
+                            !pureHtmlState.savedBookId.isNullOrBlank())),
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 14.dp)
+            ) {
+                val isHtmlDone = pureHtmlState.phase == com.example.wde.WdePureHtmlPhase.COMPLETED
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .neoHardOffsetShadow(
+                            cornerRadius = 18.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = shadowCol
+                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(paperBg)
+                        .border(1.5.dp, if (isHtmlDone) IosGreen else IosOrange, RoundedCornerShape(18.dp))
+                        .clickable {
+                            openScanDialogInPureHtml = true
+                            showScanConfigDialog = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("wde_pure_html_floating_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (pureHtmlState.isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.2.dp,
+                            color = IosOrange
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Code,
+                            contentDescription = null,
+                            tint = IosGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isHtmlDone) {
+                                "Quét HTML xong: ${pureHtmlState.savedBookTitle.ifBlank { pureHtmlState.bookTitle }} (${pureHtmlState.savedChapterCount} ch.)"
+                            } else {
+                                "Quét HTML (Jsoup): ${pureHtmlState.currentDownloadedCount}/${pureHtmlState.totalToDownload.coerceAtLeast(1)} (${pureHtmlState.progressPercent}%)"
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isHtmlDone) {
+                                pureHtmlState.savedDeviceDisplayPath.ifBlank { pureHtmlState.statusMessage }
+                            } else {
+                                pureHtmlState.currentChapterTitle.ifBlank { pureHtmlState.statusMessage }
+                            },
+                            fontSize = 10.sp,
+                            color = secondaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isHtmlDone) {
+                        NeoBrutalistPressBox(
+                            onClick = {
+                                val bookId = pureHtmlState.savedBookId
+                                com.example.wde.WdePureHtmlJsoupScraper.resetStatus()
+                                if (!bookId.isNullOrBlank()) {
+                                    onOpenCompletedBook(bookId)
+                                }
+                            },
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.2.dp,
+                            containerColor = IosGreen,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(
+                                text = "Đọc ngay",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(trayBg)
+                                .border(1.dp, borderCol.copy(alpha = 0.5f), CircleShape)
+                                .clickable { com.example.wde.WdePureHtmlJsoupScraper.resetStatus() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Đóng",
+                                tint = primaryInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(IosRed)
+                                .border(1.dp, borderCol, RoundedCornerShape(50))
+                                .clickable { com.example.wde.WdePureHtmlJsoupScraper.cancelScraping() }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "Hủy",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
                             )
                         }
                     }
@@ -1470,6 +1644,7 @@ fun WdeBrowserScreen(
                                     pendingBookTitle = wdeState.detectedStory?.bookTitle?.ifBlank { null }
                                         ?: wdeState.pageTitle
                                     WdeScraperEngine.inspectCurrentSourcePage(context)
+                                    openScanDialogInPureHtml = false
                                     showScanConfigDialog = true
                                 }
                             },
@@ -1592,10 +1767,10 @@ fun WdeBrowserScreen(
                         )
                     }
 
-                    // Row 3: Đọc sách (Live Reader + Vision OCR) & Thoát WDE (X)
+                    // Row 3: Đọc sách (Live Reader + OCR) · Quét HTML (Jsoup) · Thoát WDE (X)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.Top
                     ) {
                         WdeAssistivePadActionItem(
@@ -1630,7 +1805,30 @@ fun WdeBrowserScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.width(104.dp)
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        WdeAssistivePadActionItem(
+                            icon = Icons.Rounded.Code,
+                            label = if (pureHtmlState.isBusy) "HTML ${pureHtmlState.progressPercent}%" else "Quét HTML",
+                            contentDescription = "Chế độ 3: Quét truyện thuần HTML bằng Jsoup và đóng gói EPUB",
+                            accentColor = IosOrange,
+                            badgeCount = if (pureHtmlState.isBusy) pureHtmlState.succeededCount else 0,
+                            badgeColor = IosOrange,
+                            isDarkDroplet = isDarkDroplet,
+                            dropletInk = dropletInk,
+                            testTagName = "wde_pure_html_shortcut_button",
+                            onClick = {
+                                focusManager.clearFocus()
+                                isAssistiveMenuOpen = false
+                                showResultsPopup = false
+                                showWebReaderPopover = false
+                                pendingBookTitle = wdeState.detectedStory?.bookTitle?.ifBlank { null }
+                                    ?: wdeState.pageTitle
+                                openScanDialogInPureHtml = true
+                                showScanConfigDialog = true
+                            },
+                            modifier = Modifier.weight(1f)
                         )
 
                         WdeAssistivePadActionItem(
@@ -1642,7 +1840,7 @@ fun WdeBrowserScreen(
                             dropletInk = dropletInk,
                             testTagName = "wde_assistive_exit_button",
                             onClick = { requestExitWdeBrowser() },
-                            modifier = Modifier.width(104.dp)
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -1657,7 +1855,10 @@ fun WdeBrowserScreen(
     } else {
         isSystemInDarkTheme()
     }
-    if (!liveReaderState.isBlackScreenSaver) {
+    val isDiscreetLiveListening = liveReaderState.isLiveReaderActive &&
+        liveReaderState.isSpeaking &&
+        !liveReaderState.areControlsVisible
+    if (!liveReaderState.isBlackScreenSaver && !isDiscreetLiveListening) {
         AssistiveFloatingButton(
             isControlsVisible = isAssistiveMenuOpen,
             onClick = {
@@ -1684,7 +1885,7 @@ fun WdeBrowserScreen(
     }
 
     // =========================================================================
-    // 3. UNIFIED 2-MODE RAISED-BLOCK SCAN CONFIG DIALOG ("Quét")
+    // 3. UNIFIED 3-MODE RAISED-BLOCK SCAN CONFIG DIALOG ("Quét" & "Quét HTML")
     // =========================================================================
     if (showScanConfigDialog) {
         WdeScanConfigDialog(
@@ -1693,15 +1894,30 @@ fun WdeBrowserScreen(
             isInspectingSourcePage = wdeState.isInspectingSourcePage,
             savedNextTarget = wdeState.savedNextTargetForHost,
             initialMaxBackgroundMinutes = wdeState.maxBackgroundMinutes,
+            currentWebUrl = wdeState.currentUrl,
+            initialSelectPureHtml = openScanDialogInPureHtml,
             onStartPickNextButton = {
                 resumeDialogAfterPickNext = "scan"
                 showScanConfigDialog = false
                 WdeLiveReaderEngine.setPickingNextButton(true)
             },
             onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
-            onDismiss = { showScanConfigDialog = false },
+            onPureHtmlBookImported = {
+                onLibraryRefresh()
+            },
+            onOpenBookById = { bookId ->
+                showScanConfigDialog = false
+                openScanDialogInPureHtml = false
+                onLibraryRefresh()
+                onOpenCompletedBook(bookId)
+            },
+            onDismiss = {
+                showScanConfigDialog = false
+                openScanDialogInPureHtml = false
+            },
             onStartScan = { config, bookTitle ->
                 showScanConfigDialog = false
+                openScanDialogInPureHtml = false
                 ensureNotificationPermission()
                 WdeScraperEngine.startConfiguredScrapingSession(
                     context = context,
@@ -1716,7 +1932,7 @@ fun WdeBrowserScreen(
     }
 
     // =========================================================================
-    // 3b. UNIFIED 2-MODE CONTINUE-SCAN FLOW DIALOG ("Quét tiếp": Pick Book -> Mode 1/2 -> Append EPUB)
+    // 3b. UNIFIED 3-MODE CONTINUE-SCAN FLOW DIALOG ("Quét tiếp": Pick Book -> Mode 1/2/3 -> Append EPUB)
     // =========================================================================
     if (showContinueScanDialog) {
         WdeContinueScanFlowDialog(
@@ -1726,12 +1942,21 @@ fun WdeBrowserScreen(
             isInspectingSourcePage = wdeState.isInspectingSourcePage,
             savedNextTarget = wdeState.savedNextTargetForHost,
             initialMaxBackgroundMinutes = wdeState.maxBackgroundMinutes,
+            currentWebUrl = wdeState.currentUrl,
             onStartPickNextButton = {
                 resumeDialogAfterPickNext = "continue_scan"
                 showContinueScanDialog = false
                 WdeLiveReaderEngine.setPickingNextButton(true)
             },
             onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
+            onPureHtmlBookImported = {
+                onLibraryRefresh()
+            },
+            onOpenBookById = { bookId ->
+                showContinueScanDialog = false
+                onLibraryRefresh()
+                onOpenCompletedBook(bookId)
+            },
             onDismiss = { showContinueScanDialog = false },
             onStartAppendScan = { config ->
                 showContinueScanDialog = false
@@ -2156,86 +2381,87 @@ private fun WdeWebReaderStylePopover(
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
 
-            // 2. Font size (A- / A+ keycaps + quick slider 13..36sp)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val clampedSize = prefs.fontSizeSp.coerceIn(13f, 36f)
+            // 2. Cỡ chữ đọc web: Tiêu đề bên trái — [ - ] [ số ] [ + ] gọn bên phải
+            val clampedSize = prefs.fontSizeSp.coerceIn(13f, 36f)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Cỡ chữ",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryInk,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Cỡ chữ",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk,
-                        softWrap = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    NeoBrutalistPressBox(
+                        onClick = { onAdjustFontSize(-1f) },
+                        enabled = clampedSize > 13f,
+                        isCircle = true,
+                        shadowOffset = 1.8.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = 1.4.dp,
+                        containerColor = trayBg,
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("wde_web_reader_font_decrease")
                     ) {
-                        NeoBrutalistPressBox(
-                            onClick = { onAdjustFontSize(-1f) },
-                            enabled = clampedSize > 13f,
-                            cornerRadius = 8.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
-                            borderWidth = 1.4.dp,
-                            containerColor = trayBg,
-                            borderColor = inkBorder,
-                            shadowColor = hardShadow,
-                            modifier = Modifier
-                                .size(width = 36.dp, height = 30.dp)
-                                .testTag("wde_web_reader_font_decrease")
-                        ) {
-                            Text(
-                                text = "A-",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (clampedSize > 13f) primaryInk else secondaryInk.copy(alpha = 0.4f)
-                            )
-                        }
                         Text(
-                            text = "${clampedSize.roundToInt()}sp",
+                            text = "−",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (clampedSize > 13f) primaryInk else secondaryInk.copy(alpha = 0.4f)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = 52.dp)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(trayBg)
+                            .border(1.2.dp, inkBorder.copy(alpha = 0.72f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp)
+                            .testTag("wde_web_reader_font_slider"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${clampedSize.roundToInt()} sp",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = IosBlue,
-                            modifier = Modifier.widthIn(min = 36.dp)
+                            color = primaryInk,
+                            maxLines = 1
                         )
-                        NeoBrutalistPressBox(
-                            onClick = { onAdjustFontSize(1f) },
-                            enabled = clampedSize < 36f,
-                            cornerRadius = 8.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
-                            borderWidth = 1.4.dp,
-                            containerColor = trayBg,
-                            borderColor = inkBorder,
-                            shadowColor = hardShadow,
-                            modifier = Modifier
-                                .size(width = 36.dp, height = 30.dp)
-                                .testTag("wde_web_reader_font_increase")
-                        ) {
-                            Text(
-                                text = "A+",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (clampedSize < 36f) primaryInk else secondaryInk.copy(alpha = 0.4f)
-                            )
-                        }
+                    }
+                    NeoBrutalistPressBox(
+                        onClick = { onAdjustFontSize(1f) },
+                        enabled = clampedSize < 36f,
+                        isCircle = true,
+                        shadowOffset = 1.8.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = 1.4.dp,
+                        containerColor = trayBg,
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("wde_web_reader_font_increase")
+                    ) {
+                        Text(
+                            text = "+",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (clampedSize < 36f) primaryInk else secondaryInk.copy(alpha = 0.4f)
+                        )
                     }
                 }
-                LiquidDropletSlider(
-                    value = clampedSize,
-                    onValueChange = { onSetFontSize(it.roundToInt().toFloat()) },
-                    valueRange = 13f..36f,
-                    accentColor = IosBlue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("wde_web_reader_font_slider")
-                )
             }
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)

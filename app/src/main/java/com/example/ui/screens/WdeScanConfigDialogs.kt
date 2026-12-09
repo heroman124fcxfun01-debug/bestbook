@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.History
@@ -64,6 +65,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.example.ui.components.LiquidDropletSelectionContainer
 import com.example.ui.components.LiquidDropletSlider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -140,8 +142,12 @@ fun WdeScanConfigDialog(
     isInspectingSourcePage: Boolean,
     savedNextTarget: WdeCustomNextTarget? = null,
     initialMaxBackgroundMinutes: Int = 30,
+    currentWebUrl: String = "",
+    initialSelectPureHtml: Boolean = false,
     onStartPickNextButton: (() -> Unit)? = null,
     onClearSavedNextTarget: (() -> Unit)? = null,
+    onPureHtmlBookImported: (String) -> Unit = {},
+    onOpenBookById: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onStartScan: (config: WdeScanConfig, bookTitle: String) -> Unit
 ) {
@@ -155,8 +161,12 @@ fun WdeScanConfigDialog(
             appendTargetBook = null,
             savedNextTarget = savedNextTarget,
             initialMaxBackgroundMinutes = initialMaxBackgroundMinutes,
+            currentWebUrl = currentWebUrl,
+            initialSelectPureHtml = initialSelectPureHtml,
             onStartPickNextButton = onStartPickNextButton,
             onClearSavedNextTarget = onClearSavedNextTarget,
+            onPureHtmlBookImported = onPureHtmlBookImported,
+            onOpenBookById = onOpenBookById,
             onBackToBookPicker = null,
             onDismiss = onDismiss,
             onStartScan = onStartScan
@@ -167,8 +177,7 @@ fun WdeScanConfigDialog(
 /**
  * Hộp thoại 2 bước chuyển động lò xo mượt mà cho nút "Quét tiếp" trên thanh công cụ WDE (PHẦN 7):
  * - Bước 1: Chọn sách từ danh sách "Các sách quét từ web gần đây" (PHẦN 1) kèm ảnh bìa, tên sách, số chương hiện có
- * - Bước 2: Dùng chung 2 chế độ sang trang mượt của Đọc sách (Vuốt ngang / Tìm nút chương)
- *           + Giới hạn quét + Hẹn giờ chạy ẩn + "Quét tại chỗ" / "Chạy ẩn" để tự động nối chương mới vào cuối EPUB.
+ * - Bước 2: 3 chế độ quét EPUB (Vuốt ngang / Tìm nút chương / Quét HTML thuần Jsoup) để nối chương mới vào cuối EPUB.
  */
 @Composable
 fun WdeContinueScanFlowDialog(
@@ -178,8 +187,11 @@ fun WdeContinueScanFlowDialog(
     isInspectingSourcePage: Boolean,
     savedNextTarget: WdeCustomNextTarget? = null,
     initialMaxBackgroundMinutes: Int = 30,
+    currentWebUrl: String = "",
     onStartPickNextButton: (() -> Unit)? = null,
     onClearSavedNextTarget: (() -> Unit)? = null,
+    onPureHtmlBookImported: (String) -> Unit = {},
+    onOpenBookById: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onStartAppendScan: (config: WdeScanConfig) -> Unit
 ) {
@@ -226,8 +238,12 @@ fun WdeContinueScanFlowDialog(
                     appendTargetBook = targetBook,
                     savedNextTarget = savedNextTarget,
                     initialMaxBackgroundMinutes = initialMaxBackgroundMinutes,
+                    currentWebUrl = currentWebUrl,
+                    initialSelectPureHtml = false,
                     onStartPickNextButton = onStartPickNextButton,
                     onClearSavedNextTarget = onClearSavedNextTarget,
+                    onPureHtmlBookImported = onPureHtmlBookImported,
+                    onOpenBookById = onOpenBookById,
                     onBackToBookPicker = { selectedBook = null },
                     onDismiss = onDismiss,
                     onStartScan = { config, _ ->
@@ -1058,8 +1074,12 @@ private fun WdeScanConfigPanelContent(
     appendTargetBook: LibraryBook?,
     savedNextTarget: WdeCustomNextTarget?,
     initialMaxBackgroundMinutes: Int = 30,
+    currentWebUrl: String = "",
+    initialSelectPureHtml: Boolean = false,
     onStartPickNextButton: (() -> Unit)? = null,
     onClearSavedNextTarget: (() -> Unit)? = null,
+    onPureHtmlBookImported: (String) -> Unit = {},
+    onOpenBookById: (String) -> Unit = {},
     onBackToBookPicker: (() -> Unit)?,
     onDismiss: () -> Unit,
     onStartScan: (config: WdeScanConfig, bookTitle: String) -> Unit
@@ -1070,8 +1090,12 @@ private fun WdeScanConfigPanelContent(
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
-    // Dùng chung ĐÚNG 2 chế độ sang trang mượt của mục Đọc sách: Vuốt ngang & Tìm nút chương
+    // 3 chế độ quét EPUB trong WDE:
+    // 1. Vuốt ngang (WebView — dùng chung Đọc sách)
+    // 2. Tìm nút chương (WebView — dùng chung Đọc sách)
+    // 3. Quét HTML (Thuần Jsoup 100%, không WebView + đóng gói EPUB bằng ZipOutputStream)
     var selectedLiveMode by remember { mutableStateOf(WdeLiveReaderEngine.state.value.pageTurnMode) }
+    var isPureHtmlMode by remember(initialSelectPureHtml) { mutableStateOf(initialSelectPureHtml) }
     var selectedUnit by remember {
         mutableStateOf(
             if (selectedLiveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) WdeScanUnit.PAGES
@@ -1248,131 +1272,207 @@ private fun WdeScanConfigPanelContent(
 
         HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.2f))
 
-        // 2. HAI CHẾ ĐỘ SANG TRANG DÙNG CHUNG VỚI MỤC "ĐỌC SÁCH" (VUỐT NGANG / TÌM NÚT CHƯƠNG)
+        // 2. BA CHẾ ĐỘ QUÉT EPUB (1. VUỐT NGANG | 2. TÌM NÚT CHƯƠNG | 3. QUÉT HTML THUẦN JSOUP)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Chế độ sang trang (dùng chung Đọc sách)",
+                text = "3 chế độ quét tạo tệp EPUB",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = primaryInk
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val activeModeKey = when {
+                isPureHtmlMode -> "pure_html"
+                selectedLiveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE -> "swipe"
+                else -> "next_btn"
+            }
+            val activeAccent = when (activeModeKey) {
+                "pure_html" -> IosOrange
+                "next_btn" -> IosGreen
+                else -> IosBlue
+            }
+            LiquidDropletSelectionContainer(
+                selectedKey = activeModeKey,
+                accentColor = activeAccent,
+                cornerRadius = 14.dp
             ) {
-                val swipeSelected = selectedLiveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE
-                NeoBrutalistPressBox(
-                    onClick = {
-                        selectedLiveMode = WdeLivePageTurnMode.HORIZONTAL_SWIPE
-                        selectedUnit = WdeScanUnit.PAGES
-                    },
-                    cornerRadius = 14.dp,
-                    shadowOffset = if (swipeSelected) 3.dp else 1.5.dp,
-                    pressDepth = 1.5.dp,
-                    borderWidth = if (swipeSelected) 1.8.dp else 1.2.dp,
-                    containerColor = if (swipeSelected) IosBlue.copy(alpha = 0.15f) else trayBg,
-                    borderColor = if (swipeSelected) IosBlue else borderCol,
-                    shadowColor = shadowCol,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("wde_turn_mode_right_edge")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(
+                    val swipeSelected = activeModeKey == "swipe"
+                    NeoBrutalistPressBox(
+                        onClick = {
+                            isPureHtmlMode = false
+                            selectedLiveMode = WdeLivePageTurnMode.HORIZONTAL_SWIPE
+                            selectedUnit = WdeScanUnit.PAGES
+                        },
+                        cornerRadius = 14.dp,
+                        shadowOffset = if (swipeSelected) 3.dp else 1.5.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = if (swipeSelected) 1.8.dp else 1.2.dp,
+                        containerColor = if (swipeSelected) IosBlue.copy(alpha = 0.14f) else trayBg,
+                        borderColor = if (swipeSelected) IosBlue else borderCol,
+                        shadowColor = shadowCol,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            .weight(1f)
+                            .liquidDropletOption("swipe")
+                            .testTag("wde_turn_mode_right_edge")
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(if (swipeSelected) IosBlue else borderCol.copy(alpha = 0.08f))
-                                .border(1.2.dp, borderCol, CircleShape),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = if (swipeSelected) Icons.Rounded.Check else Icons.Rounded.SwipeLeft,
-                                contentDescription = null,
-                                tint = if (swipeSelected) Color.White else primaryInk,
-                                modifier = Modifier.size(15.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(if (swipeSelected) IosBlue else borderCol.copy(alpha = 0.08f))
+                                    .border(1.2.dp, borderCol, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (swipeSelected) Icons.Rounded.Check else Icons.Rounded.SwipeLeft,
+                                    contentDescription = null,
+                                    tint = if (swipeSelected) Color.White else primaryInk,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = "Vuốt ngang",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "ArrowRight & OCR mượt",
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                color = secondaryInk,
+                                maxLines = 2
                             )
                         }
-                        Text(
-                            text = "Vuốt ngang",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "ArrowRight → vuốt an toàn & OCR mượt",
-                            fontSize = 9.5.sp,
-                            lineHeight = 12.5.sp,
-                            color = secondaryInk,
-                            maxLines = 2
-                        )
                     }
-                }
 
-                val scrollSelected = selectedLiveMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
-                NeoBrutalistPressBox(
-                    onClick = {
-                        selectedLiveMode = WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
-                        selectedUnit = WdeScanUnit.CHAPTERS
-                    },
-                    cornerRadius = 14.dp,
-                    shadowOffset = if (scrollSelected) 3.dp else 1.5.dp,
-                    pressDepth = 1.5.dp,
-                    borderWidth = if (scrollSelected) 1.8.dp else 1.2.dp,
-                    containerColor = if (scrollSelected) IosGreen.copy(alpha = 0.15f) else trayBg,
-                    borderColor = if (scrollSelected) IosGreen else borderCol,
-                    shadowColor = shadowCol,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("wde_turn_mode_next_chapter")
-                ) {
-                    Column(
+                    val scrollSelected = activeModeKey == "next_btn"
+                    NeoBrutalistPressBox(
+                        onClick = {
+                            isPureHtmlMode = false
+                            selectedLiveMode = WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+                            selectedUnit = WdeScanUnit.CHAPTERS
+                        },
+                        cornerRadius = 14.dp,
+                        shadowOffset = if (scrollSelected) 3.dp else 1.5.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = if (scrollSelected) 1.8.dp else 1.2.dp,
+                        containerColor = if (scrollSelected) IosGreen.copy(alpha = 0.14f) else trayBg,
+                        borderColor = if (scrollSelected) IosGreen else borderCol,
+                        shadowColor = shadowCol,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            .weight(1f)
+                            .liquidDropletOption("next_btn")
+                            .testTag("wde_turn_mode_next_chapter")
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(if (scrollSelected) IosGreen else borderCol.copy(alpha = 0.08f))
-                                .border(1.2.dp, borderCol, CircleShape),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = if (scrollSelected) Icons.Rounded.Check else Icons.Rounded.VerticalAlignBottom,
-                                contentDescription = null,
-                                tint = if (scrollSelected) Color.White else primaryInk,
-                                modifier = Modifier.size(15.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(if (scrollSelected) IosGreen else borderCol.copy(alpha = 0.08f))
+                                    .border(1.2.dp, borderCol, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (scrollSelected) Icons.Rounded.Check else Icons.Rounded.VerticalAlignBottom,
+                                    contentDescription = null,
+                                    tint = if (scrollSelected) Color.White else primaryInk,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = "Nút chương",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Cuộn đáy & bấm chuyển",
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                color = secondaryInk,
+                                maxLines = 2
                             )
                         }
-                        Text(
-                            text = "Tìm nút chương",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "Cuộn đáy & bấm nút sang chương",
-                            fontSize = 9.5.sp,
-                            lineHeight = 12.5.sp,
-                            color = secondaryInk,
-                            maxLines = 2
-                        )
+                    }
+
+                    val htmlSelected = activeModeKey == "pure_html"
+                    NeoBrutalistPressBox(
+                        onClick = { isPureHtmlMode = true },
+                        cornerRadius = 14.dp,
+                        shadowOffset = if (htmlSelected) 3.dp else 1.5.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = if (htmlSelected) 1.8.dp else 1.2.dp,
+                        containerColor = if (htmlSelected) IosOrange.copy(alpha = 0.16f) else trayBg,
+                        borderColor = if (htmlSelected) IosOrange else borderCol,
+                        shadowColor = shadowCol,
+                        modifier = Modifier
+                            .weight(1f)
+                            .liquidDropletOption("pure_html")
+                            .testTag("wde_turn_mode_pure_html")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(if (htmlSelected) IosOrange else borderCol.copy(alpha = 0.08f))
+                                    .border(1.2.dp, borderCol, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (htmlSelected) Icons.Rounded.Check else Icons.Rounded.Code,
+                                    contentDescription = null,
+                                    tint = if (htmlSelected) NeoInkLight else primaryInk,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = "Quét HTML",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Thuần Jsoup • Không WebView",
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                color = secondaryInk,
+                                maxLines = 2
+                            )
+                        }
                     }
                 }
             }
 
             // Khi chọn "Tìm nút chương": cho phép khóa nút chuyển chương thủ công ngay từ bảng Quét
-            if (selectedLiveMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT && onStartPickNextButton != null) {
+            if (!isPureHtmlMode && selectedLiveMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT && onStartPickNextButton != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1451,6 +1551,15 @@ private fun WdeScanConfigPanelContent(
 
         HorizontalDivider(thickness = 1.dp, color = borderCol.copy(alpha = 0.2f))
 
+        if (isPureHtmlMode) {
+            WdePureHtmlScraperPanel(
+                currentWebUrl = currentWebUrl,
+                initialBookTitle = effectiveBookTitle,
+                appendTargetBook = appendTargetBook,
+                onBookImported = onPureHtmlBookImported,
+                onOpenBookById = onOpenBookById
+            )
+        } else {
         // 3. GIỚI HẠN QUÉT (Đơn vị Trang / Chương + Ô nhập + Chọn nhanh 10 / 30 / 50 / 100)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -1781,6 +1890,7 @@ private fun WdeScanConfigPanelContent(
                 }
             }
         }
+        } // end else (!isPureHtmlMode)
     }
 }
 

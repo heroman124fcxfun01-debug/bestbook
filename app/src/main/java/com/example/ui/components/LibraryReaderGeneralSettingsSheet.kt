@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -336,7 +337,10 @@ fun LibraryReaderGeneralSettingsSheet(
                                         .fillMaxWidth()
                                         .liquidDropletOption(opt.id)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
                                             pendingDeleteFontId = null
                                             onSelectFont(opt.id)
                                         }
@@ -467,7 +471,10 @@ fun LibraryReaderGeneralSettingsSheet(
                                             .height(40.dp)
                                             .liquidDropletOption(weightOpt)
                                             .clip(RoundedCornerShape(11.dp))
-                                            .clickable { onSelectFontWeight(weightOpt) }
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) { onSelectFontWeight(weightOpt) }
                                             .testTag("general_font_weight_${weightOpt.storageKey}"),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -1210,44 +1217,45 @@ private fun GeneralPaperSwatchCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NeoBrutalistPressBox(
-        onClick = onClick,
-        cornerRadius = 10.dp,
-        shadowOffset = 2.dp,
-        pressDepth = 1.5.dp,
-        borderWidth = if (selected) 2.dp else 1.2.dp,
-        containerColor = color,
-        borderColor = if (selected) accentBlue else borderCol,
-        shadowColor = hardShadow,
+    val swatchShape = RoundedCornerShape(10.dp)
+    Box(
         modifier = modifier
             .height(36.dp)
-            .testTag(tag)
+            .clip(swatchShape)
+            .background(color)
+            .border(
+                width = if (selected) 1.6.dp else 1.2.dp,
+                color = if (selected) accentBlue else borderCol.copy(alpha = 0.65f),
+                shape = swatchShape
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .testTag(tag),
+        contentAlignment = Alignment.Center
     ) {
+        PaperThemeTextureBackdrop(
+            theme = theme,
+            isSwatch = true,
+            modifier = Modifier.fillMaxSize()
+        )
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
             contentAlignment = Alignment.Center
         ) {
-            PaperThemeTextureBackdrop(
-                theme = theme,
-                isSwatch = true,
-                modifier = Modifier.fillMaxSize()
+            Text(
+                text = label,
+                fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                color = labelInk,
+                maxLines = 1,
+                softWrap = true,
+                overflow = TextOverflow.Ellipsis
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 10.5.sp,
-                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
-                    color = labelInk,
-                    maxLines = 1,
-                    softWrap = true,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }

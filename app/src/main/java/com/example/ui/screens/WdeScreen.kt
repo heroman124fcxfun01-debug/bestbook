@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
@@ -65,6 +66,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.Ios3DCircleIconButton
+import com.example.ui.components.IosFloatingDialog
+import com.example.ui.components.IosPrimaryButton
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoHardShadowColor
@@ -125,6 +129,7 @@ fun WdeScreen(
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
     var quickUrlInput by remember { mutableStateOf("") }
+    var showCommunityInfoDialog by remember { mutableStateOf(false) }
 
     // Kiểm tra điểm dừng wde_scan_checkpoint.json mỗi khi người dùng mở lại tab WDE
     LaunchedEffect(Unit) {
@@ -152,9 +157,12 @@ fun WdeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Header
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
-                    text = "WDE",
+                    text = "Cộng đồng",
                     fontSize = 22.sp,
                     lineHeight = 26.sp,
                     letterSpacing = (-0.4).sp,
@@ -164,14 +172,80 @@ fun WdeScreen(
                     softWrap = false,
                     modifier = Modifier.testTag("wde_header_title")
                 )
-                Text(
-                    text = "Trình duyệt Web & Tự động Quét truyện thành EPUB",
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    color = secondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Ios3DCircleIconButton(
+                    onClick = { showCommunityInfoDialog = true },
+                    size = 28.dp,
+                    highlighted = showCommunityInfoDialog,
+                    highlightBg = IosOrange,
+                    modifier = Modifier.testTag("wde_community_info_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PriorityHigh,
+                        contentDescription = "Hướng dẫn Cộng đồng & Quy trình tự động",
+                        tint = if (showCommunityInfoDialog) NeoInkLight else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            if (showCommunityInfoDialog) {
+                IosFloatingDialog(onDismissRequest = { showCommunityInfoDialog = false }) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Cộng đồng",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk
+                        )
+                        Text(
+                            text = "Trình duyệt Web & Tự động Quét truyện thành EPUB",
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = secondaryInk
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(trayBg)
+                                .border(1.2.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Quy trình tự động",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryInk
+                                )
+                                WdeCompactGuideRow(
+                                    badge = "1",
+                                    text = "Mở trang Mục lục hoặc trang đọc chương — tự động nhận diện tên truyện, tác giả, bìa & danh sách chương."
+                                )
+                                WdeCompactGuideRow(
+                                    badge = "2",
+                                    text = "Bấm Gom & Lưu để chọn khoảng chương (Tất cả / Từ X đến Y / 50–100 chương tiếp), gom nguyên bản nhanh không qua CleanBook."
+                                )
+                                WdeCompactGuideRow(
+                                    badge = "3",
+                                    text = "Bật chế độ Đọc và dùng nút nổi AssistiveTouch để bật/tắt gọn thanh công cụ (tránh xung đột Auto Click); bấm Quét / Quét tiếp và lưu thẳng vào Thư viện."
+                                )
+                            }
+                        }
+                        IosPrimaryButton(
+                            text = "Đã hiểu",
+                            onClick = { showCommunityInfoDialog = false },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             // Active Session Status Card (Running / Obstacle Paused / Building / Completed / Error)
@@ -398,37 +472,6 @@ fun WdeScreen(
                             }
                         }
                     }
-                }
-            }
-
-            // Compact Feature Highlights Card (iPhone minimalist rows)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(paperBg)
-                    .border(1.2.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Quy trình tự động",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = primaryInk
-                    )
-                    WdeCompactGuideRow(
-                        badge = "1",
-                        text = "Mở trang Mục lục hoặc trang đọc chương — tự động nhận diện tên truyện, tác giả, bìa & danh sách chương."
-                    )
-                    WdeCompactGuideRow(
-                        badge = "2",
-                        text = "Bấm Gom & Lưu để chọn khoảng chương (Tất cả / Từ X đến Y / 50–100 chương tiếp), gom nguyên bản nhanh không qua CleanBook."
-                    )
-                    WdeCompactGuideRow(
-                        badge = "3",
-                        text = "Bật chế độ Đọc và dùng nút nổi AssistiveTouch để bật/tắt gọn thanh công cụ (tránh xung đột Auto Click); bấm Quét / Quét tiếp và lưu thẳng vào Thư viện."
-                    )
                 }
             }
 

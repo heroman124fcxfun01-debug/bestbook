@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1607,7 +1608,10 @@ private fun CollapsibleAmbientSoundDropdown(
                                         color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                         shape = RoundedCornerShape(11.dp)
                                     )
-                                    .clickable { onSelectAmbientSound(track) }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { onSelectAmbientSound(track) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
                                     .testTag("ambient_track_${track.storageKey}"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1673,7 +1677,10 @@ private fun CollapsibleAmbientSoundDropdown(
                                         color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                         shape = RoundedCornerShape(11.dp)
                                     )
-                                    .clickable { onSelectCustomAmbient(customTrack.id) }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { onSelectCustomAmbient(customTrack.id) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
                                     .testTag("ambient_custom_track_${customTrack.id}"),
                                 verticalAlignment = Alignment.CenterVertically,

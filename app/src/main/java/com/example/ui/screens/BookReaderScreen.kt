@@ -4901,7 +4901,10 @@ private fun IosReaderAppearancePopover(
                                         .fillMaxWidth()
                                         .liquidDropletOption(fontOpt.id)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
                                             onSelectFont(fontOpt.id)
                                         }
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -4991,7 +4994,10 @@ private fun IosReaderAppearancePopover(
                                 .height(38.dp)
                                 .liquidDropletOption(weightOpt)
                                 .clip(RoundedCornerShape(11.dp))
-                                .clickable { onSelectFontWeight(weightOpt) }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onSelectFontWeight(weightOpt) }
                                 .testTag("reader_font_weight_${weightOpt.storageKey}"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -5310,7 +5316,10 @@ private fun IosReaderAppearancePopover(
                                 .height(32.dp)
                                 .liquidDropletOption(dir)
                                 .clip(RoundedCornerShape(50))
-                                .clickable { onSelectScrollDirection(dir) }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onSelectScrollDirection(dir) }
                                 .testTag("reader_scroll_${dir.storageKey}"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -5368,7 +5377,10 @@ private fun IosReaderAppearancePopover(
                                             .height(30.dp)
                                             .liquidDropletOption(effect)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable { onSelectHorizontalPageEffect(effect) }
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) { onSelectHorizontalPageEffect(effect) }
                                             .testTag("popover_horizontal_effect_${effect.storageKey}"),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -5994,61 +6006,62 @@ private fun PaperSwatchSquareCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NeoBrutalistPressBox(
-        onClick = onClick,
-        cornerRadius = 9.dp,
-        shadowOffset = 2.dp,
-        pressDepth = 2.dp,
-        borderWidth = if (selected) 2.dp else 1.5.dp,
-        containerColor = color,
-        borderColor = neoInkBorderColor(),
-        shadowColor = neoHardShadowColor(),
+    val swatchShape = RoundedCornerShape(9.dp)
+    Box(
         modifier = modifier
             .height(38.dp)
-            .testTag(tag)
+            .clip(swatchShape)
+            .background(color)
+            .border(
+                width = if (selected) 1.6.dp else 1.2.dp,
+                color = if (selected) IosBlue.copy(alpha = 0.72f) else neoInkBorderColor().copy(alpha = 0.65f),
+                shape = swatchShape
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .testTag(tag),
+        contentAlignment = Alignment.Center
     ) {
+        com.example.ui.components.PaperThemeTextureBackdrop(
+            theme = theme,
+            isSwatch = true,
+            modifier = Modifier.fillMaxSize()
+        )
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
-            com.example.ui.components.PaperThemeTextureBackdrop(
-                theme = theme,
-                isSwatch = true,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(IosGreen)
-                            .border(1.2.dp, NeoInkLight, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = contentDescription,
-                            tint = Color.White,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                } else {
-                    Text(
-                        text = label,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = labelInk,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(IosGreen)
+                        .border(1.2.dp, NeoInkLight, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = contentDescription,
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
                     )
                 }
+            } else {
+                Text(
+                    text = label,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = labelInk,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

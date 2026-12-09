@@ -25,6 +25,7 @@ data class ExternalAudiobookPlaybackState(
     val activeId: String? = null,
     val title: String = "",
     val author: String = "",
+    val coverPath: String? = null,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -133,6 +134,7 @@ object ExternalAudiobookPlayer {
                 activeId = item.id,
                 title = item.title,
                 author = item.author,
+                coverPath = item.coverPath,
                 isPlaying = true,
                 positionMs = resumePos,
                 durationMs = totalDur,
@@ -250,6 +252,39 @@ object ExternalAudiobookPlayer {
         stopProgressTicker()
         releasePlayerOnly()
         _state.value = ExternalAudiobookPlaybackState(speed = cur.speed)
+    }
+
+    fun onAudiobookMetadataUpdated(
+        context: Context,
+        updatedId: String,
+        newTitle: String,
+        newAuthor: String,
+        newCoverPath: String?
+    ) {
+        val cur = _state.value
+        if (cur.activeId == updatedId) {
+            _state.value = cur.copy(
+                title = newTitle,
+                author = newAuthor,
+                coverPath = newCoverPath
+            )
+            BookAudioPlaybackService.syncExternalAudiobookNotification(
+                context = context.applicationContext,
+                title = newTitle,
+                author = newAuthor,
+                isPlaying = cur.isPlaying,
+                isActive = true
+            )
+        }
+    }
+
+    fun resetPositionToStart(id: String) {
+        val cur = _state.value
+        if (cur.activeId == id) {
+            runCatching { mediaPlayer?.seekTo(0) }
+            _state.value = cur.copy(positionMs = 0L)
+            lastSavedPosMs = 0L
+        }
     }
 
     fun onAudiobookDeleted(context: Context, deletedId: String) {

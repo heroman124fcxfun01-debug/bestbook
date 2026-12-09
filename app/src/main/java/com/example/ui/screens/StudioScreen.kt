@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
@@ -85,6 +88,9 @@ import com.example.service.BookAudioPlaybackState
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.components.AdvancedCustomVoiceSettingsSection
 import com.example.ui.components.DeviceOfflineVoicesSection
+import com.example.ui.components.Ios3DCircleIconButton
+import com.example.ui.components.IosFloatingDialog
+import com.example.ui.components.IosPrimaryButton
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.TtsEngineModeSelector
@@ -95,7 +101,9 @@ import com.example.ui.components.neoInkBorderColor
 import com.example.ui.components.neoPaperSurfaceColor
 import com.example.ui.components.neoSecondaryPaperColor
 import com.example.ui.theme.IosBlue
+import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
+import com.example.ui.theme.NeoInkLight
 import kotlin.math.roundToInt
 
 /**
@@ -143,6 +151,7 @@ fun StudioScreen(
 ) {
     val context = LocalContext.current
     var isPreviewingStudioAmbient by remember { mutableStateOf(false) }
+    var showStudioInfoDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -182,7 +191,10 @@ fun StudioScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Header
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
                     text = "Studio",
                     fontSize = 22.sp,
@@ -194,14 +206,50 @@ fun StudioScreen(
                     softWrap = false,
                     modifier = Modifier.testTag("studio_header_title")
                 )
-                Text(
-                    text = "Cài đặt giọng đọc AI VieNeu v3 Nano/Turbo, TTS Hệ thống & âm thanh nền",
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    color = secondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Ios3DCircleIconButton(
+                    onClick = { showStudioInfoDialog = true },
+                    size = 28.dp,
+                    highlighted = showStudioInfoDialog,
+                    highlightBg = IosOrange,
+                    modifier = Modifier.testTag("studio_info_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PriorityHigh,
+                        contentDescription = "Thông tin Studio âm thanh",
+                        tint = if (showStudioInfoDialog) NeoInkLight else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            if (showStudioInfoDialog) {
+                IosFloatingDialog(onDismissRequest = { showStudioInfoDialog = false }) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Studio Âm thanh",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Cài đặt giọng đọc AI VieNeu V3 Turbo (MOSS Codec 48 kHz, nhân bản giọng 3–8 giây), TTS Hệ thống offline và âm thanh nền đọc sách.",
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        IosPrimaryButton(
+                            text = "Đã hiểu",
+                            onClick = { showStudioInfoDialog = false },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             // =================================================================
@@ -657,7 +705,10 @@ fun StudioScreen(
                                     color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                     shape = RoundedCornerShape(11.dp)
                                 )
-                                .clickable {
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
                                     onSelectAmbientSound(track)
                                     if (track == AmbientSoundTrack.NONE && isPreviewingStudioAmbient) {
                                         isPreviewingStudioAmbient = false
@@ -731,7 +782,10 @@ fun StudioScreen(
                                     color = if (selected) borderCol.copy(alpha = 0.25f) else borderCol,
                                     shape = RoundedCornerShape(11.dp)
                                 )
-                                .clickable { onSelectCustomAmbient(customTrack.id) }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onSelectCustomAmbient(customTrack.id) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                 .testTag("studio_custom_ambient_${customTrack.id}"),
                             verticalAlignment = Alignment.CenterVertically,

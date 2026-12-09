@@ -109,6 +109,9 @@ data class ExternalAudiobookItem(
     val id: String,
     val title: String,
     val author: String,
+    val genre: String = "Sách nói",
+    val coverPath: String? = null,
+    val readingStatus: BookReadingStatus = BookReadingStatus.READING,
     val filePath: String,
     val durationMs: Long,
     val positionMs: Long = 0L,
@@ -2414,11 +2417,15 @@ class LibraryManager(
                 val id = obj.optString("id").trim()
                 val filePath = obj.optString("filePath").trim()
                 if (id.isEmpty() || filePath.isEmpty() || !File(filePath).isFile) continue
+                val rawCover = obj.optString("coverPath").trim().takeIf { it.isNotEmpty() && File(it).isFile }
                 out.add(
                     ExternalAudiobookItem(
                         id = id,
                         title = obj.optString("title").ifBlank { "Sách nói chưa đặt tên" },
                         author = obj.optString("author").ifBlank { "Nguồn ngoài" },
+                        genre = obj.optString("genre").ifBlank { "Sách nói" },
+                        coverPath = rawCover,
+                        readingStatus = BookReadingStatus.fromKey(obj.optString("readingStatus")),
                         filePath = filePath,
                         durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
                         positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
@@ -2440,6 +2447,9 @@ class LibraryManager(
                     put("id", item.id)
                     put("title", item.title)
                     put("author", item.author)
+                    put("genre", item.genre)
+                    put("coverPath", item.coverPath.orEmpty())
+                    put("readingStatus", item.readingStatus.storageKey)
                     put("filePath", item.filePath)
                     put("durationMs", item.durationMs)
                     put("positionMs", item.positionMs)
@@ -2495,6 +2505,8 @@ class LibraryManager(
 
             var extractedTitle = fallbackTitle
             var extractedAuthor = "Sách nói ngoại tuyến"
+            var extractedGenre = "Sách nói"
+            var extractedCoverPath: String? = null
             var durationMs = 0L
             val retriever = MediaMetadataRetriever()
             try {
@@ -2502,10 +2514,17 @@ class LibraryManager(
                 val metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()
                 val metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()
                     ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()
+                val metaGenre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()
                 val metaDur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                 if (!metaTitle.isNullOrBlank()) extractedTitle = metaTitle
                 if (!metaArtist.isNullOrBlank()) extractedAuthor = metaArtist
+                if (!metaGenre.isNullOrBlank()) extractedGenre = metaGenre
                 if (metaDur != null && metaDur > 0L) durationMs = metaDur
+                val embeddedPic = runCatching { retriever.embeddedPicture }.getOrNull()
+                if (embeddedPic != null && embeddedPic.isNotEmpty()) {
+                    val coverFile = File(externalAudiobooksDir, "${id}_cover_${System.currentTimeMillis()}.jpg")
+                    extractedCoverPath = saveCompressedCoverBytes(embeddedPic, coverFile)
+                }
             } catch (_: Throwable) {
                 // Keep fallback metadata
             } finally {
@@ -2516,6 +2535,9 @@ class LibraryManager(
                 id = id,
                 title = extractedTitle,
                 author = extractedAuthor,
+                genre = extractedGenre,
+                coverPath = extractedCoverPath,
+                readingStatus = BookReadingStatus.READING,
                 filePath = destFile.absolutePath,
                 durationMs = durationMs,
                 positionMs = 0L,
@@ -2560,10 +2582,85 @@ class LibraryManager(
     }
 
     @Synchronized
+    fun updateExternalAudiobookMetadataAndCover(
+        context: Context,
+        id: String,
+        newTitle: String,
+        newAuthor: String,
+        newGenre: String,
+        generatedCoverBitmap: Bitmap? = null,
+        customCoverUri: Uri? = null,
+        readingStatus: BookReadingStatus? = null
+    ): Pair<List<ExternalAudiobookItem>, ExternalAudiobookItem?> {
+        val current = loadExternalAudiobooks()
+        val existing = current.firstOrNull { it.id == id } ?: return current to null
+        externalAudiobooksDir.mkdirs()
+
+        var resolvedCoverPath = existing.coverPath
+        val newCoverFile = File(externalAudiobooksDir, "${id}_cover_${System.currentTimeMillis()}.jpg")
+
+        val savedNewCover: String? = when {
+            generatedCoverBitmap != null -> {
+                runCatching {
+                    FileOutputStream(newCoverFile).use { out ->
+                        generatedCoverBitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                    }
+                    newCoverFile.takeIf { it.isFile && it.length() > 0L }?.absolutePath
+                }.getOrNull()
+            }
+            customCoverUri != null -> {
+                runCatching {
+                    val rawBytes = context.contentResolver.openInputStream(customCoverUri)?.use { it.readBytes() }
+                    if (rawBytes != null && rawBytes.isNotEmpty()) {
+                        saveCompressedCoverBytes(rawBytes, newCoverFile)
+                    } else null
+                }.getOrNull()
+            }
+            else -> null
+        }
+
+        if (!savedNewCover.isNullOrBlank()) {
+            externalAudiobooksDir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("${id}_cover") && it.absolutePath != savedNewCover }
+                ?.forEach { old -> runCatching { old.delete() } }
+            resolvedCoverPath = savedNewCover
+        }
+
+        val updatedItem = existing.copy(
+            title = newTitle.trim().ifBlank { existing.title },
+            author = newAuthor.trim().ifBlank { "Sách nói ngoại tuyến" },
+            genre = newGenre.trim().ifBlank { "Sách nói" },
+            coverPath = resolvedCoverPath,
+            readingStatus = readingStatus ?: existing.readingStatus
+        )
+        val updatedList = current.map { if (it.id == id) updatedItem else it }
+        saveExternalAudiobooks(updatedList)
+        return updatedList to updatedItem
+    }
+
+    @Synchronized
+    fun resetExternalAudiobookProgress(id: String): List<ExternalAudiobookItem> {
+        val current = loadExternalAudiobooks()
+        val updated = current.map { item ->
+            if (item.id == id) item.copy(positionMs = 0L) else item
+        }
+        saveExternalAudiobooks(updated)
+        return updated
+    }
+
+    @Synchronized
     fun deleteExternalAudiobook(id: String): List<ExternalAudiobookItem> {
         val current = loadExternalAudiobooks()
         val target = current.firstOrNull { it.id == id }
-        target?.let { runCatching { File(it.filePath).delete() } }
+        target?.let {
+            runCatching { File(it.filePath).delete() }
+            if (!it.coverPath.isNullOrBlank()) {
+                runCatching { File(it.coverPath).delete() }
+            }
+        }
+        externalAudiobooksDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("${id}_cover") }
+            ?.forEach { old -> runCatching { old.delete() } }
         val updated = current.filterNot { it.id == id }
         saveExternalAudiobooks(updated)
         return updated

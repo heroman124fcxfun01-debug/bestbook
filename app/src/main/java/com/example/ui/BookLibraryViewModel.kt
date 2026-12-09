@@ -517,6 +517,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         ExternalAudiobookPlayer.setSpeed(speed)
     }
 
+    fun toggleActiveAudiobook() {
+        val appCtx = getApplication<Application>()
+        ExternalAudiobookPlayer.toggleCurrent(appCtx)
+    }
+
     fun renameAudiobook(id: String, newTitle: String) {
         val clean = newTitle.trim()
         if (clean.isEmpty()) return
@@ -524,6 +529,117 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             _audiobooks.value = libraryManager.renameExternalAudiobook(id, clean)
             _statusMessage.value = "Đã đổi tên sách nói"
         }
+    }
+
+    fun updateAudiobookMetadataAndCover(
+        audiobookId: String,
+        newTitle: String,
+        newAuthor: String,
+        newGenre: String,
+        selectedTemplate: BookCoverTemplate?,
+        customCoverUri: Uri?,
+        coverAccentColor: Int? = null,
+        readingStatus: BookReadingStatus? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            var baseBitmapForTemplate: android.graphics.Bitmap? = null
+            val generatedBitmap = if (selectedTemplate != null) {
+                if (selectedTemplate.preservesBaseCover) {
+                    baseBitmapForTemplate = runCatching {
+                        val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                            inScaled = false
+                        }
+                        if (customCoverUri != null) {
+                            appCtx.contentResolver.openInputStream(customCoverUri)?.use { input ->
+                                val bytes = input.readBytes()
+                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                            }
+                        } else {
+                            val existingPath = _audiobooks.value.firstOrNull { it.id == audiobookId }?.coverPath
+                            if (!existingPath.isNullOrBlank() && File(existingPath).isFile) {
+                                android.graphics.BitmapFactory.decodeFile(existingPath, decodeOpts)
+                            } else null
+                        }
+                    }.getOrNull()
+                }
+                BookCoverGenerator.renderCoverBitmap(
+                    template = selectedTemplate,
+                    title = newTitle,
+                    author = newAuthor,
+                    genre = newGenre,
+                    widthPx = 900,
+                    heightPx = 1300,
+                    baseCoverBitmap = baseBitmapForTemplate,
+                    customAccentColor = coverAccentColor
+                )
+            } else null
+
+            try {
+                val (updatedList, updatedItem) = libraryManager.updateExternalAudiobookMetadataAndCover(
+                    context = appCtx,
+                    id = audiobookId,
+                    newTitle = newTitle,
+                    newAuthor = newAuthor,
+                    newGenre = newGenre,
+                    generatedCoverBitmap = generatedBitmap,
+                    customCoverUri = if (selectedTemplate == null) customCoverUri else null,
+                    readingStatus = readingStatus
+                )
+                _audiobooks.value = updatedList
+                if (updatedItem != null) {
+                    ExternalAudiobookPlayer.onAudiobookMetadataUpdated(
+                        context = appCtx,
+                        updatedId = updatedItem.id,
+                        newTitle = updatedItem.title,
+                        newAuthor = updatedItem.author,
+                        newCoverPath = updatedItem.coverPath
+                    )
+                }
+                _statusMessage.value = "Đã cập nhật thông tin & bìa sách nói"
+            } finally {
+                generatedBitmap?.recycle()
+                baseBitmapForTemplate?.recycle()
+            }
+        }
+    }
+
+    fun resetAudiobookProgress(id: String) {
+        ExternalAudiobookPlayer.resetPositionToStart(id)
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobooks.value = libraryManager.resetExternalAudiobookProgress(id)
+            _statusMessage.value = "Đã đặt lại tiến độ nghe từ đầu"
+        }
+    }
+
+    fun prepareAudiobookExport(item: ExternalAudiobookItem, onReady: (ExportableBookSpec) -> Unit) {
+        val sourceFile = File(item.filePath)
+        if (!sourceFile.isFile || sourceFile.length() <= 0L) {
+            _statusMessage.value = "Không tìm thấy tệp âm thanh để xuất."
+            return
+        }
+        val ext = sourceFile.extension.lowercase().ifBlank { "mp3" }
+        val mime = when (ext) {
+            "mp3" -> "audio/mpeg"
+            "m4a", "m4b", "aac" -> "audio/mp4"
+            "wav" -> "audio/wav"
+            "ogg", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            else -> "audio/*"
+        }
+        val safeTitle = item.title
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim()
+            .ifBlank { "sach_noi" }
+        onReady(
+            ExportableBookSpec(
+                file = sourceFile,
+                extension = ext,
+                mimeType = mime,
+                suggestedFileName = "$safeTitle.$ext"
+            )
+        )
     }
 
     fun deleteAudiobook(id: String) {

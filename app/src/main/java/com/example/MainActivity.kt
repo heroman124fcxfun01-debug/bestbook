@@ -85,6 +85,7 @@ import com.example.ui.LibraryImportFlowState
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppMainTab
 import com.example.ui.components.EpubMetadataEditorDialog
+import com.example.ui.components.ExternalAudiobookVinylControlSheet
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingVinylAudioDisc
 import com.example.ui.components.FloatingWdeStatusBanner
@@ -1055,6 +1056,42 @@ private fun EpubCleanNavHost(
                             onRenameAudiobook = { id, newTitle ->
                                 libraryViewModel.renameAudiobook(id, newTitle)
                             },
+                            onSaveAudiobookEdit = { id, title, author, genre, template, customCoverUri, coverAccentColor, readingStatus ->
+                                libraryViewModel.updateAudiobookMetadataAndCover(
+                                    audiobookId = id,
+                                    newTitle = title,
+                                    newAuthor = author,
+                                    newGenre = genre,
+                                    selectedTemplate = template,
+                                    customCoverUri = customCoverUri,
+                                    coverAccentColor = coverAccentColor,
+                                    readingStatus = readingStatus
+                                )
+                                pickedLibraryEditCoverUri = null
+                            },
+                            onResetAudiobookProgress = { id ->
+                                libraryViewModel.resetAudiobookProgress(id)
+                            },
+                            onExportAudiobook = { item ->
+                                libraryViewModel.prepareAudiobookExport(item) { spec ->
+                                    pendingExportBookSpec = spec
+                                    val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = spec.mimeType
+                                        putExtra(Intent.EXTRA_TITLE, spec.suggestedFileName)
+                                    }
+                                    runCatching {
+                                        libraryExportBookLauncher.launch(createIntent)
+                                    }.onFailure {
+                                        pendingExportBookSpec = null
+                                        Toast.makeText(
+                                            context,
+                                            "Không thể mở trình chọn thư mục để xuất sách nói.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
                             onDeleteAudiobook = { id -> libraryViewModel.deleteAudiobook(id) },
                             bookActionState = libraryBookActionState,
                             pickedEditCoverUri = pickedLibraryEditCoverUri,
@@ -1657,7 +1694,8 @@ private fun EpubCleanNavHost(
                 (wdeState.phase == WdeScrapePhase.READY_TO_SAVE && wdeState.scrapedChapterCount > 0) ||
                 (wdeState.phase == WdeScrapePhase.COMPLETED && !wdeState.completedBookId.isNullOrBlank())
             )
-        val hasAudioVinylVisible = audioPlaybackState.hasActiveSession &&
+        val hasExternalAudiobookActive = !externalAudiobookState.activeId.isNullOrBlank()
+        val hasAudioVinylVisible = (audioPlaybackState.hasActiveSession || hasExternalAudiobookActive) &&
             currentRoute != ROUTE_BOOK_READER &&
             currentRoute != ROUTE_WDE_BROWSER
         AnimatedVisibility(
@@ -1752,18 +1790,43 @@ private fun EpubCleanNavHost(
         }
 
         // ==================== PHẦN 1 & PHẦN 5: THANH DOCK CHÍNH & ICON ĐĨA THAN NGHE SÁCH NỀN ====================
+        var showExternalAudiobookVinylSheet by remember { mutableStateOf(false) }
+        LaunchedEffect(hasExternalAudiobookActive) {
+            if (!hasExternalAudiobookActive) {
+                showExternalAudiobookVinylSheet = false
+            }
+        }
         val activeAudioBookCoverPath = remember(
             libraryBooks,
+            libraryAudiobooks,
             audioPlaybackState.bookId,
-            bookReaderState.book
+            bookReaderState.book,
+            externalAudiobookState.activeId,
+            externalAudiobookState.coverPath,
+            hasExternalAudiobookActive
         ) {
-            val activeId = audioPlaybackState.bookId
-            if (activeId.isNullOrBlank()) {
-                null
+            if (hasExternalAudiobookActive) {
+                externalAudiobookState.coverPath
+                    ?: libraryAudiobooks.firstOrNull { it.id == externalAudiobookState.activeId }?.coverPath
             } else {
-                libraryBooks.firstOrNull { it.id == activeId }?.coverPath
-                    ?: bookReaderState.book?.takeIf { it.id == activeId }?.coverPath
+                val activeId = audioPlaybackState.bookId
+                if (activeId.isNullOrBlank()) {
+                    null
+                } else {
+                    libraryBooks.firstOrNull { it.id == activeId }?.coverPath
+                        ?: bookReaderState.book?.takeIf { it.id == activeId }?.coverPath
+                }
             }
+        }
+        val vinylIsPlaying = if (hasExternalAudiobookActive) {
+            externalAudiobookState.isPlaying
+        } else {
+            audioPlaybackState.isPlaying
+        }
+        val vinylTitle = if (hasExternalAudiobookActive) {
+            externalAudiobookState.title.ifBlank { "Sách nói" }
+        } else {
+            audioPlaybackState.bookTitle.ifBlank { "Đang nghe sách" }
         }
         val showBottomDock = currentRoute == ROUTE_HOME
 
@@ -1811,15 +1874,20 @@ private fun EpubCleanNavHost(
                     ) + fadeOut(tween(140))
                 ) {
                     FloatingVinylAudioDisc(
-                        playbackState = audioPlaybackState,
+                        isPlaying = vinylIsPlaying,
+                        title = vinylTitle,
                         coverPath = activeAudioBookCoverPath,
                         discSize = 60.dp,
-                        onOpenAudioReaderClick = {
-                            bookLaunchOrigin = TransformOrigin(0.92f, 0.94f)
-                            openReaderDirectlyToAudio = true
-                            libraryViewModel.openCurrentlyPlayingBook {
-                                navController.navigate(ROUTE_BOOK_READER) {
-                                    launchSingleTop = true
+                        onClick = {
+                            if (hasExternalAudiobookActive) {
+                                showExternalAudiobookVinylSheet = true
+                            } else {
+                                bookLaunchOrigin = TransformOrigin(0.92f, 0.94f)
+                                openReaderDirectlyToAudio = true
+                                libraryViewModel.openCurrentlyPlayingBook {
+                                    navController.navigate(ROUTE_BOOK_READER) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             }
                         },
@@ -1827,6 +1895,17 @@ private fun EpubCleanNavHost(
                     )
                 }
             }
+        }
+
+        if (showExternalAudiobookVinylSheet && hasExternalAudiobookActive) {
+            ExternalAudiobookVinylControlSheet(
+                playbackState = externalAudiobookState,
+                onTogglePlayPause = { libraryViewModel.toggleActiveAudiobook() },
+                onSeekBy = { deltaMs -> libraryViewModel.seekAudiobookBy(deltaMs) },
+                onSetSpeed = { speed -> libraryViewModel.setAudiobookSpeed(speed) },
+                onStopAndClose = { libraryViewModel.stopAudiobook() },
+                onDismiss = { showExternalAudiobookVinylSheet = false }
+            )
         }
     }
 

@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,19 +26,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,21 +60,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.ExternalAudiobookPlaybackState
+import com.example.data.BookReadingStatus
 import com.example.data.ExternalAudiobookItem
+import com.example.data.LibraryBook
 import com.example.ui.theme.IosBlue
-import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 import com.example.ui.theme.LibraryCoralRed
+import com.example.ui.theme.LibraryCoralSoft
+import com.example.ui.theme.LibraryCoralText
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoInkLight
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * External Audiobooks ("Sách nói") tab inside Book Library.
- * Allows importing offline audio files (MP3, M4A, M4B, WAV, OGG, FLAC, AAC) via zero-permission SAF
- * and listening right inside the app with step-based speed controls and background/lockscreen controls.
+ * - Renders each audiobook with a real book cover (default styled cover or custom/template cover)
+ *   instead of an MP3 icon.
+ * - Full 3-dot overflow menu matching books (Play/Pause, Edit Cover/Title/Author/Genre/Status,
+ *   Reset to start, Export audio file, Two-tap Delete).
+ * - Playing an audiobook uses the shared Floating Vinyl Audio Disc next to the bottom dock
+ *   instead of a bulky inline square popup.
  */
 @Composable
 fun LibraryAudiobooksSection(
@@ -76,26 +90,38 @@ fun LibraryAudiobooksSection(
     searchQuery: String,
     isImporting: Boolean,
     playbackState: ExternalAudiobookPlaybackState,
+    pickedEditCoverUri: Uri? = null,
+    onPickEditCoverFromGallery: () -> Unit = {},
+    onClearPickedEditCoverUri: () -> Unit = {},
     onImportAudiobooksClick: () -> Unit,
     onPlayOrToggle: (ExternalAudiobookItem) -> Unit,
-    onStopPlayback: () -> Unit,
-    onSeekBy: (Long) -> Unit,
-    onSetSpeed: (Float) -> Unit,
-    onRenameAudiobook: (id: String, newTitle: String) -> Unit,
+    onSaveAudiobookEdit: (
+        id: String,
+        title: String,
+        author: String,
+        genre: String,
+        template: BookCoverTemplate?,
+        customCoverUri: Uri?,
+        coverAccentColor: Int?,
+        readingStatus: BookReadingStatus
+    ) -> Unit,
+    onResetAudiobookProgress: (String) -> Unit = {},
+    onExportAudiobook: (ExternalAudiobookItem) -> Unit = {},
     onDeleteAudiobook: (String) -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
     val inkBorder = neoInkBorderColor()
     val hardShadow = neoHardShadowColor()
 
-    var renamingItem by remember { mutableStateOf<ExternalAudiobookItem?>(null) }
+    var editingAudiobook by remember { mutableStateOf<ExternalAudiobookItem?>(null) }
 
     val filteredItems = remember(audiobooks, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) audiobooks
         else audiobooks.filter {
             it.title.lowercase(Locale.ROOT).contains(q) ||
-                it.author.lowercase(Locale.ROOT).contains(q)
+                it.author.lowercase(Locale.ROOT).contains(q) ||
+                it.genre.lowercase(Locale.ROOT).contains(q)
         }
     }
 
@@ -152,214 +178,25 @@ fun LibraryAudiobooksSection(
             }
 
             Text(
-                text = "${audiobooks.size} tệp âm thanh",
+                text = "${audiobooks.size} sách nói",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        // Inline Now Playing card when an external audiobook is active
-        AnimatedVisibility(visible = playbackState.activeId != null) {
-            val activeItem = remember(audiobooks, playbackState.activeId) {
-                audiobooks.firstOrNull { it.id == playbackState.activeId }
-            }
-            val dur = playbackState.durationMs.coerceAtLeast(1L)
-            val progressFrac = (playbackState.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-            val playerShape = RoundedCornerShape(14.dp)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 3.dp, bottom = 3.dp)
-                    .neoHardOffsetShadow(
-                        cornerRadius = 14.dp,
-                        offsetX = 3.dp,
-                        offsetY = 3.dp,
-                        shadowColor = hardShadow
-                    )
-                    .clip(playerShape)
-                    .background(if (isDark) Color(0xFF1F242D) else Color(0xFFFFF8EC))
-                    .border(1.5.dp, inkBorder, playerShape)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .testTag("audiobook_now_playing_card")
+        if (!playbackState.errorMessage.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = IosRed.copy(alpha = 0.12f),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(LibraryCoralRed.copy(alpha = 0.16f))
-                                .border(1.2.dp, inkBorder, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = LibraryCoralRed,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = playbackState.title.ifBlank { "Đang phát sách nói" },
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${formatAudioDurationMs(playbackState.positionMs)} / ${formatAudioDurationMs(playbackState.durationMs)}",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        // Close / Stop All button
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(IosRed.copy(alpha = 0.14f))
-                                .border(1.2.dp, IosRed.copy(alpha = 0.7f), CircleShape)
-                                .clickable { onStopPlayback() }
-                                .testTag("audiobook_stop_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Tắt sách nói",
-                                tint = IosRed,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
-                    // Visual progress bar (no drag slider per user spec)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (isDark) Color(0xFF2D333F) else Color(0xFFE7DFD0))
-                            .border(0.8.dp, inkBorder.copy(alpha = 0.35f), RoundedCornerShape(50))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(progressFrac.coerceAtLeast(0.02f))
-                                .clip(RoundedCornerShape(50))
-                                .background(LibraryCoralRed)
-                        )
-                    }
-
-                    // Transport controls + Speed [-] / [+] buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Ios3DCircleIconButton(
-                                onClick = { onSeekBy(-15_000L) },
-                                size = 34.dp,
-                                modifier = Modifier.testTag("audiobook_rewind_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Replay10,
-                                    contentDescription = "Lùi 15 giây",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Ios3DCircleIconButton(
-                                onClick = { activeItem?.let(onPlayOrToggle) },
-                                size = 40.dp,
-                                highlighted = true,
-                                highlightBg = LibraryCoralRed,
-                                modifier = Modifier.testTag("audiobook_play_pause_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (playbackState.isPlaying) "Tạm dừng" else "Phát tiếp",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                            Ios3DCircleIconButton(
-                                onClick = { onSeekBy(15_000L) },
-                                size = 34.dp,
-                                modifier = Modifier.testTag("audiobook_forward_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Forward10,
-                                    contentDescription = "Tua tới 15 giây",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-
-                        // Speed [-] / [1.0x] / [+] stepper
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(neoSecondaryPaperColor())
-                                    .border(1.2.dp, inkBorder, RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        onSetSpeed(((playbackState.speed - 0.1f) * 10f).roundToInt() / 10f)
-                                    }
-                                    .testTag("audiobook_speed_minus"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("−", fontSize = 14.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                            Text(
-                                text = String.format(Locale.US, "%.1fx", playbackState.speed),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 3.dp)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(neoSecondaryPaperColor())
-                                    .border(1.2.dp, inkBorder, RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        onSetSpeed(((playbackState.speed + 0.1f) * 10f).roundToInt() / 10f)
-                                    }
-                                    .testTag("audiobook_speed_plus"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("+", fontSize = 14.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                    }
-
-                    if (!playbackState.errorMessage.isNullOrBlank()) {
-                        Text(
-                            text = playbackState.errorMessage,
-                            fontSize = 10.5.sp,
-                            color = IosRed
-                        )
-                    }
-                }
+                Text(
+                    text = playbackState.errorMessage,
+                    fontSize = 11.sp,
+                    color = IosRed,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
             }
         }
 
@@ -425,14 +262,14 @@ fun LibraryAudiobooksSection(
                 }
             }
         } else {
-            val cardShape = RoundedCornerShape(13.dp)
+            val cardShape = RoundedCornerShape(14.dp)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .testTag("library_audiobooks_list"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 96.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 98.dp)
             ) {
                 items(filteredItems, key = { it.id }) { item ->
                     val isCurrent = playbackState.activeId == item.id
@@ -442,22 +279,26 @@ fun LibraryAudiobooksSection(
                     val pct = if (item.durationMs > 0L || isCurrent) {
                         ((displayPos.toFloat() / displayDur.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
                     } else 0
+                    val progressFraction = (pct / 100f).coerceIn(0f, 1f)
+                    val audioExt = remember(item.filePath) {
+                        File(item.filePath).extension.uppercase(Locale.ROOT).ifBlank { "MP3" }
+                    }
                     var menuOpen by remember(item.id) { mutableStateOf(false) }
 
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 2.dp, bottom = 2.dp)
+                            .padding(end = 3.dp, bottom = 3.dp)
                             .neoHardOffsetShadow(
                                 shadowColor = hardShadow,
-                                offsetX = 2.dp,
-                                offsetY = 2.dp,
-                                cornerRadius = 13.dp
+                                offsetX = 2.5.dp,
+                                offsetY = 2.5.dp,
+                                cornerRadius = 14.dp
                             )
                             .clip(cardShape)
                             .background(
                                 if (isCurrent) {
-                                    if (isDark) Color(0xFF232732) else Color(0xFFFFF4E0)
+                                    if (isDark) Color(0xFF232732) else Color(0xFFFFF8EC)
                                 } else {
                                     neoPaperSurfaceColor()
                                 }
@@ -476,59 +317,127 @@ fun LibraryAudiobooksSection(
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            // Bìa sách mặc định (hoặc ảnh bìa đã chỉnh) thay vì icon MP3
                             Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isThisPlaying) LibraryCoralRed else neoSecondaryPaperColor())
-                                    .border(1.3.dp, inkBorder, RoundedCornerShape(10.dp)),
+                                modifier = Modifier.size(width = 50.dp, height = 72.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = if (isThisPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (isThisPlaying) "Tạm dừng" else "Phát sách nói",
-                                    tint = if (isThisPlaying) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(22.dp)
+                                LibraryBookCoverThumbnail(
+                                    title = item.title,
+                                    coverPath = item.coverPath,
+                                    width = 50.dp,
+                                    height = 72.dp,
+                                    cornerRadius = 8.dp
                                 )
+                                if (isThisPlaying) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(start = 3.dp, bottom = 4.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xD9121216))
+                                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AnimatedAudioPlayingBars(
+                                            color = IosOrange,
+                                            maxHeight = 10.dp,
+                                            barWidth = 2.dp
+                                        )
+                                    }
+                                }
+                                if (item.readingStatus == BookReadingStatus.COMPLETED) {
+                                    BookCompletedCheckBadge(
+                                        size = 17.dp,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 3.dp, end = 3.dp)
+                                    )
+                                }
                             }
 
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
 
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Text(
                                     text = item.title,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 18.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = buildString {
-                                        append(item.author)
+                                        append(item.author.ifBlank { "Sách nói ngoại tuyến" })
                                         if (displayDur > 1000L) {
                                             append(" • ")
                                             append(formatAudioDurationMs(displayDur))
                                         }
-                                        if (pct > 0) {
-                                            append(" • ")
-                                            append("$pct%")
-                                        }
                                     },
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E7EB))
+                                    ) {
+                                        if (progressFraction > 0f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(progressFraction.coerceAtLeast(0.05f))
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(LibraryCoralRed)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "$pct%",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = LibraryCoralSoft
+                                    ) {
+                                        Text(
+                                            text = item.genre.ifBlank { "Sách nói" },
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = LibraryCoralText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                             }
+
+                            Spacer(modifier = Modifier.width(4.dp))
 
                             Box {
                                 Box(
                                     modifier = Modifier
-                                        .size(30.dp)
+                                        .size(32.dp)
                                         .clip(CircleShape)
                                         .clickable { menuOpen = true }
                                         .testTag("audiobook_menu_${item.id}"),
@@ -538,7 +447,7 @@ fun LibraryAudiobooksSection(
                                         imageVector = Icons.Rounded.MoreVert,
                                         contentDescription = "Tùy chọn sách nói",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 Neo3DDropdownMenu(
@@ -550,9 +459,36 @@ fun LibraryAudiobooksSection(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                text = "Sửa tên",
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                text = if (isThisPlaying) "Tạm dừng" else "Phát sách nói",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (isThisPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = LibraryCoralRed,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onPlayOrToggle(item)
+                                        }
+                                    )
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        thickness = 1.dp,
+                                        color = inkBorder.copy(alpha = 0.16f)
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Sửa (Bìa, tên, tác giả, loại)",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         },
@@ -561,25 +497,80 @@ fun LibraryAudiobooksSection(
                                                 imageVector = Icons.Rounded.Edit,
                                                 contentDescription = null,
                                                 tint = IosOrange,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         },
                                         onClick = {
                                             menuOpen = false
-                                            renamingItem = item
+                                            onClearPickedEditCoverUri()
+                                            editingAudiobook = item
+                                        }
+                                    )
+                                    if (displayPos > 0L) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            thickness = 1.dp,
+                                            color = inkBorder.copy(alpha = 0.16f)
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Nghe lại từ đầu",
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Replay,
+                                                    contentDescription = null,
+                                                    tint = IosBlue,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onResetAudiobookProgress(item.id)
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        thickness = 1.dp,
+                                        color = inkBorder.copy(alpha = 0.16f)
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Xuất sách nói ($audioExt)",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FileUpload,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onExportAudiobook(item)
                                         }
                                     )
                                     HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 10.dp),
-                                        thickness = 0.8.dp,
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        thickness = 1.dp,
                                         color = inkBorder.copy(alpha = 0.16f)
                                     )
                                     TwoTapDeleteMenuItem(
                                         label = "Xóa sách nói",
-                                        armedLabel = "Bấm lại để xóa",
+                                        armedLabel = "Bấm lần nữa để xóa",
                                         menuExpanded = menuOpen,
-                                        fontSize = 11.5.sp,
-                                        iconSize = 15.dp,
                                         onConfirmedDelete = {
                                             menuOpen = false
                                             onDeleteAudiobook(item.id)
@@ -594,16 +585,284 @@ fun LibraryAudiobooksSection(
         }
     }
 
-    val targetRename = renamingItem
-    if (targetRename != null) {
-        RenameCollectionDialog(
-            currentName = targetRename.title,
-            onConfirm = { newTitle ->
-                onRenameAudiobook(targetRename.id, newTitle)
-                renamingItem = null
+    // Hộp thoại sửa đầy đủ (chỉnh bìa, mẫu bìa 3D, đặt tên, tác giả, thể loại, trạng thái đọc/nghe) giống hệt sách thường
+    val targetEdit = editingAudiobook
+    if (targetEdit != null) {
+        val adapterBook = remember(targetEdit) {
+            LibraryBook(
+                id = targetEdit.id,
+                title = targetEdit.title,
+                author = targetEdit.author,
+                genre = targetEdit.genre,
+                sourceType = File(targetEdit.filePath).extension.uppercase(Locale.ROOT).ifBlank { "MP3" },
+                coverPath = targetEdit.coverPath,
+                chapterCount = 1,
+                addedAtMillis = targetEdit.addedAtMillis,
+                lastOpenedAtMillis = targetEdit.addedAtMillis,
+                readingStatus = targetEdit.readingStatus
+            )
+        }
+        EditLibraryBookDialog(
+            book = adapterBook,
+            pickedCoverUri = pickedEditCoverUri,
+            onPickCoverFromGallery = onPickEditCoverFromGallery,
+            onClearPickedCoverUri = onClearPickedEditCoverUri,
+            onSave = { newTitle, newAuthor, newGenre, selectedTemplate, customCoverUri, coverAccentColor, readingStatus ->
+                onSaveAudiobookEdit(
+                    targetEdit.id,
+                    newTitle,
+                    newAuthor,
+                    newGenre,
+                    selectedTemplate,
+                    customCoverUri,
+                    coverAccentColor,
+                    readingStatus
+                )
+                onClearPickedEditCoverUri()
+                editingAudiobook = null
             },
-            onDismiss = { renamingItem = null }
+            onDismiss = {
+                onClearPickedEditCoverUri()
+                editingAudiobook = null
+            }
         )
+    }
+}
+
+/**
+ * Bottom sheet điều khiển phát sách nói khi người dùng chạm vào đĩa than đang quay ở góc phải dưới cùng.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExternalAudiobookVinylControlSheet(
+    playbackState: ExternalAudiobookPlaybackState,
+    onTogglePlayPause: () -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onSetSpeed: (Float) -> Unit,
+    onStopAndClose: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val inkBorder = neoInkBorderColor()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dur = playbackState.durationMs.coerceAtLeast(1L)
+    val progressFrac = (playbackState.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = neoPaperSurfaceColor(),
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .testTag("external_audiobook_vinyl_sheet"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Đang phát sách nói",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(IosRed.copy(alpha = 0.14f))
+                        .border(1.2.dp, IosRed.copy(alpha = 0.7f), CircleShape)
+                        .clickable {
+                            onStopAndClose()
+                            onDismiss()
+                        }
+                        .testTag("audiobook_sheet_stop_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dừng và tắt sách nói",
+                        tint = IosRed,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            // Đĩa than lớn quay cùng ảnh bìa sách nói
+            FloatingVinylAudioDisc(
+                isPlaying = playbackState.isPlaying,
+                title = playbackState.title.ifBlank { "Sách nói" },
+                coverPath = playbackState.coverPath,
+                discSize = 108.dp,
+                onClick = onTogglePlayPause
+            )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = playbackState.title.ifBlank { "Đang phát sách nói" },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (playbackState.author.isNotBlank()) {
+                    Text(
+                        text = playbackState.author,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Thanh tiến độ & thời lượng
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isDark) Color(0xFF2D333F) else Color(0xFFE7DFD0))
+                        .border(0.8.dp, inkBorder.copy(alpha = 0.35f), RoundedCornerShape(50))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(progressFrac.coerceAtLeast(0.02f))
+                            .clip(RoundedCornerShape(50))
+                            .background(LibraryCoralRed)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatAudioDurationMs(playbackState.positionMs),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = formatAudioDurationMs(playbackState.durationMs),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Nút tua -15s / Phát-Tạm dừng / +15s & nút tăng giảm tốc độ
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Ios3DCircleIconButton(
+                        onClick = { onSeekBy(-15_000L) },
+                        size = 40.dp,
+                        modifier = Modifier.testTag("audiobook_sheet_rewind_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Replay10,
+                            contentDescription = "Lùi 15 giây",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Ios3DCircleIconButton(
+                        onClick = onTogglePlayPause,
+                        size = 48.dp,
+                        highlighted = true,
+                        highlightBg = LibraryCoralRed,
+                        modifier = Modifier.testTag("audiobook_sheet_play_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playbackState.isPlaying) "Tạm dừng" else "Phát tiếp",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Ios3DCircleIconButton(
+                        onClick = { onSeekBy(15_000L) },
+                        size = 40.dp,
+                        modifier = Modifier.testTag("audiobook_sheet_forward_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Forward10,
+                            contentDescription = "Tua tới 15 giây",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // Tốc độ phát: 2 nút giảm/tăng 2 bên, số ở giữa
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(neoSecondaryPaperColor())
+                            .border(1.2.dp, inkBorder, RoundedCornerShape(9.dp))
+                            .clickable {
+                                onSetSpeed(((playbackState.speed - 0.1f) * 10f).roundToInt() / 10f)
+                            }
+                            .testTag("audiobook_sheet_speed_minus"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("−", fontSize = 15.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Text(
+                        text = String.format(Locale.US, "%.1fx", playbackState.speed),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 3.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(neoSecondaryPaperColor())
+                            .border(1.2.dp, inkBorder, RoundedCornerShape(9.dp))
+                            .clickable {
+                                onSetSpeed(((playbackState.speed + 0.1f) * 10f).roundToInt() / 10f)
+                            }
+                            .testTag("audiobook_sheet_speed_plus"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("+", fontSize = 15.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
     }
 }
 

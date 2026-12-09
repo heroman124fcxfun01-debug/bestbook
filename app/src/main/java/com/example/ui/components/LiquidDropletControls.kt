@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -38,8 +40,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +51,8 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.LocalIsDarkTheme
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -542,34 +546,70 @@ private fun LiquidStepperButton(
     }
 }
 
+private class DropletCoordsRegistry(
+    private val onBoundsUpdated: (Any, Rect) -> Unit
+) {
+    private var containerCoords: LayoutCoordinates? = null
+    private val childCoords = LinkedHashMap<Any, LayoutCoordinates>()
+
+    fun updateContainer(coords: LayoutCoordinates) {
+        if (!coords.isAttached) return
+        containerCoords = coords
+        val iterator = childCoords.entries.iterator()
+        while (iterator.hasNext()) {
+            val (key, child) = iterator.next()
+            if (!child.isAttached) {
+                iterator.remove()
+                continue
+            }
+            computeAndReport(coords, key, child)
+        }
+    }
+
+    fun updateChild(key: Any, coords: LayoutCoordinates) {
+        if (!coords.isAttached) return
+        childCoords[key] = coords
+        val parent = containerCoords
+        if (parent != null && parent.isAttached) {
+            computeAndReport(parent, key, coords)
+        }
+    }
+
+    private fun computeAndReport(
+        parent: LayoutCoordinates,
+        key: Any,
+        child: LayoutCoordinates
+    ) {
+        val rect = runCatching {
+            parent.localBoundingBoxOf(child, clipBounds = false)
+        }.getOrNull() ?: return
+        if (rect.width > 1f && rect.height > 1f) {
+            onBoundsUpdated(key, rect)
+        }
+    }
+}
+
 /**
  * Scope gắn thẻ vị trí cho từng mục lựa chọn bên trong [LiquidDropletSelectionContainer].
  * Cho phép giọt nước trắng sữa trong suốt tự động trượt ngang, dọc hoặc chéo theo đúng tọa độ mục đang chọn.
  */
 class LiquidDropletSelectionScope internal constructor(
-    private val containerOriginProvider: () -> Offset,
-    private val onRegisterBounds: (Any, androidx.compose.ui.geometry.Rect) -> Unit
+    private val onRegisterChildCoords: (Any, LayoutCoordinates) -> Unit
 ) {
     fun Modifier.liquidDropletOption(key: Any): Modifier =
         this.onGloballyPositioned { coords ->
             if (coords.isAttached) {
-                val origin = containerOriginProvider()
-                val pos = coords.positionInRoot()
-                val rel = androidx.compose.ui.geometry.Rect(
-                    offset = Offset(pos.x - origin.x, pos.y - origin.y),
-                    size = Size(coords.size.width.toFloat(), coords.size.height.toFloat())
-                )
-                onRegisterBounds(key, rel)
+                onRegisterChildCoords(key, coords)
             }
         }
 }
 
 /**
- * Khung chứa lựa chọn dùng **ĐÚNG giọt nước kính lỏng trắng sữa mờ trong suốt (`NeoLiquidGlassDropletPill`)**
- * giống hệt thanh Dock dưới cùng (`FloatingBottomNavBar`) và dải tab Thư viện (`Sách / Tác giả / Định dạng / Sưu tập`):
- * - Nội suy đồng thời `(X, Y, Rộng, Cao)` theo lò xo mượt (`dampingRatio = 0.64f, stiffness = 380f`).
- * - Giãn đàn hồi bè ngang/dọc theo hướng di chuyển (`dampingRatio = 0.44f, stiffness = 460f`).
- * - Lõi giọt nước trắng sữa đục trong suốt + vệt bóng nước specular trên đỉnh + viền phản xạ kính lỏng trắng + bóng nổi nhẹ.
+ * Khung chứa lựa chọn dùng **giọt nước kính lỏng trắng sữa mờ trong suốt (`NeoLiquidGlassDropletPill`)**
+ * giống thanh Dock dưới cùng và dải tab Thư viện:
+ * - Đo tọa độ cục bộ bằng `localBoundingBoxOf` nên tuyệt đối ổn định trong danh sách cuộn & dropdown xổ ra.
+ * - Trượt dọc (như danh sách âm thanh nền / font / giọng đọc) xê dịch thẳng êm ái, không nảy tưng lên cao rồi rơi xuống.
+ * - Trượt ngang mượt nhẹ, không vẽ bóng đen hình vuông phía dưới giọt nước.
  */
 @Composable
 fun LiquidDropletSelectionContainer(
@@ -581,87 +621,110 @@ fun LiquidDropletSelectionContainer(
 ) {
     val isDark = LocalIsDarkTheme.current
     val inkBorder = neoInkBorderColor()
-    val hardShadow = neoHardShadowColor()
     val glassTint = Color(0xFFEAF0F8)
 
-    var containerOrigin by remember { mutableStateOf(Offset.Zero) }
-    val itemBounds = remember { androidx.compose.runtime.mutableStateMapOf<Any, androidx.compose.ui.geometry.Rect>() }
-
-    val targetRect = if (selectedKey != null) itemBounds[selectedKey] else null
-    var hasInitialized by remember { mutableStateOf(false) }
-
-    val dropletSpring = remember {
-        spring<Float>(
-            dampingRatio = 0.64f,
-            stiffness = 380f
-        )
-    }
-
-    val animX by animateFloatAsState(
-        targetValue = targetRect?.left ?: 0f,
-        animationSpec = if (hasInitialized) dropletSpring else tween(0),
-        label = "droplet_sel_x"
-    )
-    val animY by animateFloatAsState(
-        targetValue = targetRect?.top ?: 0f,
-        animationSpec = if (hasInitialized) dropletSpring else tween(0),
-        label = "droplet_sel_y"
-    )
-    val animW by animateFloatAsState(
-        targetValue = targetRect?.width ?: 0f,
-        animationSpec = if (hasInitialized) dropletSpring else tween(0),
-        label = "droplet_sel_w"
-    )
-    val animH by animateFloatAsState(
-        targetValue = targetRect?.height ?: 0f,
-        animationSpec = if (hasInitialized) dropletSpring else tween(0),
-        label = "droplet_sel_h"
-    )
-
-    val dxPx = if (targetRect != null) abs(animX - targetRect.left) else 0f
-    val dyPx = if (targetRect != null) abs(animY - targetRect.top) else 0f
-    val refSpan = if (targetRect != null) minOf(targetRect.width, targetRect.height).coerceAtLeast(42f) else 48f
-    val normTravel = ((dxPx + dyPx) / refSpan).coerceIn(0f, 1.4f)
-    val movingVertically = dyPx > dxPx * 1.15f
-
-    val dropletStretchX by animateFloatAsState(
-        targetValue = if (movingVertically) {
-            (1f - normTravel * 0.10f).coerceAtLeast(0.84f)
-        } else {
-            (1f + normTravel * 0.20f).coerceAtMost(1.28f)
-        },
-        animationSpec = spring(dampingRatio = 0.44f, stiffness = 460f),
-        label = "droplet_sel_stretch_x"
-    )
-    val dropletSquishY by animateFloatAsState(
-        targetValue = if (movingVertically) {
-            (1f + normTravel * 0.18f).coerceAtMost(1.24f)
-        } else {
-            (1f - normTravel * 0.12f).coerceAtLeast(0.80f)
-        },
-        animationSpec = spring(dampingRatio = 0.44f, stiffness = 460f),
-        label = "droplet_sel_squish_y"
-    )
-
-    androidx.compose.runtime.LaunchedEffect(targetRect != null) {
-        if (targetRect != null && !hasInitialized) {
-            hasInitialized = true
+    val itemBounds = remember { androidx.compose.runtime.mutableStateMapOf<Any, Rect>() }
+    val registry = remember {
+        DropletCoordsRegistry { key, rect ->
+            val prev = itemBounds[key]
+            if (prev == null ||
+                abs(prev.left - rect.left) > 0.5f ||
+                abs(prev.top - rect.top) > 0.5f ||
+                abs(prev.width - rect.width) > 0.5f ||
+                abs(prev.height - rect.height) > 0.5f
+            ) {
+                itemBounds[key] = rect
+            }
         }
     }
 
+    val targetRect = if (selectedKey != null) itemBounds[selectedKey] else null
+
+    val animX = remember { Animatable(0f) }
+    val animY = remember { Animatable(0f) }
+    val animW = remember { Animatable(0f) }
+    val animH = remember { Animatable(0f) }
+    var hasSnapped by remember { mutableStateOf(false) }
+    var lastSelectedKey by remember { mutableStateOf<Any?>(null) }
+    var isAnimatingSwitch by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(selectedKey, targetRect) {
+        val rect = targetRect ?: return@LaunchedEffect
+        if (rect.width <= 1f || rect.height <= 1f) return@LaunchedEffect
+
+        val isKeySwitch = hasSnapped && lastSelectedKey != null && lastSelectedKey != selectedKey
+        lastSelectedKey = selectedKey
+
+        if (!hasSnapped || (!isKeySwitch && !isAnimatingSwitch)) {
+            animX.snapTo(rect.left)
+            animY.snapTo(rect.top)
+            animW.snapTo(rect.width)
+            animH.snapTo(rect.height)
+            hasSnapped = true
+        } else {
+            isAnimatingSwitch = true
+            val dx = abs(rect.left - animX.value)
+            val dy = abs(rect.top - animY.value)
+            val isVertical = dy > dx * 1.15f
+            val moveSpec = if (isVertical) {
+                spring<Float>(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 440f
+                )
+            } else {
+                spring<Float>(
+                    dampingRatio = 0.84f,
+                    stiffness = 440f
+                )
+            }
+            try {
+                coroutineScope {
+                    launch { animX.animateTo(rect.left, animationSpec = moveSpec) }
+                    launch { animY.animateTo(rect.top, animationSpec = moveSpec) }
+                    launch { animW.animateTo(rect.width, animationSpec = moveSpec) }
+                    launch { animH.animateTo(rect.height, animationSpec = moveSpec) }
+                }
+            } finally {
+                isAnimatingSwitch = false
+            }
+        }
+    }
+
+    val curX = animX.value
+    val curY = animY.value
+    val curW = animW.value
+    val curH = animH.value
+
+    val dxPx = if (targetRect != null && hasSnapped) abs(curX - targetRect.left) else 0f
+    val dyPx = if (targetRect != null && hasSnapped) abs(curY - targetRect.top) else 0f
+    val refSpan = if (targetRect != null) minOf(targetRect.width, targetRect.height).coerceAtLeast(42f) else 48f
+    val normTravel = ((dxPx + dyPx) / refSpan).coerceIn(0f, 1.0f)
+    val movingVertically = dyPx > dxPx * 1.15f
+
+    // Khi di chuyển dọc giữ nguyên tỷ lệ chuẩn để xê dịch êm thẳng lên/xuống; chỉ giãn nhẹ khi trượt ngang
+    val dropletStretchX by animateFloatAsState(
+        targetValue = if (movingVertically || !isAnimatingSwitch) {
+            1f
+        } else {
+            (1f + normTravel * 0.09f).coerceAtMost(1.09f)
+        },
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+        label = "droplet_sel_stretch_x"
+    )
+    val dropletSquishY by animateFloatAsState(
+        targetValue = if (movingVertically || !isAnimatingSwitch) {
+            1f
+        } else {
+            (1f - normTravel * 0.05f).coerceAtLeast(0.95f)
+        },
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+        label = "droplet_sel_squish_y"
+    )
+
     val scope = remember {
         LiquidDropletSelectionScope(
-            containerOriginProvider = { containerOrigin },
-            onRegisterBounds = { key, rect ->
-                val prev = itemBounds[key]
-                if (prev == null ||
-                    abs(prev.left - rect.left) > 0.5f ||
-                    abs(prev.top - rect.top) > 0.5f ||
-                    abs(prev.width - rect.width) > 0.5f ||
-                    abs(prev.height - rect.height) > 0.5f
-                ) {
-                    itemBounds[key] = rect
-                }
+            onRegisterChildCoords = { key, coords ->
+                registry.updateChild(key, coords)
             }
         )
     }
@@ -669,34 +732,24 @@ fun LiquidDropletSelectionContainer(
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    containerOrigin = coords.positionInRoot()
-                }
+                registry.updateContainer(coords)
             }
             .drawWithContent {
-                val hasDroplet = targetRect != null && animW > 4f && animH > 4f
-                val center = Offset(animX + animW / 2f, animY + animH / 2f)
-                val crPx = cornerRadius.toPx().coerceAtMost(minOf(animW, animH) / 2f).coerceAtLeast(1f)
+                val hasDroplet = hasSnapped && targetRect != null && curW > 4f && curH > 4f
+                val center = Offset(curX + curW / 2f, curY + curH / 2f)
+                val crPx = cornerRadius.toPx().coerceAtMost(minOf(curW, curH) / 2f).coerceAtLeast(1f)
                 val cr = CornerRadius(crPx, crPx)
                 val effectiveRimColor = if (isDark) {
-                    Color.White.copy(alpha = 0.48f)
+                    Color.White.copy(alpha = 0.44f)
                 } else {
-                    inkBorder.copy(alpha = 0.36f)
+                    inkBorder.copy(alpha = 0.24f)
                 }
 
-                // LỚP DƯỚI: Viên giọt nước kính lỏng trắng sữa đục trong suốt (y hệt NeoLiquidGlassDropletPill trên thanh Dock & Tab Thư viện)
+                // LỚP DƯỚI: Viên giọt nước kính lỏng trắng sữa đục trong suốt (không vẽ bóng đen vuông phía dưới)
                 if (hasDroplet) {
                     withTransform({
                         scale(scaleX = dropletStretchX, scaleY = dropletSquishY, pivot = center)
                     }) {
-                        val shadowOff = 1.2.dp.toPx()
-                        drawRoundRect(
-                            color = if (isDark) Color(0x4A000000) else hardShadow.copy(alpha = 0.22f),
-                            topLeft = Offset(animX + shadowOff, animY + shadowOff),
-                            size = Size(animW, animH),
-                            cornerRadius = cr
-                        )
-
                         // 1. Nền kính lỏng trắng sữa đục trong suốt (milky frosted translucent glass)
                         drawRoundRect(
                             brush = Brush.verticalGradient(
@@ -713,15 +766,15 @@ fun LiquidDropletSelectionContainer(
                                         Color(0xAED0DCEB)
                                     )
                                 },
-                                startY = animY,
-                                endY = animY + animH
+                                startY = curY,
+                                endY = curY + curH
                             ),
-                            topLeft = Offset(animX, animY),
-                            size = Size(animW, animH),
+                            topLeft = Offset(curX, curY),
+                            size = Size(curW, curH),
                             cornerRadius = cr
                         )
 
-                        // 2. Lớp tán xạ sương đục mát (giống hệt NeoLiquidGlassDropletPill)
+                        // 2. Lớp tán xạ sương đục mát
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = if (isDark) {
@@ -737,19 +790,19 @@ fun LiquidDropletSelectionContainer(
                                         glassTint.copy(alpha = 0.30f)
                                     )
                                 },
-                                startY = animY,
-                                endY = animY + animH
+                                startY = curY,
+                                endY = curY + curH
                             ),
-                            topLeft = Offset(animX, animY),
-                            size = Size(animW, animH),
+                            topLeft = Offset(curX, curY),
+                            size = Size(curW, curH),
                             cornerRadius = cr
                         )
 
                         // 3. Ánh sáng bóng nước specular trên đỉnh giọt nước
-                        val glossInsetX = (animW * 0.05f).coerceAtMost(8.dp.toPx())
+                        val glossInsetX = (curW * 0.05f).coerceAtMost(8.dp.toPx())
                         val glossInsetY = 1.4.dp.toPx()
-                        val glossHeight = (animH * 0.46f).coerceAtLeast(4.dp.toPx())
-                        val glossWidth = (animW - glossInsetX * 2f).coerceAtLeast(1f)
+                        val glossHeight = (curH * 0.46f).coerceAtLeast(4.dp.toPx())
+                        val glossWidth = (curW - glossInsetX * 2f).coerceAtLeast(1f)
                         val glossCr = minOf(glossHeight / 2f, (crPx - glossInsetY).coerceAtLeast(1f))
                         drawRoundRect(
                             brush = Brush.verticalGradient(
@@ -758,10 +811,10 @@ fun LiquidDropletSelectionContainer(
                                     Color.White.copy(alpha = if (isDark) 0.16f else 0.34f),
                                     Color.Transparent
                                 ),
-                                startY = animY + glossInsetY,
-                                endY = animY + glossInsetY + glossHeight
+                                startY = curY + glossInsetY,
+                                endY = curY + glossInsetY + glossHeight
                             ),
-                            topLeft = Offset(animX + glossInsetX, animY + glossInsetY),
+                            topLeft = Offset(curX + glossInsetX, curY + glossInsetY),
                             size = Size(glossWidth, glossHeight),
                             cornerRadius = CornerRadius(glossCr, glossCr)
                         )
@@ -775,21 +828,21 @@ fun LiquidDropletSelectionContainer(
                                     Color.White.copy(alpha = 0.16f),
                                     Color.White.copy(alpha = if (isDark) 0.42f else 0.72f)
                                 ),
-                                startY = animY,
-                                endY = animY + animH
+                                startY = curY,
+                                endY = curY + curH
                             ),
-                            topLeft = Offset(animX + rimStroke, animY + rimStroke),
-                            size = Size((animW - rimStroke * 2f).coerceAtLeast(1f), (animH - rimStroke * 2f).coerceAtLeast(1f)),
+                            topLeft = Offset(curX + rimStroke, curY + rimStroke),
+                            size = Size((curW - rimStroke * 2f).coerceAtLeast(1f), (curH - rimStroke * 2f).coerceAtLeast(1f)),
                             cornerRadius = CornerRadius((crPx - rimStroke).coerceAtLeast(1f), (crPx - rimStroke).coerceAtLeast(1f)),
                             style = Stroke(width = rimStroke)
                         )
 
-                        // 5. Viền ngoài mảnh sắc nét (y hệt Dock & Tab Thư viện)
-                        val outerStroke = 1.15.dp.toPx()
+                        // 5. Viền ngoài mảnh tinh gọn
+                        val outerStroke = 1.1.dp.toPx()
                         drawRoundRect(
                             color = effectiveRimColor,
-                            topLeft = Offset(animX + outerStroke / 2f, animY + outerStroke / 2f),
-                            size = Size((animW - outerStroke).coerceAtLeast(1f), (animH - outerStroke).coerceAtLeast(1f)),
+                            topLeft = Offset(curX + outerStroke / 2f, curY + outerStroke / 2f),
+                            size = Size((curW - outerStroke).coerceAtLeast(1f), (curH - outerStroke).coerceAtLeast(1f)),
                             cornerRadius = cr,
                             style = Stroke(width = outerStroke)
                         )
@@ -803,10 +856,10 @@ fun LiquidDropletSelectionContainer(
                     withTransform({
                         scale(scaleX = dropletStretchX, scaleY = dropletSquishY, pivot = center)
                     }) {
-                        val glossInsetX = (animW * 0.05f).coerceAtMost(8.dp.toPx())
+                        val glossInsetX = (curW * 0.05f).coerceAtMost(8.dp.toPx())
                         val glossInsetY = 1.4.dp.toPx()
-                        val glossHeight = (animH * 0.44f).coerceAtLeast(4.dp.toPx())
-                        val glossWidth = (animW - glossInsetX * 2f).coerceAtLeast(1f)
+                        val glossHeight = (curH * 0.44f).coerceAtLeast(4.dp.toPx())
+                        val glossWidth = (curW - glossInsetX * 2f).coerceAtLeast(1f)
                         val glossCr = minOf(glossHeight / 2f, (crPx - glossInsetY).coerceAtLeast(1f))
 
                         // Màng khúc xạ thủy tinh siêu trong
@@ -817,11 +870,11 @@ fun LiquidDropletSelectionContainer(
                                     glassTint.copy(alpha = if (isDark) 0.06f else 0.10f),
                                     Color.White.copy(alpha = if (isDark) 0.10f else 0.16f)
                                 ),
-                                startY = animY,
-                                endY = animY + animH
+                                startY = curY,
+                                endY = curY + curH
                             ),
-                            topLeft = Offset(animX, animY),
-                            size = Size(animW, animH),
+                            topLeft = Offset(curX, curY),
+                            size = Size(curW, curH),
                             cornerRadius = cr
                         )
 
@@ -833,15 +886,15 @@ fun LiquidDropletSelectionContainer(
                                     Color.White.copy(alpha = if (isDark) 0.08f else 0.16f),
                                     Color.Transparent
                                 ),
-                                startY = animY + glossInsetY,
-                                endY = animY + glossInsetY + glossHeight
+                                startY = curY + glossInsetY,
+                                endY = curY + glossInsetY + glossHeight
                             ),
-                            topLeft = Offset(animX + glossInsetX, animY + glossInsetY),
+                            topLeft = Offset(curX + glossInsetX, curY + glossInsetY),
                             size = Size(glossWidth, glossHeight),
                             cornerRadius = CornerRadius(glossCr, glossCr)
                         )
 
-                        // Viền phản xạ thủy tinh trắng bên trong + viền mực mảnh ngoài
+                        // Viền phản xạ thủy tinh trắng bên trong + viền mảnh ngoài
                         val innerStroke = 1.1.dp.toPx()
                         drawRoundRect(
                             brush = Brush.verticalGradient(
@@ -850,20 +903,20 @@ fun LiquidDropletSelectionContainer(
                                     Color.White.copy(alpha = 0.22f),
                                     Color.White.copy(alpha = if (isDark) 0.48f else 0.78f)
                                 ),
-                                startY = animY,
-                                endY = animY + animH
+                                startY = curY,
+                                endY = curY + curH
                             ),
-                            topLeft = Offset(animX + innerStroke, animY + innerStroke),
-                            size = Size((animW - innerStroke * 2f).coerceAtLeast(1f), (animH - innerStroke * 2f).coerceAtLeast(1f)),
+                            topLeft = Offset(curX + innerStroke, curY + innerStroke),
+                            size = Size((curW - innerStroke * 2f).coerceAtLeast(1f), (curH - innerStroke * 2f).coerceAtLeast(1f)),
                             cornerRadius = CornerRadius((crPx - innerStroke).coerceAtLeast(1f), (crPx - innerStroke).coerceAtLeast(1f)),
                             style = Stroke(width = innerStroke)
                         )
 
-                        val outerStroke = 1.25.dp.toPx()
+                        val outerStroke = 1.15.dp.toPx()
                         drawRoundRect(
                             color = effectiveRimColor,
-                            topLeft = Offset(animX + outerStroke / 2f, animY + outerStroke / 2f),
-                            size = Size((animW - outerStroke).coerceAtLeast(1f), (animH - outerStroke).coerceAtLeast(1f)),
+                            topLeft = Offset(curX + outerStroke / 2f, curY + outerStroke / 2f),
+                            size = Size((curW - outerStroke).coerceAtLeast(1f), (curH - outerStroke).coerceAtLeast(1f)),
                             cornerRadius = cr,
                             style = Stroke(width = outerStroke)
                         )

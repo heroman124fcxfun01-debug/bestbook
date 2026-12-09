@@ -134,6 +134,25 @@ fun FloatingVinylAudioDisc(
     modifier: Modifier = Modifier,
     discSize: Dp = 60.dp
 ) {
+    FloatingVinylAudioDisc(
+        isPlaying = playbackState.isPlaying,
+        title = playbackState.bookTitle.ifBlank { "Đang nghe sách" },
+        coverPath = coverPath,
+        onClick = onOpenAudioReaderClick,
+        modifier = modifier,
+        discSize = discSize
+    )
+}
+
+@Composable
+fun FloatingVinylAudioDisc(
+    isPlaying: Boolean,
+    title: String,
+    coverPath: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    discSize: Dp = 60.dp
+) {
     val hardShadow = neoHardShadowColor()
     val inkBorder = neoInkBorderColor()
 
@@ -161,8 +180,8 @@ fun FloatingVinylAudioDisc(
 
     // Quay đĩa than mượt mà liên tục (~33⅓ RPM) và dừng đúng góc hiện tại khi tạm dừng phát
     var rotationDegrees by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playbackState.isPlaying) {
-        if (!playbackState.isPlaying) return@LaunchedEffect
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
@@ -177,7 +196,7 @@ fun FloatingVinylAudioDisc(
 
     // Góc kim đọc đĩa than (hạ lên rãnh đĩa khi đang phát, nhấc nhẹ ra ngoài khi tạm dừng)
     val tonearmAngle by animateFloatAsState(
-        targetValue = if (playbackState.isPlaying) 0f else -18f,
+        targetValue = if (isPlaying) 0f else -18f,
         animationSpec = spring(
             dampingRatio = 0.72f,
             stiffness = Spring.StiffnessMediumLow
@@ -196,7 +215,7 @@ fun FloatingVinylAudioDisc(
         label = "vinyl_disc_press_scale"
     )
 
-    val bookTitle = playbackState.bookTitle.ifBlank { "Đang nghe sách" }
+    val bookTitle = title.ifBlank { "Đang nghe sách" }
     val initialChar = remember(bookTitle) {
         bookTitle.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "S"
     }
@@ -236,7 +255,7 @@ fun FloatingVinylAudioDisc(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true, color = Color(0xFFF5B82E)),
                 role = Role.Button,
-                onClick = onOpenAudioReaderClick
+                onClick = onClick
             )
             .testTag("background_audio_vinyl_button"),
         contentAlignment = Alignment.Center
@@ -351,7 +370,7 @@ fun FloatingVinylAudioDisc(
 
             // Viền ngoài nổi khối (ánh vàng ấm khi đang phát)
             drawCircle(
-                color = if (playbackState.isPlaying) Color(0xFFF5B82E) else inkBorder,
+                color = if (isPlaying) Color(0xFFF5B82E) else inkBorder,
                 radius = radius - 0.9.dp.toPx(),
                 center = center,
                 style = Stroke(width = 1.8.dp.toPx())

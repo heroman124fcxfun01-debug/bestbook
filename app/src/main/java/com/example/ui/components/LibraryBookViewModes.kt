@@ -2,12 +2,14 @@ package com.example.ui.components
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.ViewModule
@@ -117,6 +121,7 @@ import com.example.ui.theme.LibraryCoralSoft
 import com.example.ui.theme.LibraryCoralText
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NeoInkLight
+import kotlinx.coroutines.delay
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -564,9 +569,24 @@ fun LibraryBookGrid3ColumnView(
     onCleanBook: (LibraryBook) -> Unit,
     onExportBook: (LibraryBook) -> Unit,
     onAddToCollection: (LibraryBook) -> Unit,
-    onDeleteBook: (String) -> Unit
+    onDeleteBook: (String) -> Unit,
+    highlightedBookId: String? = null,
+    matchedBookIds: Set<String> = emptySet(),
+    searchJumpNonce: Int = 0
 ) {
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(highlightedBookId, searchJumpNonce, books) {
+        val targetId = highlightedBookId ?: return@LaunchedEffect
+        val targetIndex = books.indexOfFirst { it.id == targetId }
+        if (targetIndex >= 0) {
+            delay(85L)
+            gridState.animateScrollToItem(index = targetIndex, scrollOffset = 0)
+        }
+    }
+
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(3),
         modifier = Modifier
             .fillMaxSize()
@@ -577,6 +597,24 @@ fun LibraryBookGrid3ColumnView(
     ) {
         items(books, key = { it.id }) { book ->
             val isSelected = book.id in selectedBookIds
+            val isSearchActive = highlightedBookId != null
+            val isActiveMatch = highlightedBookId != null && book.id == highlightedBookId
+            val isSecondaryMatch = isSearchActive && !isActiveMatch && book.id in matchedBookIds
+            val matchScale by animateFloatAsState(
+                targetValue = if (isActiveMatch) 1.045f else 1f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f),
+                label = "grid3_search_match_scale"
+            )
+            val itemAlpha by animateFloatAsState(
+                targetValue = when {
+                    !isSearchActive -> 1f
+                    isActiveMatch -> 1f
+                    isSecondaryMatch -> 0.92f
+                    else -> 0.45f
+                },
+                animationSpec = tween(durationMillis = 220),
+                label = "grid3_search_match_alpha"
+            )
             var menuExpanded by remember { mutableStateOf(false) }
             var capturedOrigin by remember { mutableStateOf(TransformOrigin.Center) }
             val progressPercent = remember(book.lastChapterIndex, book.chapterCount, book.lastOpenedAtMillis) {
@@ -586,6 +624,11 @@ fun LibraryBookGrid3ColumnView(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = matchScale
+                        scaleY = matchScale
+                        alpha = itemAlpha
+                    }
                     .onGloballyPositioned { coords ->
                         val bounds = coords.boundsInRoot()
                         var rootNode = coords
@@ -600,6 +643,20 @@ fun LibraryBookGrid3ColumnView(
                         )
                     }
                     .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (isActiveMatch) {
+                            Modifier
+                                .background(IosOrange.copy(alpha = 0.14f))
+                                .border(2.2.dp, IosOrange, RoundedCornerShape(10.dp))
+                                .padding(3.dp)
+                        } else if (isSecondaryMatch) {
+                            Modifier
+                                .border(1.2.dp, IosOrange.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                .padding(2.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable {
                         if (isMultiSelectMode) onToggleSelect(book.id)
                         else onOpenBook(book, capturedOrigin)
@@ -738,13 +795,27 @@ fun LibraryBookGrid2ColumnView(
     onCleanBook: (LibraryBook) -> Unit,
     onExportBook: (LibraryBook) -> Unit,
     onAddToCollection: (LibraryBook) -> Unit,
-    onDeleteBook: (String) -> Unit
+    onDeleteBook: (String) -> Unit,
+    highlightedBookId: String? = null,
+    matchedBookIds: Set<String> = emptySet(),
+    searchJumpNonce: Int = 0
 ) {
     val isDark = LocalIsDarkTheme.current
     val ink = neoInkBorderColor()
     val hardShadow = neoHardShadowColor()
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(highlightedBookId, searchJumpNonce, books) {
+        val targetId = highlightedBookId ?: return@LaunchedEffect
+        val targetIndex = books.indexOfFirst { it.id == targetId }
+        if (targetIndex >= 0) {
+            delay(85L)
+            gridState.animateScrollToItem(index = targetIndex, scrollOffset = 0)
+        }
+    }
 
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(2),
         modifier = Modifier
             .fillMaxSize()
@@ -755,6 +826,24 @@ fun LibraryBookGrid2ColumnView(
     ) {
         items(books, key = { it.id }) { book ->
             val isSelected = book.id in selectedBookIds
+            val isSearchActive = highlightedBookId != null
+            val isActiveMatch = highlightedBookId != null && book.id == highlightedBookId
+            val isSecondaryMatch = isSearchActive && !isActiveMatch && book.id in matchedBookIds
+            val matchScale by animateFloatAsState(
+                targetValue = if (isActiveMatch) 1.035f else 1f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f),
+                label = "grid2_search_match_scale"
+            )
+            val itemAlpha by animateFloatAsState(
+                targetValue = when {
+                    !isSearchActive -> 1f
+                    isActiveMatch -> 1f
+                    isSecondaryMatch -> 0.92f
+                    else -> 0.45f
+                },
+                animationSpec = tween(durationMillis = 220),
+                label = "grid2_search_match_alpha"
+            )
             var menuExpanded by remember { mutableStateOf(false) }
             var capturedOrigin by remember { mutableStateOf(TransformOrigin.Center) }
             val progressPercent = remember(book.lastChapterIndex, book.chapterCount, book.lastOpenedAtMillis) {
@@ -769,15 +858,28 @@ fun LibraryBookGrid2ColumnView(
                 },
                 isPill = false,
                 cornerRadius = 14.dp,
-                shadowOffset = 3.dp,
+                shadowOffset = if (isActiveMatch) 4.dp else 3.dp,
                 pressDepth = 1.8.dp,
-                borderWidth = 1.5.dp,
-                containerColor = neoPaperSurfaceColor(),
-                borderColor = ink,
-                shadowColor = hardShadow,
+                borderWidth = if (isActiveMatch) 2.5.dp else 1.5.dp,
+                containerColor = if (isActiveMatch) {
+                    if (isDark) Color(0xFF2B2216) else Color(0xFFFFF8EE)
+                } else {
+                    neoPaperSurfaceColor()
+                },
+                borderColor = when {
+                    isActiveMatch -> IosOrange
+                    isSecondaryMatch -> IosOrange.copy(alpha = 0.65f)
+                    else -> ink
+                },
+                shadowColor = if (isActiveMatch) IosOrange.copy(alpha = 0.72f) else hardShadow,
                 contentAlignment = Alignment.TopCenter,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = matchScale
+                        scaleY = matchScale
+                        alpha = itemAlpha
+                    }
                     .onGloballyPositioned { coords ->
                         val bounds = coords.boundsInRoot()
                         var rootNode = coords
@@ -959,7 +1061,10 @@ fun LibraryBookshelf3DCarouselView(
     onAddToCollection: (LibraryBook) -> Unit,
     onDeleteBook: (String) -> Unit,
     showWarmBookshelfLamp: Boolean = false,
-    warmLampHeight: Dp = 152.dp
+    warmLampHeight: Dp = 152.dp,
+    highlightedBookId: String? = null,
+    matchedBookIds: Set<String> = emptySet(),
+    searchJumpNonce: Int = 0
 ) {
     if (books.isEmpty()) return
 
@@ -1212,6 +1317,55 @@ fun LibraryBookshelf3DCarouselView(
                 val firstStandingOffsetPx = with(density) { (coverW * 0.5f).toPx() + 28.dp.toPx() }
                 val standingSpinePitchPx = with(density) { 42.dp.toPx() }
 
+                // Khi tìm kiếm trong kệ sách 3D: các cuốn sách chạy lướt mượt dọc kệ đến đúng vị trí cuốn sách khớp
+                LaunchedEffect(highlightedBookId, searchJumpNonce, books) {
+                    val targetId = highlightedBookId ?: return@LaunchedEffect
+                    val targetIndex = books.indexOfFirst { it.id == targetId }
+                    if (targetIndex < 0) return@LaunchedEffect
+                    delay(85L)
+                    if (targetIndex == pagerState.currentPage && abs(pagerState.currentPageOffsetFraction) < 0.01f) {
+                        return@LaunchedEffect
+                    }
+                    val layoutStepPx = (pagerState.layoutInfo.pageSize + pagerState.layoutInfo.pageSpacing).toFloat()
+                    val stepPx = if (layoutStepPx > 1f) layoutStepPx else slotPitchPx
+                    val currentPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                    val rawDistance = abs(targetIndex - currentPos)
+
+                    // Nếu khoảng cách quá xa (> 12 cuốn), nhảy đến gần cách 8 cuốn rồi lướt mượt 8 cuốn cuối qua kệ
+                    if (rawDistance > 12f) {
+                        val stagingPage = if (targetIndex > pagerState.currentPage) {
+                            (targetIndex - 8).coerceAtLeast(0)
+                        } else {
+                            (targetIndex + 8).coerceAtMost(books.lastIndex)
+                        }
+                        pagerState.scrollToPage(stagingPage)
+                    }
+
+                    val adjustedPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                    val pageDelta = targetIndex - adjustedPos
+                    val glidePages = abs(pageDelta)
+                    if (glidePages > 0.01f) {
+                        val durationMs = (420 + (glidePages * 90f).toInt()).coerceIn(420, 1120)
+                        pagerState.animateScrollBy(
+                            value = pageDelta * stepPx,
+                            animationSpec = tween(
+                                durationMillis = durationMs,
+                                easing = FastOutSlowInEasing
+                            )
+                        )
+                    }
+                    // Căn chỉnh chính xác tuyệt đối vào tâm sách mục tiêu
+                    if (pagerState.currentPage != targetIndex || abs(pagerState.currentPageOffsetFraction) > 0.005f) {
+                        pagerState.animateScrollToPage(
+                            page = targetIndex,
+                            animationSpec = spring(
+                                dampingRatio = 0.88f,
+                                stiffness = 360f
+                            )
+                        )
+                    }
+                }
+
                 HorizontalPager(
                     state = pagerState,
                     pageSize = PageSize.Fixed(coverW),
@@ -1444,6 +1598,24 @@ fun LibraryBookshelf3DCarouselView(
                                     shadeAlpha = (standProgress * 0.28f).coerceIn(0f, 0.34f),
                                     modifier = Modifier.fillMaxSize()
                                 )
+
+                                val isActiveSearchMatch = highlightedBookId != null && book.id == highlightedBookId
+                                if (isActiveSearchMatch && absOffset < 0.45f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .border(
+                                                width = 2.8.dp,
+                                                color = IosOrange,
+                                                shape = RoundedCornerShape(
+                                                    topStart = 2.dp,
+                                                    bottomStart = 2.dp,
+                                                    topEnd = 10.dp,
+                                                    bottomEnd = 10.dp
+                                                )
+                                            )
+                                    )
+                                }
 
                                 // Multi-select check indicator or Completed green checkmark top-right
                                 if (isMultiSelectMode) {

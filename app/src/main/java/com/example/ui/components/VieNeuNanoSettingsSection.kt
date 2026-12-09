@@ -260,23 +260,21 @@ fun VieNeuNanoSettingsSection(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (showVoiceCloning) {
-                        "VieNeu-TTS v3 Turbo (AI 48 kHz)"
+                        "VieNeu V3 Turbo"
                     } else {
                         "Thư viện giọng"
                     },
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk
                 )
-                Text(
-                    text = if (showVoiceCloning) {
-                        "MOSS Codec 48 kHz • Prefetch mượt & mát máy • Nhân bản giọng 3–8 giây"
-                    } else {
-                        "Tạo giọng ở Studio"
-                    },
-                    fontSize = 10.sp,
-                    color = secondaryInk
-                )
+                if (!showVoiceCloning) {
+                    Text(
+                        text = "Tạo giọng ở Studio",
+                        fontSize = 10.sp,
+                        color = secondaryInk
+                    )
+                }
             }
         }
 

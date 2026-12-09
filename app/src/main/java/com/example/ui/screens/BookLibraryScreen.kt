@@ -46,6 +46,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import android.content.Context
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -72,6 +74,8 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
@@ -97,6 +101,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,9 +123,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -266,6 +273,18 @@ fun BookLibraryScreen(
     onSeekAudiobookBy: (Long) -> Unit = {},
     onSetAudiobookSpeed: (Float) -> Unit = {},
     onRenameAudiobook: (id: String, newTitle: String) -> Unit = { _, _ -> },
+    onSaveAudiobookEdit: (
+        id: String,
+        title: String,
+        author: String,
+        genre: String,
+        template: BookCoverTemplate?,
+        customCoverUri: Uri?,
+        coverAccentColor: Int?,
+        readingStatus: BookReadingStatus
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onResetAudiobookProgress: (String) -> Unit = {},
+    onExportAudiobook: (ExternalAudiobookItem) -> Unit = {},
     onDeleteAudiobook: (String) -> Unit = {},
     bookActionState: LibraryBookActionState = LibraryBookActionState.Idle,
     pickedEditCoverUri: Uri? = null,
@@ -300,6 +319,7 @@ fun BookLibraryScreen(
         context.getSharedPreferences("library_ui_prefs", Context.MODE_PRIVATE)
     }
 
+    val keyboardController = LocalSoftwareKeyboardController.current
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(LibraryFilterMode.BOOKS) }
     var sortOption by remember { mutableStateOf(LibrarySortOption.RECENT) }
@@ -309,6 +329,14 @@ fun BookLibraryScreen(
             LibraryViewMode.fromStorageKey(libraryUiPrefs.getString("library_view_mode", null))
         )
     }
+
+    val isGlideSearchMode = viewMode == LibraryViewMode.GRID_3_COL ||
+        viewMode == LibraryViewMode.GRID_2_COL ||
+        viewMode == LibraryViewMode.BOOKSHELF_3D
+    var mainSearchMatchIndex by remember { mutableIntStateOf(0) }
+    var mainSearchJumpNonce by remember { mutableIntStateOf(0) }
+    var collectionSearchMatchIndex by remember { mutableIntStateOf(0) }
+    var collectionSearchJumpNonce by remember { mutableIntStateOf(0) }
 
     var openedCollectionId by remember { mutableStateOf<String?>(null) }
     var drillDownGroup by remember { mutableStateOf<LibraryGroupDrillDown?>(null) }
@@ -377,37 +405,95 @@ fun BookLibraryScreen(
         }
     }
 
-    // Filtered + Sorted list of books
-    val processedBooks = remember(books, searchQuery, sortOption, statusFilter) {
-        val query = searchQuery.trim().lowercase()
-        val filtered = books.filter { book ->
-            val matchesQuery = query.isEmpty() ||
-                book.title.lowercase().contains(query) ||
-                book.author.lowercase().contains(query) ||
-                book.genre.lowercase().contains(query) ||
-                book.sourceType.lowercase().contains(query)
+    // Status-filtered + Sorted full book list (giữ nguyên toàn bộ sách trên lưới bìa & kệ 3D để lướt mượt tới sách tìm kiếm)
+    val sortedStatusBooks = remember(books, sortOption, statusFilter) {
+        val statusFiltered = books.filter { book ->
             val pct = computeBookProgressPercent(book)
-            val matchesStatus = when (statusFilter) {
+            when (statusFilter) {
                 LibraryReadStatusFilter.ALL -> true
                 LibraryReadStatusFilter.READING -> book.readingStatus == BookReadingStatus.READING && pct in 1..99
                 LibraryReadStatusFilter.UNREAD -> book.readingStatus != BookReadingStatus.COMPLETED && pct == 0
                 LibraryReadStatusFilter.COMPLETED -> book.readingStatus == BookReadingStatus.COMPLETED || pct >= 100
             }
-            matchesQuery && matchesStatus
         }
 
         when (sortOption) {
-            LibrarySortOption.RECENT -> filtered.sortedWith(
+            LibrarySortOption.RECENT -> statusFiltered.sortedWith(
                 compareByDescending<LibraryBook> { it.lastOpenedAtMillis }
                     .thenByDescending { it.addedAtMillis }
             )
-            LibrarySortOption.NEWEST -> LibraryManager.sortAllBooks(filtered)
-            LibrarySortOption.TITLE_AZ -> filtered.sortedBy { it.title.lowercase() }
-            LibrarySortOption.AUTHOR_AZ -> filtered.sortedBy {
+            LibrarySortOption.NEWEST -> LibraryManager.sortAllBooks(statusFiltered)
+            LibrarySortOption.TITLE_AZ -> statusFiltered.sortedBy { it.title.lowercase() }
+            LibrarySortOption.AUTHOR_AZ -> statusFiltered.sortedBy {
                 it.author.ifBlank { "zzz" }.lowercase()
             }
-            LibrarySortOption.PROGRESS_DESC -> filtered.sortedByDescending { computeBookProgressPercent(it) }
+            LibrarySortOption.PROGRESS_DESC -> statusFiltered.sortedByDescending { computeBookProgressPercent(it) }
         }
+    }
+
+    val normalizedMainQuery = remember(searchQuery) {
+        normalizeCollectionSearchQuery(searchQuery)
+    }
+    val mainSearchMatches = remember(sortedStatusBooks, normalizedMainQuery) {
+        if (normalizedMainQuery.isEmpty()) {
+            emptyList()
+        } else {
+            sortedStatusBooks.filter { matchesLibraryBookSearch(it, normalizedMainQuery) }
+        }
+    }
+    LaunchedEffect(normalizedMainQuery, mainSearchMatches) {
+        mainSearchMatchIndex = 0
+        if (normalizedMainQuery.isNotEmpty() && mainSearchMatches.isNotEmpty()) {
+            mainSearchJumpNonce++
+        }
+    }
+    val activeMainMatchBookId = if (normalizedMainQuery.isNotEmpty() && mainSearchMatches.isNotEmpty()) {
+        mainSearchMatches[mainSearchMatchIndex.coerceIn(0, mainSearchMatches.lastIndex)].id
+    } else {
+        null
+    }
+    val mainMatchedBookIds = remember(mainSearchMatches) {
+        mainSearchMatches.map { it.id }.toSet()
+    }
+
+    // Filtered + Sorted list of books (dùng cho chế độ Danh sách, Tác giả, Định dạng)
+    val processedBooks = remember(sortedStatusBooks, normalizedMainQuery) {
+        if (normalizedMainQuery.isEmpty()) {
+            sortedStatusBooks
+        } else {
+            sortedStatusBooks.filter { matchesLibraryBookSearch(it, normalizedMainQuery) }
+        }
+    }
+
+    // Search match tracking cho Bộ sưu tập đang mở (hỗ trợ lướt tới sách trên lưới bìa & kệ 3D)
+    val activeCollectionBooks = remember(books, activeCollection?.bookIds) {
+        val ids = activeCollection?.bookIds ?: return@remember emptyList()
+        val map = books.associateBy { it.id }
+        ids.mapNotNull { map[it] }
+    }
+    val normalizedCollectionQuery = remember(collectionSearchQuery) {
+        normalizeCollectionSearchQuery(collectionSearchQuery)
+    }
+    val collectionSearchMatches = remember(activeCollectionBooks, normalizedCollectionQuery) {
+        if (normalizedCollectionQuery.isEmpty()) {
+            emptyList()
+        } else {
+            activeCollectionBooks.filter { matchesLibraryBookSearch(it, normalizedCollectionQuery) }
+        }
+    }
+    LaunchedEffect(activeCollection?.id, normalizedCollectionQuery, collectionSearchMatches) {
+        collectionSearchMatchIndex = 0
+        if (normalizedCollectionQuery.isNotEmpty() && collectionSearchMatches.isNotEmpty()) {
+            collectionSearchJumpNonce++
+        }
+    }
+    val activeCollectionMatchBookId = if (normalizedCollectionQuery.isNotEmpty() && collectionSearchMatches.isNotEmpty()) {
+        collectionSearchMatches[collectionSearchMatchIndex.coerceIn(0, collectionSearchMatches.lastIndex)].id
+    } else {
+        null
+    }
+    val collectionMatchedBookIds = remember(collectionSearchMatches) {
+        collectionSearchMatches.map { it.id }.toSet()
     }
 
     Box(
@@ -607,6 +693,15 @@ fun BookLibraryScreen(
                                         value = collectionSearchQuery,
                                         onValueChange = { collectionSearchQuery = it },
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(
+                                            onSearch = {
+                                                keyboardController?.hide()
+                                                if (collectionSearchMatches.isNotEmpty()) {
+                                                    collectionSearchJumpNonce++
+                                                }
+                                            }
+                                        ),
                                         textStyle = TextStyle(
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -615,6 +710,26 @@ fun BookLibraryScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("collection_detail_search_input")
+                                    )
+                                }
+                                if (isGlideSearchMode && collectionSearchQuery.isNotBlank()) {
+                                    LibrarySearchMatchNavigator(
+                                        matchCount = collectionSearchMatches.size,
+                                        currentMatchIndex = collectionSearchMatchIndex,
+                                        onPrev = {
+                                            if (collectionSearchMatches.isNotEmpty()) {
+                                                collectionSearchMatchIndex =
+                                                    (collectionSearchMatchIndex - 1 + collectionSearchMatches.size) % collectionSearchMatches.size
+                                                collectionSearchJumpNonce++
+                                            }
+                                        },
+                                        onNext = {
+                                            if (collectionSearchMatches.isNotEmpty()) {
+                                                collectionSearchMatchIndex =
+                                                    (collectionSearchMatchIndex + 1) % collectionSearchMatches.size
+                                                collectionSearchJumpNonce++
+                                            }
+                                        }
                                     )
                                 }
                                 if (collectionSearchQuery.isNotEmpty()) {
@@ -967,6 +1082,15 @@ fun BookLibraryScreen(
                                     value = searchQuery,
                                     onValueChange = { searchQuery = it },
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            keyboardController?.hide()
+                                            if (mainSearchMatches.isNotEmpty()) {
+                                                mainSearchJumpNonce++
+                                            }
+                                        }
+                                    ),
                                     textStyle = TextStyle(
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -976,6 +1100,27 @@ fun BookLibraryScreen(
                                         .fillMaxWidth()
                                         .testTag("library_search_input")
                                 )
+                            }
+                            if (isGlideSearchMode && activeFilter == LibraryFilterMode.BOOKS && searchQuery.isNotBlank()) {
+                                LibrarySearchMatchNavigator(
+                                    matchCount = mainSearchMatches.size,
+                                    currentMatchIndex = mainSearchMatchIndex,
+                                    onPrev = {
+                                        if (mainSearchMatches.isNotEmpty()) {
+                                            mainSearchMatchIndex =
+                                                (mainSearchMatchIndex - 1 + mainSearchMatches.size) % mainSearchMatches.size
+                                            mainSearchJumpNonce++
+                                        }
+                                    },
+                                    onNext = {
+                                        if (mainSearchMatches.isNotEmpty()) {
+                                            mainSearchMatchIndex =
+                                                (mainSearchMatchIndex + 1) % mainSearchMatches.size
+                                            mainSearchJumpNonce++
+                                        }
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
                             }
                             if (searchQuery.isNotEmpty()) {
                                 Box(
@@ -1202,7 +1347,7 @@ fun BookLibraryScreen(
                                     actionLabel = "+ Thêm sách",
                                     onActionClick = { pickerTargetCollection = currentActiveCollection }
                                 )
-                            } else if (filteredCollectionBooks.isEmpty()) {
+                            } else if (!isGlideSearchMode && filteredCollectionBooks.isEmpty()) {
                                 LibraryEmptyStateCard(
                                     icon = Icons.Rounded.Search,
                                     title = "Không tìm thấy sách phù hợp",
@@ -1211,9 +1356,10 @@ fun BookLibraryScreen(
                                     onActionClick = { collectionSearchQuery = "" }
                                 )
                             } else {
+                                val displayedCollectionBooks = if (isGlideSearchMode) booksInCollection else filteredCollectionBooks
                                 LibraryBooksDisplaySwitch(
                                     viewMode = viewMode,
-                                    books = filteredCollectionBooks,
+                                    books = displayedCollectionBooks,
                                     isMultiSelectMode = isMultiSelectMode,
                                     selectedBookIds = selectedBookIds,
                                     dividerColor = dividerColor,
@@ -1241,7 +1387,10 @@ fun BookLibraryScreen(
                                         onSetCollectionBooks(currentActiveCollection.id, remaining)
                                     },
                                     showWarmBookshelfLamp = true,
-                                    warmLampHeight = if (isCollectionSearchOpen) 106.dp else 152.dp
+                                    warmLampHeight = if (isCollectionSearchOpen) 106.dp else 152.dp,
+                                    highlightedBookId = if (isGlideSearchMode) activeCollectionMatchBookId else null,
+                                    matchedBookIds = if (isGlideSearchMode) collectionMatchedBookIds else emptySet(),
+                                    searchJumpNonce = collectionSearchJumpNonce
                                 )
                             }
                         }
@@ -1312,18 +1461,19 @@ fun BookLibraryScreen(
                         }
 
                         viewKey.filter == LibraryFilterMode.BOOKS -> {
-                            if (processedBooks.isEmpty()) {
+                            val displayedMainBooks = if (isGlideSearchMode) sortedStatusBooks else processedBooks
+                            if (displayedMainBooks.isEmpty()) {
                                 LibraryEmptyStateCard(
                                     icon = Icons.Rounded.AutoStories,
-                                    title = if (searchQuery.isNotBlank()) "Không tìm thấy sách phù hợp" else "Thư viện sách trống",
-                                    subtitle = if (searchQuery.isNotBlank()) {
+                                    title = if (!isGlideSearchMode && searchQuery.isNotBlank()) "Không tìm thấy sách phù hợp" else "Thư viện sách trống",
+                                    subtitle = if (!isGlideSearchMode && searchQuery.isNotBlank()) {
                                         "Thử nhập từ khóa khác hoặc xóa bộ lọc tìm kiếm."
                                     } else {
                                         "Bấm dấu + ở góc trên bên phải để thêm sách EPUB hoặc PDF đọc hoàn toàn ngoại tuyến."
                                     },
-                                    actionLabel = if (searchQuery.isNotBlank()) "Xóa tìm kiếm" else "+ Nhập sách",
+                                    actionLabel = if (!isGlideSearchMode && searchQuery.isNotBlank()) "Xóa tìm kiếm" else "+ Nhập sách",
                                     onActionClick = {
-                                        if (searchQuery.isNotBlank()) {
+                                        if (!isGlideSearchMode && searchQuery.isNotBlank()) {
                                             searchQuery = ""
                                         } else {
                                             onImportBookClick()
@@ -1333,7 +1483,7 @@ fun BookLibraryScreen(
                             } else {
                                 LibraryBooksDisplaySwitch(
                                     viewMode = viewMode,
-                                    books = processedBooks,
+                                    books = displayedMainBooks,
                                     isMultiSelectMode = isMultiSelectMode,
                                     selectedBookIds = selectedBookIds,
                                     dividerColor = dividerColor,
@@ -1353,7 +1503,10 @@ fun BookLibraryScreen(
                                     onCleanBook = onCleanBookInPlace,
                                     onExportBook = onExportBook,
                                     onAddToCollection = { assignCollectionBooks = listOf(it) },
-                                    onDeleteBook = onDeleteBook
+                                    onDeleteBook = onDeleteBook,
+                                    highlightedBookId = if (isGlideSearchMode) activeMainMatchBookId else null,
+                                    matchedBookIds = if (isGlideSearchMode) mainMatchedBookIds else emptySet(),
+                                    searchJumpNonce = mainSearchJumpNonce
                                 )
                             }
                         }
@@ -1437,12 +1590,14 @@ fun BookLibraryScreen(
                                 searchQuery = searchQuery,
                                 isImporting = isImportingAudiobook,
                                 playbackState = externalAudiobookState,
+                                pickedEditCoverUri = pickedEditCoverUri,
+                                onPickEditCoverFromGallery = onPickEditCoverFromGallery,
+                                onClearPickedEditCoverUri = onClearPickedEditCoverUri,
                                 onImportAudiobooksClick = onImportAudiobooksClick,
                                 onPlayOrToggle = onPlayOrToggleAudiobook,
-                                onStopPlayback = onStopAudiobook,
-                                onSeekBy = onSeekAudiobookBy,
-                                onSetSpeed = onSetAudiobookSpeed,
-                                onRenameAudiobook = onRenameAudiobook,
+                                onSaveAudiobookEdit = onSaveAudiobookEdit,
+                                onResetAudiobookProgress = onResetAudiobookProgress,
+                                onExportAudiobook = onExportAudiobook,
                                 onDeleteAudiobook = onDeleteAudiobook
                             )
                         }
@@ -2295,7 +2450,10 @@ private fun LibraryBooksDisplaySwitch(
     onAddToCollection: (LibraryBook) -> Unit,
     onDeleteBook: (String) -> Unit,
     showWarmBookshelfLamp: Boolean = false,
-    warmLampHeight: Dp = 152.dp
+    warmLampHeight: Dp = 152.dp,
+    highlightedBookId: String? = null,
+    matchedBookIds: Set<String> = emptySet(),
+    searchJumpNonce: Int = 0
 ) {
     AnimatedContent(
         targetState = viewMode,
@@ -2334,7 +2492,10 @@ private fun LibraryBooksDisplaySwitch(
                 onCleanBook = onCleanBook,
                 onExportBook = onExportBook,
                 onAddToCollection = onAddToCollection,
-                onDeleteBook = onDeleteBook
+                onDeleteBook = onDeleteBook,
+                highlightedBookId = highlightedBookId,
+                matchedBookIds = matchedBookIds,
+                searchJumpNonce = searchJumpNonce
             )
 
             LibraryViewMode.GRID_2_COL -> LibraryBookGrid2ColumnView(
@@ -2349,7 +2510,10 @@ private fun LibraryBooksDisplaySwitch(
                 onCleanBook = onCleanBook,
                 onExportBook = onExportBook,
                 onAddToCollection = onAddToCollection,
-                onDeleteBook = onDeleteBook
+                onDeleteBook = onDeleteBook,
+                highlightedBookId = highlightedBookId,
+                matchedBookIds = matchedBookIds,
+                searchJumpNonce = searchJumpNonce
             )
 
             LibraryViewMode.BOOKSHELF_3D -> LibraryBookshelf3DCarouselView(
@@ -2366,7 +2530,10 @@ private fun LibraryBooksDisplaySwitch(
                 onAddToCollection = onAddToCollection,
                 onDeleteBook = onDeleteBook,
                 showWarmBookshelfLamp = showWarmBookshelfLamp,
-                warmLampHeight = warmLampHeight
+                warmLampHeight = warmLampHeight,
+                highlightedBookId = highlightedBookId,
+                matchedBookIds = matchedBookIds,
+                searchJumpNonce = searchJumpNonce
             )
         }
     }
@@ -3771,6 +3938,73 @@ private fun LibraryMultiVersionCleanupContent(
             }
         }
     }
+}
+
+@Composable
+private fun LibrarySearchMatchNavigator(
+    matchCount: Int,
+    currentMatchIndex: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier.testTag("library_search_match_navigator")
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (matchCount > 0) IosOrange.copy(alpha = 0.22f) else LibraryCoralSoft
+        ) {
+            Text(
+                text = if (matchCount > 0) "${(currentMatchIndex + 1).coerceAtMost(matchCount)}/$matchCount" else "0",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (matchCount > 0) MaterialTheme.colorScheme.onSurface else LibraryCoralText,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        if (matchCount > 1) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onPrev)
+                    .testTag("library_search_match_prev"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "Kết quả trước",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onNext)
+                    .testTag("library_search_match_next"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Kết quả tiếp",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun matchesLibraryBookSearch(book: LibraryBook, normalizedQuery: String): Boolean {
+    if (normalizedQuery.isEmpty()) return true
+    return normalizeCollectionSearchQuery(book.title).contains(normalizedQuery) ||
+        normalizeCollectionSearchQuery(book.author).contains(normalizedQuery) ||
+        normalizeCollectionSearchQuery(book.genre).contains(normalizedQuery) ||
+        normalizeCollectionSearchQuery(book.sourceType).contains(normalizedQuery)
 }
 
 private fun normalizeCollectionSearchQuery(raw: String): String {

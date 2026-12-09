@@ -1328,7 +1328,7 @@ private fun GeneralStepperRow(
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             GeneralStepperButton(
                 label = "−",
@@ -1339,12 +1339,24 @@ private fun GeneralStepperRow(
                 testTag = decreaseTag,
                 onClick = onDecrease
             )
-            Text(
-                text = valueText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = accentBlue
-            )
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 52.dp)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(itemBg)
+                    .border(1.2.dp, borderCol.copy(alpha = 0.72f), RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = valueText,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ink,
+                    maxLines = 1
+                )
+            }
             GeneralStepperButton(
                 label = "+",
                 enabled = canIncrease,

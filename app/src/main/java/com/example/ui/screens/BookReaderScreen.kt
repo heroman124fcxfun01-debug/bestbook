@@ -5835,26 +5835,36 @@ private fun PopoverStepperRow(
                 borderColor = inkBorder,
                 shadowColor = hardShadow,
                 modifier = Modifier
-                    .size(31.dp)
+                    .size(30.dp)
                     .testTag(decreaseTag)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Remove,
                     contentDescription = "Giảm $label",
                     tint = if (canDecrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
 
-            Text(
-                text = valueText,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = primaryInk,
-                modifier = Modifier.widthIn(min = 42.dp),
-                textAlign = TextAlign.Center,
-                maxLines = 1
-            )
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 50.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(trayBg)
+                    .border(1.2.dp, inkBorder, RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = valueText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryInk,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            }
 
             NeoBrutalistPressBox(
                 onClick = onIncrease,
@@ -5867,14 +5877,14 @@ private fun PopoverStepperRow(
                 borderColor = inkBorder,
                 shadowColor = hardShadow,
                 modifier = Modifier
-                    .size(31.dp)
+                    .size(30.dp)
                     .testTag(increaseTag)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "Tăng $label",
                     tint = if (canIncrease) primaryInk else secondaryInk.copy(alpha = 0.4f),
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }
@@ -5951,11 +5961,12 @@ private fun PopoverSliderStepperControl(
 
                 Box(
                     modifier = Modifier
-                        .widthIn(min = 44.dp)
+                        .widthIn(min = 50.dp)
+                        .height(28.dp)
                         .clip(RoundedCornerShape(50))
                         .background(trayBg)
                         .border(1.2.dp, inkBorder, RoundedCornerShape(50))
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                        .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

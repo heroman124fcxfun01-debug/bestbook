@@ -2622,6 +2622,188 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         libraryManager.saveWdeWebReaderPreferences(updated)
     }
 
+    fun selectWdeWebFontWeight(weight: ReaderFontWeight) {
+        val updated = _wdeWebReaderPrefs.value.copy(fontWeight = weight)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun selectWdeWebScrollDirection(direction: ReaderScrollDirection) {
+        val updated = _wdeWebReaderPrefs.value.copy(scrollDirection = direction)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun selectWdeWebHorizontalPageEffect(effect: HorizontalPageEffect) {
+        val updated = _wdeWebReaderPrefs.value.copy(horizontalPageEffect = effect)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun setWdeWebPageTurnSpeed(speed: Float) {
+        val clamped = LibraryManager.snapFloatStep(
+            value = speed,
+            step = 0.1f,
+            min = LibraryManager.MIN_PAGE_TURN_SPEED,
+            max = LibraryManager.MAX_PAGE_TURN_SPEED
+        )
+        val updated = _wdeWebReaderPrefs.value.copy(pageTurnSpeed = clamped)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun resetWdeWebPageTurnSpeed() {
+        val updated = _wdeWebReaderPrefs.value.copy(pageTurnSpeed = LibraryManager.DEFAULT_PAGE_TURN_SPEED)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun adjustWdeWebPageMargin(deltaDp: Float) {
+        val next = (_wdeWebReaderPrefs.value.pageMarginDp + deltaDp)
+            .coerceIn(LibraryManager.MIN_PAGE_MARGIN_DP, LibraryManager.MAX_PAGE_MARGIN_DP)
+        val updated = _wdeWebReaderPrefs.value.copy(pageMarginDp = next)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun setWdeWebTopMarginDp(valueDp: Float) {
+        val snapped = LibraryManager.snapFloatStep(
+            value = valueDp,
+            min = LibraryManager.MIN_TOP_MARGIN_DP,
+            max = LibraryManager.MAX_TOP_MARGIN_DP,
+            step = LibraryManager.STEP_TOP_MARGIN_DP
+        )
+        if (_wdeWebReaderPrefs.value.topMarginDp == snapped) return
+        val updated = _wdeWebReaderPrefs.value.copy(topMarginDp = snapped)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun adjustWdeWebTopMarginDp(deltaDp: Float) {
+        setWdeWebTopMarginDp(_wdeWebReaderPrefs.value.topMarginDp + deltaDp)
+    }
+
+    fun setWdeWebBottomMarginDp(valueDp: Float) {
+        val snapped = LibraryManager.snapFloatStep(
+            value = valueDp,
+            min = LibraryManager.MIN_BOTTOM_MARGIN_DP,
+            max = LibraryManager.MAX_BOTTOM_MARGIN_DP,
+            step = LibraryManager.STEP_BOTTOM_MARGIN_DP
+        )
+        if (_wdeWebReaderPrefs.value.bottomMarginDp == snapped) return
+        val updated = _wdeWebReaderPrefs.value.copy(bottomMarginDp = snapped)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun adjustWdeWebBottomMarginDp(deltaDp: Float) {
+        setWdeWebBottomMarginDp(_wdeWebReaderPrefs.value.bottomMarginDp + deltaDp)
+    }
+
+    fun adjustWdeWebLineHeightMultiplier(delta: Float) {
+        val raw = _wdeWebReaderPrefs.value.lineHeightMultiplier + delta
+        val rounded = (raw * 10f).roundToInt() / 10f
+        val next = rounded.coerceIn(
+            LibraryManager.MIN_LINE_HEIGHT_MULT,
+            LibraryManager.MAX_LINE_HEIGHT_MULT
+        )
+        val updated = _wdeWebReaderPrefs.value.copy(lineHeightMultiplier = next)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun setWdeWebParagraphSpacingDp(valueDp: Float) {
+        val snapped = LibraryManager.snapFloatStep(
+            value = valueDp,
+            min = LibraryManager.MIN_PARAGRAPH_SPACING_DP,
+            max = LibraryManager.MAX_PARAGRAPH_SPACING_DP,
+            step = LibraryManager.STEP_PARAGRAPH_SPACING_DP
+        )
+        if (_wdeWebReaderPrefs.value.paragraphSpacingDp == snapped) return
+        val updated = _wdeWebReaderPrefs.value.copy(paragraphSpacingDp = snapped)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun adjustWdeWebParagraphSpacingDp(deltaDp: Float) {
+        setWdeWebParagraphSpacingDp(_wdeWebReaderPrefs.value.paragraphSpacingDp + deltaDp)
+    }
+
+    fun adjustWdeWebLetterSpacing(deltaSp: Float) {
+        val raw = _wdeWebReaderPrefs.value.letterSpacingSp + deltaSp
+        val rounded = (raw * 4f).roundToInt() / 4f
+        val next = rounded.coerceIn(
+            LibraryManager.MIN_LETTER_SPACING_SP,
+            LibraryManager.MAX_LETTER_SPACING_SP
+        )
+        val updated = _wdeWebReaderPrefs.value.copy(letterSpacingSp = next)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun importWdeCustomReaderBackground(uri: Uri, sourceContext: android.content.Context? = null) {
+        viewModelScope.launch {
+            val result = libraryManager.importCustomReaderBackgroundFromUri(
+                context = sourceContext ?: getApplication(),
+                uri = uri,
+                targetFileName = LibraryManager.WDE_CUSTOM_READER_BG_FILE_NAME
+            )
+            result.onSuccess { (savedPath, updatedAt) ->
+                com.example.ui.components.ReaderPaperTextureCache.clearCustomBackgroundCache()
+                val updated = _wdeWebReaderPrefs.value.copy(
+                    paperTheme = ReaderPaperTheme.CUSTOM_IMAGE,
+                    customPaperBgPath = savedPath,
+                    customPaperBgUpdatedAt = updatedAt
+                )
+                _wdeWebReaderPrefs.value = updated
+                libraryManager.saveWdeWebReaderPreferences(updated)
+                _statusMessage.value = "Đã áp dụng Ảnh nền đọc web WDE"
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Không thể nhập ảnh nền đọc web."
+            }
+        }
+    }
+
+    fun clearWdeCustomReaderBackground() {
+        val current = _wdeWebReaderPrefs.value
+        val oldPath = current.customPaperBgPath
+        com.example.ui.components.ReaderPaperTextureCache.clearCustomBackgroundCache()
+        viewModelScope.launch(Dispatchers.IO) {
+            libraryManager.deleteWdeCustomReaderBackgroundFile(oldPath)
+        }
+        val nextTheme = if (current.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE) {
+            ReaderPaperTheme.CLASSIC_SAMPLE
+        } else {
+            current.paperTheme
+        }
+        val updated = current.copy(
+            paperTheme = nextTheme,
+            customPaperBgPath = null,
+            customPaperBgUpdatedAt = 0L
+        )
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+        _statusMessage.value = "Đã xóa ảnh nền đọc web WDE"
+    }
+
+    fun setWdeCustomPaperBgOverlayAlpha(alpha: Float) {
+        val snapped = ((alpha.coerceIn(
+            LibraryManager.MIN_CUSTOM_BG_OVERLAY_ALPHA,
+            LibraryManager.MAX_CUSTOM_BG_OVERLAY_ALPHA
+        ) * 100f).roundToInt() / 100f)
+        if (_wdeWebReaderPrefs.value.customPaperBgOverlayAlpha == snapped) return
+        val updated = _wdeWebReaderPrefs.value.copy(customPaperBgOverlayAlpha = snapped)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun setWdeCustomPaperBgOverlayDark(isDarkOverlay: Boolean) {
+        if (_wdeWebReaderPrefs.value.customPaperBgOverlayDark == isDarkOverlay) return
+        val updated = _wdeWebReaderPrefs.value.copy(customPaperBgOverlayDark = isDarkOverlay)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
     fun deleteCustomFont(fontId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val targetPath = _customFonts.value.firstOrNull { it.id == fontId }?.filePath

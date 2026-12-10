@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -358,17 +359,282 @@ fun NeoBrutalistPressBox(
 }
 
 /**
- * iPhone-inspired Translucent Liquid-Glass Raised Pill ("giọt nước trong suốt nổi khối"):
- * - Semi-transparent amber liquid-glass body that lets the warm cream track softly shine through
- * - Plump curved top specular white gloss highlight & inner top highlight rim
- * - Warm refractive bottom caustic glow + crisp BookFlux dark ink border & subtle offset shadow
+ * Vẽ bóng đổ 3D mềm đa tầng + thân giọt nước trong suốt nổi khối 3D (dùng chung cho cả
+ * [NeoLiquidGlassDropletPill] và [LiquidDropletSelectionContainer]):
+ * - Bóng đổ tiếp xúc & bóng nâng nổi khối phía dưới giúp giọt nước tách hẳn khỏi mặt giấy.
+ * - Thân thấu kính lồi 3D trung tính (không ám xanh): sáng trong ở đỉnh, có dải bóng khúc xạ cong ở nửa dưới
+ *   và vệt tụ sáng caustic bừng sáng ngay sát đáy giọt nước.
+ * - Viền vát độ dày khối nước bên trong (meniscus bevel) + ánh lóe bóng nước specular cong sắc nét.
+ */
+internal fun DrawScope.draw3DLiquidDropletBase(
+    topLeft: Offset,
+    dropletSize: Size,
+    cornerRadiusPx: Float,
+    isDark: Boolean,
+    drawOuterShadow: Boolean = true
+) {
+    val x = topLeft.x
+    val y = topLeft.y
+    val w = dropletSize.width
+    val h = dropletSize.height
+    if (w <= 1f || h <= 1f) return
+    val cr = cornerRadiusPx.coerceAtMost(minOf(w, h) / 2f).coerceAtLeast(1f)
+    val corner = CornerRadius(cr, cr)
+
+    // 1. Bóng đổ nổi khối 3D mềm đa tầng ngay dưới đáy giọt nước
+    if (drawOuterShadow) {
+        val softDy = 3.2.dp.toPx()
+        val softDx = 0.6.dp.toPx()
+        drawRoundRect(
+            color = if (isDark) Color(0x5C000000) else Color(0x28181410),
+            topLeft = Offset(x + softDx, y + softDy),
+            size = Size(w, h),
+            cornerRadius = corner
+        )
+        val contactDy = 1.6.dp.toPx()
+        drawRoundRect(
+            color = if (isDark) Color(0x74000000) else Color(0x3C181410),
+            topLeft = Offset(x + 0.3.dp.toPx(), y + contactDy),
+            size = Size(w, h),
+            cornerRadius = corner
+        )
+    }
+
+    // 2. Thân thấu kính nước 3D lồi (dải bóng khúc xạ nửa dưới tạo chiều sâu nổi khối rõ rệt)
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = if (isDark) {
+                arrayOf(
+                    0.00f to Color(0x64FFFFFF),
+                    0.26f to Color(0x28DCE2EC),
+                    0.58f to Color(0x460D1017),
+                    0.84f to Color(0x58141822),
+                    1.00f to Color(0x52E2E8F0)
+                )
+            } else {
+                arrayOf(
+                    0.00f to Color(0xF2FFFFFF),
+                    0.24f to Color(0x9EFDFBF7),
+                    0.56f to Color(0x5EE2DCD2),
+                    0.82f to Color(0x96ABA295),
+                    1.00f to Color(0xDCEEE8DE)
+                )
+            },
+            startY = y,
+            endY = y + h
+        ),
+        topLeft = Offset(x, y),
+        size = Size(w, h),
+        cornerRadius = corner
+    )
+
+    // 3. Khối phồng vòm cầu 3D (radial dome highlight lệch trên-trái)
+    drawRoundRect(
+        brush = Brush.radialGradient(
+            colorStops = if (isDark) {
+                arrayOf(
+                    0.0f to Color.White.copy(alpha = 0.32f),
+                    0.48f to Color.White.copy(alpha = 0.08f),
+                    1.0f to Color.Transparent
+                )
+            } else {
+                arrayOf(
+                    0.0f to Color.White.copy(alpha = 0.78f),
+                    0.46f to Color.White.copy(alpha = 0.20f),
+                    1.0f to Color.Transparent
+                )
+            },
+            center = Offset(x + w * 0.38f, y + h * 0.24f),
+            radius = maxOf(w, h) * 0.74f
+        ),
+        topLeft = Offset(x, y),
+        size = Size(w, h),
+        cornerRadius = corner
+    )
+
+    // 4. Độ dày vát cong mép nước bên trong (inner 3D meniscus bevel: sáng trên, bóng đậm hai bên & dưới)
+    val bevelStroke = 3.0.dp.toPx().coerceAtMost(h * 0.14f)
+    val bevelInset = bevelStroke * 0.55f
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = if (isDark) {
+                arrayOf(
+                    0.0f to Color.White.copy(alpha = 0.42f),
+                    0.42f to Color(0x36000000),
+                    0.82f to Color(0x64000000),
+                    1.0f to Color.White.copy(alpha = 0.28f)
+                )
+            } else {
+                arrayOf(
+                    0.0f to Color.White.copy(alpha = 0.88f),
+                    0.44f to Color(0x281C1917),
+                    0.82f to Color(0x4E1C1917),
+                    1.0f to Color.White.copy(alpha = 0.62f)
+                )
+            },
+            startY = y,
+            endY = y + h
+        ),
+        topLeft = Offset(x + bevelInset, y + bevelInset),
+        size = Size((w - bevelInset * 2f).coerceAtLeast(1f), (h - bevelInset * 2f).coerceAtLeast(1f)),
+        cornerRadius = CornerRadius((cr - bevelInset).coerceAtLeast(1f), (cr - bevelInset).coerceAtLeast(1f)),
+        style = Stroke(width = bevelStroke)
+    )
+
+    // 5. Vệt tụ sáng đáy (bottom caustic refraction arc) làm bật cảm giác chất lỏng 3D trong suốt
+    val causticInsetX = (w * 0.10f).coerceAtMost(14.dp.toPx())
+    val causticW = (w - causticInsetX * 2f).coerceAtLeast(1f)
+    val causticH = (h * 0.26f).coerceIn(3.dp.toPx(), 11.dp.toPx())
+    val causticTop = y + h - causticH - 1.8.dp.toPx()
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.White.copy(alpha = if (isDark) 0.40f else 0.90f),
+                Color.White.copy(alpha = if (isDark) 0.18f else 0.42f)
+            ),
+            startY = causticTop,
+            endY = causticTop + causticH
+        ),
+        topLeft = Offset(x + causticInsetX, causticTop),
+        size = Size(causticW, causticH),
+        cornerRadius = CornerRadius(causticH / 2f, causticH / 2f)
+    )
+
+    // 6. Vệt lóe bóng nước specular cong sắc nét ở mép đỉnh + chấm lóe nước nhỏ góc trên-trái
+    val glossInsetX = (w * 0.10f).coerceAtMost(14.dp.toPx())
+    val glossInsetY = 2.0.dp.toPx()
+    val glossHeight = (h * 0.30f).coerceIn(3.5.dp.toPx(), 12.dp.toPx())
+    val glossWidth = (w - glossInsetX * 2f).coerceAtLeast(1f)
+    val glossCr = minOf(glossHeight / 2f, (cr - glossInsetY).coerceAtLeast(1f))
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.White.copy(alpha = if (isDark) 0.72f else 0.98f),
+                0.48f to Color.White.copy(alpha = if (isDark) 0.22f else 0.42f),
+                1.0f to Color.Transparent
+            ),
+            startY = y + glossInsetY,
+            endY = y + glossInsetY + glossHeight
+        ),
+        topLeft = Offset(x + glossInsetX, y + glossInsetY),
+        size = Size(glossWidth, glossHeight),
+        cornerRadius = CornerRadius(glossCr, glossCr)
+    )
+
+    val glintRadius = (minOf(w, h) * 0.068f).coerceIn(1.5.dp.toPx(), 2.8.dp.toPx())
+    val glintCenter = Offset(
+        x = x + (cr * 0.62f).coerceAtLeast(glintRadius * 2.2f),
+        y = y + (glossInsetY + glossHeight * 0.42f)
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = if (isDark) 0.85f else 0.98f),
+        radius = glintRadius,
+        center = glintCenter
+    )
+}
+
+/**
+ * Vẽ lớp viền 3D đậm sắc nét + phản xạ Fresnel thủy tinh trên cùng cho giọt nước:
+ * - Viền sáng trắng Fresnel nằm ngay sát bên trong viền tối giúp tạo cảm giác gờ nước dày nổi khối 3D.
+ * - Viền bao ngoài màu đậm rõ nét (`outerBorderWidthPx`), ôm trọn khối giọt nước.
+ */
+internal fun DrawScope.draw3DLiquidDropletTopRim(
+    topLeft: Offset,
+    dropletSize: Size,
+    cornerRadiusPx: Float,
+    isDark: Boolean,
+    outerBorderWidthPx: Float = 1.65.dp.toPx(),
+    drawSpecularSheen: Boolean = true
+) {
+    val x = topLeft.x
+    val y = topLeft.y
+    val w = dropletSize.width
+    val h = dropletSize.height
+    if (w <= 1f || h <= 1f) return
+    val cr = cornerRadiusPx.coerceAtMost(minOf(w, h) / 2f).coerceAtLeast(1f)
+
+    if (drawSpecularSheen) {
+        val glossInsetX = (w * 0.11f).coerceAtMost(14.dp.toPx())
+        val glossInsetY = 2.0.dp.toPx()
+        val glossHeight = (h * 0.28f).coerceIn(3.dp.toPx(), 10.dp.toPx())
+        val glossWidth = (w - glossInsetX * 2f).coerceAtLeast(1f)
+        val glossCr = minOf(glossHeight / 2f, (cr - glossInsetY).coerceAtLeast(1f))
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = if (isDark) 0.42f else 0.62f),
+                    0.55f to Color.White.copy(alpha = if (isDark) 0.08f else 0.16f),
+                    1.0f to Color.Transparent
+                ),
+                startY = y + glossInsetY,
+                endY = y + glossInsetY + glossHeight
+            ),
+            topLeft = Offset(x + glossInsetX, y + glossInsetY),
+            size = Size(glossWidth, glossHeight),
+            cornerRadius = CornerRadius(glossCr, glossCr)
+        )
+    }
+
+    // 1. Viền Fresnel sáng bóng chạy sát mặt trong gờ giọt nước
+    val innerStroke = 1.15.dp.toPx()
+    val innerInset = outerBorderWidthPx + innerStroke * 0.35f
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.White.copy(alpha = if (isDark) 0.80f else 0.98f),
+                0.45f to Color.White.copy(alpha = if (isDark) 0.18f else 0.28f),
+                0.85f to if (isDark) Color(0x40000000) else Color(0x361C1917),
+                1.0f to Color.White.copy(alpha = if (isDark) 0.56f else 0.84f)
+            ),
+            startY = y,
+            endY = y + h
+        ),
+        topLeft = Offset(x + innerInset, y + innerInset),
+        size = Size((w - innerInset * 2f).coerceAtLeast(1f), (h - innerInset * 2f).coerceAtLeast(1f)),
+        cornerRadius = CornerRadius((cr - innerInset).coerceAtLeast(1f), (cr - innerInset).coerceAtLeast(1f)),
+        style = Stroke(width = innerStroke)
+    )
+
+    // 2. Viền xung quanh đậm sắc nét tạo ranh giới nổi khối 3D rõ ràng
+    val halfOuter = outerBorderWidthPx / 2f
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = if (isDark) {
+                arrayOf(
+                    0.0f to Color(0xE8F1F5F9),
+                    0.52f to Color(0xA694A3B8),
+                    1.0f to Color(0xDCE2E8F0)
+                )
+            } else {
+                arrayOf(
+                    0.0f to Color(0xC82E2924),
+                    0.48f to Color(0xDE1E1B18),
+                    1.0f to Color(0xF512100E)
+                )
+            },
+            startY = y,
+            endY = y + h
+        ),
+        topLeft = Offset(x + halfOuter, y + halfOuter),
+        size = Size((w - outerBorderWidthPx).coerceAtLeast(1f), (h - outerBorderWidthPx).coerceAtLeast(1f)),
+        cornerRadius = CornerRadius((cr - halfOuter).coerceAtLeast(1f), (cr - halfOuter).coerceAtLeast(1f)),
+        style = Stroke(width = outerBorderWidthPx)
+    )
+}
+
+/**
+ * Giọt nước kính lỏng nổi khối 3D ("3D Sculpted Crystal Water-Droplet Pill"):
+ * - Bóng đổ nâng khối 3D mềm phía dưới tách biệt hẳn khỏi thanh nền.
+ * - Thân thấu kính nước trong suốt lồi có dải bóng khúc xạ cong, vệt tụ sáng caustic đáy và ánh lóe specular sắc nét.
+ * - Viền Fresnel sáng bóng bên trong + viền bao ngoài đậm sắc nét tạo độ nổi khối 3D sống động.
  */
 @Composable
 fun NeoLiquidGlassDropletPill(
     modifier: Modifier = Modifier,
     borderColor: Color = neoInkBorderColor(),
     shadowColor: Color = neoHardShadowColor(),
-    borderWidth: Dp = 0.9.dp,
+    borderWidth: Dp = 1.65.dp,
     shadowOffset: Dp = 0.dp,
     tintColor: Color = Color.White,
     stretchX: Float = 1f,
@@ -378,12 +644,7 @@ fun NeoLiquidGlassDropletPill(
 ) {
     val isDark = LocalIsDarkTheme.current
     val pillShape = RoundedCornerShape(50)
-
-    val effectiveRimColor = if (isDark) {
-        Color.White.copy(alpha = 0.34f)
-    } else {
-        Color(0x1E000000)
-    }
+    val effectiveBorderWidth = maxOf(borderWidth, 1.55.dp)
 
     Box(
         modifier = modifier
@@ -391,122 +652,48 @@ fun NeoLiquidGlassDropletPill(
                 scaleX = stretchX
                 scaleY = squishY
             }
-            .then(
-                if (shadowOffset > 0.dp) {
-                    Modifier
-                        .padding(end = shadowOffset, bottom = shadowOffset)
-                        .neoHardOffsetShadow(
-                            cornerRadius = 999.dp,
-                            offsetX = shadowOffset,
-                            offsetY = shadowOffset,
-                            shadowColor = if (isDark) Color(0x2E000000) else shadowColor.copy(alpha = 0.10f)
-                        )
-                } else {
-                    Modifier
-                }
-            )
-            .clip(pillShape)
-            .border(width = borderWidth, color = effectiveRimColor, shape = pillShape),
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                if (w <= 1f || h <= 1f) return@drawBehind
+                val corner = CornerRadius(h / 2f, h / 2f)
+                val extraDrop = shadowOffset.toPx().coerceAtLeast(0f)
+                // Bóng đổ nổi khối 3D mềm ngoài viền viên giọt nước
+                drawRoundRect(
+                    color = if (isDark) Color(0x5E000000) else Color(0x28181410),
+                    topLeft = Offset(0.6.dp.toPx() + extraDrop * 0.3f, 3.0.dp.toPx() + extraDrop * 0.5f),
+                    size = Size(w, h),
+                    cornerRadius = corner
+                )
+                drawRoundRect(
+                    color = if (isDark) Color(0x78000000) else Color(0x3E181410),
+                    topLeft = Offset(0.3.dp.toPx(), 1.5.dp.toPx() + extraDrop * 0.25f),
+                    size = Size(w, h),
+                    cornerRadius = corner
+                )
+            }
+            .clip(pillShape),
         contentAlignment = contentAlignment
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
+            if (w <= 1f || h <= 1f) return@Canvas
             val cr = h / 2f
-
-            // 1. Thân giọt nước trong suốt trung tính (không ám xanh)
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = if (isDark) {
-                        listOf(
-                            Color(0x3CFFFFFF),
-                            Color(0x1AFFFFFF),
-                            Color(0x28FFFFFF)
-                        )
-                    } else {
-                        listOf(
-                            Color(0xBCFFFFFF),
-                            Color(0x5AFFFFFF),
-                            Color(0x82FFFFFF)
-                        )
-                    }
-                ),
-                cornerRadius = CornerRadius(cr, cr)
+            draw3DLiquidDropletBase(
+                topLeft = Offset.Zero,
+                dropletSize = size,
+                cornerRadiusPx = cr,
+                isDark = isDark,
+                drawOuterShadow = false
             )
-
-            // 2. Độ phồng mềm khối 3D của giọt nước thật (radial volume dome)
-            drawRoundRect(
-                brush = Brush.radialGradient(
-                    colors = if (isDark) {
-                        listOf(
-                            tintColor.copy(alpha = 0.22f),
-                            tintColor.copy(alpha = 0.05f),
-                            Color.Transparent
-                        )
-                    } else {
-                        listOf(
-                            tintColor.copy(alpha = 0.56f),
-                            tintColor.copy(alpha = 0.14f),
-                            Color.Transparent
-                        )
-                    },
-                    center = Offset(w * 0.44f, h * 0.30f),
-                    radius = maxOf(w, h) * 0.78f
-                ),
-                cornerRadius = CornerRadius(cr, cr)
-            )
-
-            // 3. Ánh sáng bóng nước specular cong mềm phía đỉnh
-            val glossInsetX = (w * 0.08f).coerceAtMost(12.dp.toPx())
-            val glossInsetY = 1.6.dp.toPx()
-            val glossHeight = (h * 0.44f).coerceAtLeast(4.dp.toPx())
-            val glossWidth = (w - glossInsetX * 2f).coerceAtLeast(1f)
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.48f else 0.86f),
-                        Color.White.copy(alpha = if (isDark) 0.12f else 0.24f),
-                        Color.Transparent
-                    ),
-                    startY = glossInsetY,
-                    endY = glossInsetY + glossHeight
-                ),
-                topLeft = Offset(glossInsetX, glossInsetY),
-                size = Size(glossWidth, glossHeight),
-                cornerRadius = CornerRadius(glossHeight / 2f, glossHeight / 2f)
-            )
-
-            // 4. Ánh sáng tụ đáy nhẹ (bottom caustic glow)
-            val causticHeight = (h * 0.28f).coerceAtLeast(3.dp.toPx())
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = if (isDark) 0.18f else 0.44f)
-                    ),
-                    startY = h - causticHeight,
-                    endY = h
-                ),
-                topLeft = Offset(glossInsetX, h - causticHeight),
-                size = Size(glossWidth, causticHeight),
-                cornerRadius = CornerRadius(causticHeight / 2f, causticHeight / 2f)
-            )
-
-            // 5. Viền phản xạ nước mềm bên trong
-            val rimStroke = 1.dp.toPx()
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.62f else 0.94f),
-                        Color.White.copy(alpha = 0.10f),
-                        Color.White.copy(alpha = if (isDark) 0.40f else 0.72f)
-                    )
-                ),
-                topLeft = Offset(rimStroke, rimStroke),
-                size = Size((w - rimStroke * 2f).coerceAtLeast(1f), (h - rimStroke * 2f).coerceAtLeast(1f)),
-                cornerRadius = CornerRadius((cr - rimStroke).coerceAtLeast(1f), (cr - rimStroke).coerceAtLeast(1f)),
-                style = Stroke(width = rimStroke)
+            draw3DLiquidDropletTopRim(
+                topLeft = Offset.Zero,
+                dropletSize = size,
+                cornerRadiusPx = cr,
+                isDark = isDark,
+                outerBorderWidthPx = effectiveBorderWidth.toPx(),
+                drawSpecularSheen = false
             )
         }
         content()

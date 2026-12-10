@@ -3271,13 +3271,23 @@ class LibraryManager(
 
     /**
      * Independent display preferences exclusively for WDE Web Reader mode
-     * (font size, font family, paper theme) — completely decoupled from the main Book Reader.
+     * (font, weight, size, page turn mode/effect/speed, margins, spacing, paper theme & custom background)
+     * — completely decoupled from the main Book Reader.
      */
     fun getWdeWebReaderPreferences(): ReaderPreferences {
         val p = prefs ?: return ReaderPreferences()
+        val appFilesDir = libraryRootDir.parentFile ?: libraryRootDir
+        val fixedWdeBgFile = File(appFilesDir, WDE_CUSTOM_READER_BG_FILE_NAME)
+        val savedCustomBgPath = p.getString(KEY_WDE_WEB_CUSTOM_PAPER_BG_PATH, null)
+            ?.takeIf { it.isNotBlank() && File(it).exists() }
+            ?: fixedWdeBgFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+        val savedCustomBgUpdatedAt = p.getLong(KEY_WDE_WEB_CUSTOM_PAPER_BG_UPDATED_AT, 0L)
+            .takeIf { it > 0L }
+            ?: fixedWdeBgFile.takeIf { it.exists() }?.lastModified()
+            ?: 0L
         val rawPaperTheme = ReaderPaperTheme.fromKey(p.getString(KEY_WDE_WEB_PAPER_THEME, null))
-        val safeTheme = if (rawPaperTheme == ReaderPaperTheme.CUSTOM_IMAGE) {
-            ReaderPaperTheme.EINK_WHITE
+        val safeTheme = if (rawPaperTheme == ReaderPaperTheme.CUSTOM_IMAGE && savedCustomBgPath == null) {
+            ReaderPaperTheme.CLASSIC_SAMPLE
         } else {
             rawPaperTheme
         }
@@ -3286,7 +3296,31 @@ class LibraryManager(
                 .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
             fontId = p.getString(KEY_WDE_WEB_FONT_ID, DEFAULT_FONT_ID)
                 ?.takeIf { it.isNotBlank() } ?: DEFAULT_FONT_ID,
-            paperTheme = safeTheme
+            fontWeight = ReaderFontWeight.fromKey(p.getString(KEY_WDE_WEB_FONT_WEIGHT, null)),
+            paperTheme = safeTheme,
+            customPaperBgPath = savedCustomBgPath,
+            customPaperBgUpdatedAt = savedCustomBgUpdatedAt,
+            customPaperBgOverlayAlpha = p.getFloat(
+                KEY_WDE_WEB_CUSTOM_PAPER_BG_OVERLAY_ALPHA,
+                DEFAULT_CUSTOM_BG_OVERLAY_ALPHA
+            ).coerceIn(MIN_CUSTOM_BG_OVERLAY_ALPHA, MAX_CUSTOM_BG_OVERLAY_ALPHA),
+            customPaperBgOverlayDark = p.getBoolean(KEY_WDE_WEB_CUSTOM_PAPER_BG_OVERLAY_DARK, false),
+            scrollDirection = ReaderScrollDirection.fromKey(p.getString(KEY_WDE_WEB_SCROLL_DIR, null)),
+            horizontalPageEffect = HorizontalPageEffect.fromKey(p.getString(KEY_WDE_WEB_HORIZONTAL_EFFECT, null)),
+            pageTurnSpeed = p.getFloat(KEY_WDE_WEB_PAGE_TURN_SPEED, DEFAULT_PAGE_TURN_SPEED)
+                .coerceIn(MIN_PAGE_TURN_SPEED, MAX_PAGE_TURN_SPEED),
+            pageMarginDp = p.getFloat(KEY_WDE_WEB_PAGE_MARGIN_DP, DEFAULT_PAGE_MARGIN_DP)
+                .coerceIn(MIN_PAGE_MARGIN_DP, MAX_PAGE_MARGIN_DP),
+            topMarginDp = p.getFloat(KEY_WDE_WEB_TOP_MARGIN_DP, DEFAULT_TOP_MARGIN_DP)
+                .coerceIn(MIN_TOP_MARGIN_DP, MAX_TOP_MARGIN_DP),
+            bottomMarginDp = p.getFloat(KEY_WDE_WEB_BOTTOM_MARGIN_DP, DEFAULT_BOTTOM_MARGIN_DP)
+                .coerceIn(MIN_BOTTOM_MARGIN_DP, MAX_BOTTOM_MARGIN_DP),
+            lineHeightMultiplier = p.getFloat(KEY_WDE_WEB_LINE_HEIGHT_MULT, DEFAULT_LINE_HEIGHT_MULT)
+                .coerceIn(MIN_LINE_HEIGHT_MULT, MAX_LINE_HEIGHT_MULT),
+            paragraphSpacingDp = p.getFloat(KEY_WDE_WEB_PARAGRAPH_SPACING_DP, DEFAULT_PARAGRAPH_SPACING_DP)
+                .coerceIn(MIN_PARAGRAPH_SPACING_DP, MAX_PARAGRAPH_SPACING_DP),
+            letterSpacingSp = p.getFloat(KEY_WDE_WEB_LETTER_SPACING_SP, DEFAULT_LETTER_SPACING_SP)
+                .coerceIn(MIN_LETTER_SPACING_SP, MAX_LETTER_SPACING_SP)
         )
     }
 
@@ -3297,7 +3331,52 @@ class LibraryManager(
                 wdePrefs.fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
             )
             ?.putString(KEY_WDE_WEB_FONT_ID, wdePrefs.fontId.ifBlank { DEFAULT_FONT_ID })
+            ?.putString(KEY_WDE_WEB_FONT_WEIGHT, wdePrefs.fontWeight.storageKey)
             ?.putString(KEY_WDE_WEB_PAPER_THEME, wdePrefs.paperTheme.storageKey)
+            ?.apply {
+                if (wdePrefs.customPaperBgPath.isNullOrBlank()) {
+                    remove(KEY_WDE_WEB_CUSTOM_PAPER_BG_PATH)
+                    remove(KEY_WDE_WEB_CUSTOM_PAPER_BG_UPDATED_AT)
+                } else {
+                    putString(KEY_WDE_WEB_CUSTOM_PAPER_BG_PATH, wdePrefs.customPaperBgPath)
+                    putLong(KEY_WDE_WEB_CUSTOM_PAPER_BG_UPDATED_AT, wdePrefs.customPaperBgUpdatedAt)
+                }
+            }
+            ?.putFloat(
+                KEY_WDE_WEB_CUSTOM_PAPER_BG_OVERLAY_ALPHA,
+                wdePrefs.customPaperBgOverlayAlpha.coerceIn(MIN_CUSTOM_BG_OVERLAY_ALPHA, MAX_CUSTOM_BG_OVERLAY_ALPHA)
+            )
+            ?.putBoolean(KEY_WDE_WEB_CUSTOM_PAPER_BG_OVERLAY_DARK, wdePrefs.customPaperBgOverlayDark)
+            ?.putString(KEY_WDE_WEB_SCROLL_DIR, wdePrefs.scrollDirection.storageKey)
+            ?.putString(KEY_WDE_WEB_HORIZONTAL_EFFECT, wdePrefs.horizontalPageEffect.storageKey)
+            ?.putFloat(
+                KEY_WDE_WEB_PAGE_TURN_SPEED,
+                wdePrefs.pageTurnSpeed.coerceIn(MIN_PAGE_TURN_SPEED, MAX_PAGE_TURN_SPEED)
+            )
+            ?.putFloat(
+                KEY_WDE_WEB_PAGE_MARGIN_DP,
+                wdePrefs.pageMarginDp.coerceIn(MIN_PAGE_MARGIN_DP, MAX_PAGE_MARGIN_DP)
+            )
+            ?.putFloat(
+                KEY_WDE_WEB_TOP_MARGIN_DP,
+                wdePrefs.topMarginDp.coerceIn(MIN_TOP_MARGIN_DP, MAX_TOP_MARGIN_DP)
+            )
+            ?.putFloat(
+                KEY_WDE_WEB_BOTTOM_MARGIN_DP,
+                wdePrefs.bottomMarginDp.coerceIn(MIN_BOTTOM_MARGIN_DP, MAX_BOTTOM_MARGIN_DP)
+            )
+            ?.putFloat(
+                KEY_WDE_WEB_LINE_HEIGHT_MULT,
+                wdePrefs.lineHeightMultiplier.coerceIn(MIN_LINE_HEIGHT_MULT, MAX_LINE_HEIGHT_MULT)
+            )
+            ?.putFloat(
+                KEY_WDE_WEB_PARAGRAPH_SPACING_DP,
+                wdePrefs.paragraphSpacingDp.coerceIn(MIN_PARAGRAPH_SPACING_DP, MAX_PARAGRAPH_SPACING_DP)
+            )
+            ?.putFloat(
+                KEY_WDE_WEB_LETTER_SPACING_SP,
+                wdePrefs.letterSpacingSp.coerceIn(MIN_LETTER_SPACING_SP, MAX_LETTER_SPACING_SP)
+            )
             ?.apply()
     }
 
@@ -3311,7 +3390,8 @@ class LibraryManager(
      */
     suspend fun importCustomReaderBackgroundFromUri(
         context: Context,
-        uri: Uri
+        uri: Uri,
+        targetFileName: String = CUSTOM_READER_BG_FILE_NAME
     ): Result<Pair<String, Long>> = withContext(Dispatchers.IO) {
         runCatching {
             val appCtx = context.applicationContext
@@ -3409,8 +3489,8 @@ class LibraryManager(
                 }
 
                 val targetDir = appCtx.filesDir.apply { mkdirs() }
-                val outFile = File(targetDir, CUSTOM_READER_BG_FILE_NAME)
-                val tempFile = File(targetDir, "$CUSTOM_READER_BG_FILE_NAME.tmp")
+                val outFile = File(targetDir, targetFileName)
+                val tempFile = File(targetDir, "$targetFileName.tmp")
                 try {
                     FileOutputStream(tempFile).use { fos ->
                         val ok = finalBitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
@@ -3429,8 +3509,8 @@ class LibraryManager(
                     if (tempFile.exists()) runCatching { tempFile.delete() }
                 }
 
-                // Dọn các tệp ảnh nền cũ (nếu có từ phiên bản trước trong book_library/)
-                if (libraryRootDir.isDirectory) {
+                // Dọn các tệp ảnh nền cũ (chỉ khi là ảnh nền đọc sách chính, không đụng tệp WDE)
+                if (targetFileName == CUSTOM_READER_BG_FILE_NAME && libraryRootDir.isDirectory) {
                     libraryRootDir.listFiles()?.forEach { existing ->
                         if (existing.isFile && existing.name.startsWith("custom_reader_bg")) {
                             runCatching { existing.delete() }
@@ -3469,6 +3549,23 @@ class LibraryManager(
                     if (existing.isFile && existing.name.startsWith("custom_reader_bg")) {
                         runCatching { existing.delete() }
                     }
+                }
+            }
+        }
+    }
+
+    fun deleteWdeCustomReaderBackgroundFile(path: String?) {
+        runCatching {
+            val appFilesDir = libraryRootDir.parentFile ?: libraryRootDir
+            val fixedFile = File(appFilesDir, WDE_CUSTOM_READER_BG_FILE_NAME)
+            if (fixedFile.exists()) {
+                fixedFile.delete()
+            }
+            if (!path.isNullOrBlank()) {
+                val file = File(path)
+                val parentCanonical = file.parentFile?.canonicalPath
+                if (file.exists() && parentCanonical == appFilesDir.canonicalPath) {
+                    file.delete()
                 }
             }
         }
@@ -3985,9 +4082,24 @@ class LibraryManager(
         private const val KEY_SAMPLE_BOOK_SEEDED_V1 = "library_sample_book_seeded_v1"
 
         // Independent WDE Web Reader display settings keys (decoupled from Book Reader)
+        const val WDE_CUSTOM_READER_BG_FILE_NAME = "wde_custom_reader_bg.jpg"
         private const val KEY_WDE_WEB_FONT_SIZE = "wde_web_reader_font_size"
         private const val KEY_WDE_WEB_FONT_ID = "wde_web_reader_font_id"
+        private const val KEY_WDE_WEB_FONT_WEIGHT = "wde_web_reader_font_weight"
         private const val KEY_WDE_WEB_PAPER_THEME = "wde_web_reader_paper_theme"
+        private const val KEY_WDE_WEB_CUSTOM_PAPER_BG_PATH = "wde_web_reader_custom_paper_bg_path"
+        private const val KEY_WDE_WEB_CUSTOM_PAPER_BG_UPDATED_AT = "wde_web_reader_custom_paper_bg_updated_at"
+        private const val KEY_WDE_WEB_CUSTOM_PAPER_BG_OVERLAY_ALPHA = "wde_web_reader_custom_paper_bg_overlay_alpha"
+        private const val KEY_WDE_WEB_CUSTOM_PAPER_BG_OVERLAY_DARK = "wde_web_reader_custom_paper_bg_overlay_dark"
+        private const val KEY_WDE_WEB_SCROLL_DIR = "wde_web_reader_scroll_dir"
+        private const val KEY_WDE_WEB_HORIZONTAL_EFFECT = "wde_web_reader_horizontal_effect"
+        private const val KEY_WDE_WEB_PAGE_TURN_SPEED = "wde_web_reader_page_turn_speed"
+        private const val KEY_WDE_WEB_PAGE_MARGIN_DP = "wde_web_reader_page_margin_dp"
+        private const val KEY_WDE_WEB_TOP_MARGIN_DP = "wde_web_reader_top_margin_dp"
+        private const val KEY_WDE_WEB_BOTTOM_MARGIN_DP = "wde_web_reader_bottom_margin_dp"
+        private const val KEY_WDE_WEB_LINE_HEIGHT_MULT = "wde_web_reader_line_height_mult"
+        private const val KEY_WDE_WEB_PARAGRAPH_SPACING_DP = "wde_web_reader_paragraph_spacing_dp"
+        private const val KEY_WDE_WEB_LETTER_SPACING_SP = "wde_web_reader_letter_spacing_sp"
 
         const val DEFAULT_VIENEU_VOICE_NAME = "Minh Quân"
         const val DEFAULT_VIENEU_TURBO_VOICE_NAME = "Hải Đăng"

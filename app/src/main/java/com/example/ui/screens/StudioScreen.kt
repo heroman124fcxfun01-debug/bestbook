@@ -621,6 +621,7 @@ fun StudioScreen(
                     .testTag("studio_ambient_section"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val isStudioAmbientOn = readerPrefs.autoPlayAmbientWithAudio && readerPrefs.isAnyAmbientActive
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -656,7 +657,6 @@ fun StudioScreen(
                         )
                     }
 
-                    val isStudioAmbientOn = readerPrefs.autoPlayAmbientWithAudio && readerPrefs.isAnyAmbientActive
                     LiquidDropletSwitch(
                         checked = isStudioAmbientOn,
                         onCheckedChange = { enabled ->
@@ -673,8 +673,15 @@ fun StudioScreen(
                     )
                 }
 
-                val activeAmbientKey = readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
-                    ?: "builtin_${readerPrefs.ambientSound.storageKey}"
+                val activeAmbientKey = if (!isStudioAmbientOn) {
+                    null
+                } else {
+                    readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
+                        ?: "builtin_${readerPrefs.ambientSound.storageKey}"
+                }
+                val studioBuiltinTracks = remember {
+                    AmbientSoundTrack.entries.filter { it != AmbientSoundTrack.NONE }
+                }
                 LiquidDropletSelectionContainer(
                     selectedKey = activeAmbientKey,
                     accentColor = IosBlue,
@@ -682,8 +689,9 @@ fun StudioScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AmbientSoundTrack.entries.forEach { track ->
-                        val selected = readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
+                    studioBuiltinTracks.forEach { track ->
+                        val selected = isStudioAmbientOn &&
+                            readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
                             readerPrefs.ambientSound == track
                         val trackIcon = when (track) {
                             AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
@@ -708,10 +716,6 @@ fun StudioScreen(
                                     indication = null
                                 ) {
                                     onSelectAmbientSound(track)
-                                    if (track == AmbientSoundTrack.NONE && isPreviewingStudioAmbient) {
-                                        isPreviewingStudioAmbient = false
-                                        BookAudioPlaybackService.setAmbientPreview(context, false)
-                                    }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                 .testTag("studio_ambient_track_${track.storageKey}"),
@@ -767,7 +771,7 @@ fun StudioScreen(
 
                     // Danh sách nhạc nền do người dùng tự import (.mp3 / .m4a / .wav / .ogg)
                     customAmbientTracks.forEach { customTrack ->
-                        val selected = readerPrefs.selectedCustomAmbientId == customTrack.id
+                        val selected = isStudioAmbientOn && readerPrefs.selectedCustomAmbientId == customTrack.id
                         val isThisPreviewing = selected && isPreviewingStudioAmbient
                         Row(
                             modifier = Modifier

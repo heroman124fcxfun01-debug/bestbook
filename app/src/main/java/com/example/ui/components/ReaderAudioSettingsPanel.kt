@@ -1611,9 +1611,15 @@ private fun CollapsibleAmbientSoundDropdown(
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val tracks = AmbientSoundTrack.entries
-                val activeAmbientKey = readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
-                    ?: "builtin_${readerPrefs.ambientSound.storageKey}"
+                val tracks = remember {
+                    AmbientSoundTrack.entries.filter { it != AmbientSoundTrack.NONE }
+                }
+                val activeAmbientKey = if (!isAmbientOn) {
+                    null
+                } else {
+                    readerPrefs.selectedCustomAmbientId?.takeIf { it.isNotBlank() }
+                        ?: "builtin_${readerPrefs.ambientSound.storageKey}"
+                }
                 LiquidDropletSelectionContainer(
                     selectedKey = activeAmbientKey,
                     accentColor = IosBlue,
@@ -1622,7 +1628,8 @@ private fun CollapsibleAmbientSoundDropdown(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         tracks.forEach { track ->
-                            val selected = readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
+                            val selected = isAmbientOn &&
+                                readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
                                 readerPrefs.ambientSound == track
                             val trackIcon = when (track) {
                                 AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
@@ -1699,7 +1706,7 @@ private fun CollapsibleAmbientSoundDropdown(
                         }
 
                         customAmbientTracks.forEach { customTrack ->
-                            val selected = readerPrefs.selectedCustomAmbientId == customTrack.id
+                            val selected = isAmbientOn && readerPrefs.selectedCustomAmbientId == customTrack.id
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

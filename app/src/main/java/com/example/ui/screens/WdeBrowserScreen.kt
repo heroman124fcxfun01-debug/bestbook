@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -10,8 +11,8 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -127,9 +129,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.CustomImportedFont
+import com.example.data.HorizontalPageEffect
 import com.example.data.LibraryBook
+import com.example.data.LibraryManager
+import com.example.data.ReaderFontWeight
 import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
+import com.example.data.ReaderScrollDirection
 import com.example.ui.components.AssistiveFloatingButton
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
@@ -181,9 +187,24 @@ fun WdeBrowserScreen(
     readerPrefs: ReaderPreferences,
     customFonts: List<CustomImportedFont>,
     onSelectFont: (String) -> Unit,
+    onSelectFontWeight: (ReaderFontWeight) -> Unit = {},
     onSetFontSize: (Float) -> Unit,
     onAdjustFontSize: (Float) -> Unit,
+    onSelectScrollDirection: (ReaderScrollDirection) -> Unit = {},
+    onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit = {},
+    onSetPageTurnSpeed: (Float) -> Unit = {},
+    onResetPageTurnSpeed: () -> Unit = {},
+    onAdjustPageMargin: (Float) -> Unit = {},
+    onAdjustTopMargin: (Float) -> Unit = {},
+    onAdjustBottomMargin: (Float) -> Unit = {},
+    onAdjustLineHeight: (Float) -> Unit = {},
+    onAdjustParagraphSpacing: (Float) -> Unit = {},
+    onAdjustLetterSpacing: (Float) -> Unit = {},
     onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
+    onImportCustomPaperBg: (Uri) -> Unit = {},
+    onClearCustomPaperBg: () -> Unit = {},
+    onSetCustomPaperBgOverlayAlpha: (Float) -> Unit = {},
+    onSetCustomPaperBgOverlayDark: (Boolean) -> Unit = {},
     onCloseBrowser: () -> Unit,
     onMinimizeToBackground: () -> Unit,
     onOpenCompletedBook: (String) -> Unit,
@@ -248,16 +269,22 @@ fun WdeBrowserScreen(
         }
     }
 
-    // Live-apply reader paper background, font family & font size onto the active webpage
+    // Live-apply ALL independent WDE Web Reader display settings onto the active webpage
     LaunchedEffect(
-        readerPrefs.paperTheme,
-        readerPrefs.fontId,
-        readerPrefs.fontSizeSp,
+        readerPrefs,
         customFonts,
         wdeState.webReaderEnabled
     ) {
         if (wdeState.webReaderEnabled) {
             WdeScraperEngine.updateWebReaderStyle(context, readerPrefs, customFonts)
+        }
+    }
+
+    val wdeCustomPaperBgPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onImportCustomPaperBg(uri)
         }
     }
 
@@ -1240,12 +1267,12 @@ fun WdeBrowserScreen(
                 }
             }
 
-            // 2f. Floating Online Web Reader Mode Style Popover (Background, Font Size, Font Family)
+            // 2f. Dedicated WDE Web Reader Display Settings Bottom Sheet (100% independent of main Book Reader)
             if (showWebReaderPopover) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.14f))
+                        .background(Color.Black.copy(alpha = 0.24f))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -1255,21 +1282,34 @@ fun WdeBrowserScreen(
                 )
             }
 
+            fun ensureWdeWebReaderActive(updatedPrefs: ReaderPreferences) {
+                if (!wdeState.webReaderEnabled) {
+                    WdeScraperEngine.setWebReaderEnabled(
+                        context = context,
+                        enabled = true,
+                        readerPrefs = updatedPrefs,
+                        customFonts = customFonts
+                    )
+                }
+            }
+
             androidx.compose.animation.AnimatedVisibility(
                 visible = showWebReaderPopover,
-                enter = fadeIn() + scaleIn(
-                    initialScale = 0.92f,
-                    transformOrigin = TransformOrigin(0.85f, 0f)
-                ),
-                exit = fadeOut() + scaleOut(
-                    targetScale = 0.92f,
-                    transformOrigin = TransformOrigin(0.85f, 0f)
-                ),
+                enter = slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)
+                ) + fadeIn(tween(150)),
+                exit = slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = tween(180)
+                ) + fadeOut(tween(130)),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 10.dp, start = 16.dp)
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.76f)
             ) {
-                WdeWebReaderStylePopover(
+                WdeWebReaderDisplaySheet(
                     isEnabled = wdeState.webReaderEnabled,
                     prefs = readerPrefs,
                     customFonts = customFonts,
@@ -1286,49 +1326,115 @@ fun WdeBrowserScreen(
                     },
                     onSelectFont = { fontId ->
                         onSelectFont(fontId)
-                        if (!wdeState.webReaderEnabled) {
-                            WdeScraperEngine.setWebReaderEnabled(
-                                context = context,
-                                enabled = true,
-                                readerPrefs = readerPrefs.copy(fontId = fontId),
-                                customFonts = customFonts
-                            )
-                        }
+                        ensureWdeWebReaderActive(readerPrefs.copy(fontId = fontId))
                     },
-                    onSetFontSize = { size ->
-                        onSetFontSize(size)
-                        if (!wdeState.webReaderEnabled) {
-                            WdeScraperEngine.setWebReaderEnabled(
-                                context = context,
-                                enabled = true,
-                                readerPrefs = readerPrefs.copy(fontSizeSp = size),
-                                customFonts = customFonts
-                            )
-                        }
+                    onSelectFontWeight = { weight ->
+                        onSelectFontWeight(weight)
+                        ensureWdeWebReaderActive(readerPrefs.copy(fontWeight = weight))
                     },
-                    onAdjustFontSize = { delta ->
-                        onAdjustFontSize(delta)
-                        if (!wdeState.webReaderEnabled) {
-                            WdeScraperEngine.setWebReaderEnabled(
-                                context = context,
-                                enabled = true,
-                                readerPrefs = readerPrefs.copy(
-                                    fontSizeSp = (readerPrefs.fontSizeSp + delta).coerceIn(13f, 36f)
-                                ),
-                                customFonts = customFonts
+                    onDecreaseFontSize = {
+                        onAdjustFontSize(-1f)
+                        ensureWdeWebReaderActive(
+                            readerPrefs.copy(
+                                fontSizeSp = (readerPrefs.fontSizeSp - 1f)
+                                    .coerceIn(LibraryManager.MIN_FONT_SIZE_SP, LibraryManager.MAX_FONT_SIZE_SP)
                             )
-                        }
+                        )
+                    },
+                    onIncreaseFontSize = {
+                        onAdjustFontSize(1f)
+                        ensureWdeWebReaderActive(
+                            readerPrefs.copy(
+                                fontSizeSp = (readerPrefs.fontSizeSp + 1f)
+                                    .coerceIn(LibraryManager.MIN_FONT_SIZE_SP, LibraryManager.MAX_FONT_SIZE_SP)
+                            )
+                        )
+                    },
+                    onSelectScrollDirection = { dir ->
+                        onSelectScrollDirection(dir)
+                        ensureWdeWebReaderActive(readerPrefs.copy(scrollDirection = dir))
+                    },
+                    onSelectHorizontalPageEffect = { effect ->
+                        onSelectHorizontalPageEffect(effect)
+                        ensureWdeWebReaderActive(readerPrefs.copy(horizontalPageEffect = effect))
+                    },
+                    onSetPageTurnSpeed = { speed ->
+                        onSetPageTurnSpeed(speed)
+                        ensureWdeWebReaderActive(readerPrefs.copy(pageTurnSpeed = speed))
+                    },
+                    onResetPageTurnSpeed = {
+                        onResetPageTurnSpeed()
+                        ensureWdeWebReaderActive(
+                            readerPrefs.copy(pageTurnSpeed = LibraryManager.DEFAULT_PAGE_TURN_SPEED)
+                        )
+                    },
+                    onDecreaseMargin = {
+                        onAdjustPageMargin(-4f)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onIncreaseMargin = {
+                        onAdjustPageMargin(4f)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onDecreaseTopMargin = {
+                        onAdjustTopMargin(-LibraryManager.STEP_TOP_MARGIN_DP)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onIncreaseTopMargin = {
+                        onAdjustTopMargin(LibraryManager.STEP_TOP_MARGIN_DP)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onDecreaseBottomMargin = {
+                        onAdjustBottomMargin(-LibraryManager.STEP_BOTTOM_MARGIN_DP)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onIncreaseBottomMargin = {
+                        onAdjustBottomMargin(LibraryManager.STEP_BOTTOM_MARGIN_DP)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onDecreaseLineHeight = {
+                        onAdjustLineHeight(-0.1f)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onIncreaseLineHeight = {
+                        onAdjustLineHeight(0.1f)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onDecreaseParagraphSpacing = {
+                        onAdjustParagraphSpacing(-LibraryManager.STEP_PARAGRAPH_SPACING_DP)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onIncreaseParagraphSpacing = {
+                        onAdjustParagraphSpacing(LibraryManager.STEP_PARAGRAPH_SPACING_DP)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onDecreaseLetterSpacing = {
+                        onAdjustLetterSpacing(-0.25f)
+                        ensureWdeWebReaderActive(readerPrefs)
+                    },
+                    onIncreaseLetterSpacing = {
+                        onAdjustLetterSpacing(0.25f)
+                        ensureWdeWebReaderActive(readerPrefs)
                     },
                     onSelectPaperTheme = { theme ->
                         onSelectPaperTheme(theme)
-                        if (!wdeState.webReaderEnabled) {
-                            WdeScraperEngine.setWebReaderEnabled(
-                                context = context,
-                                enabled = true,
-                                readerPrefs = readerPrefs.copy(paperTheme = theme),
-                                customFonts = customFonts
-                            )
-                        }
+                        ensureWdeWebReaderActive(readerPrefs.copy(paperTheme = theme))
+                    },
+                    onImportCustomPaperBgClick = {
+                        wdeCustomPaperBgPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onClearCustomPaperBg = {
+                        onClearCustomPaperBg()
+                    },
+                    onSetCustomPaperBgOverlayAlpha = { alpha ->
+                        onSetCustomPaperBgOverlayAlpha(alpha)
+                        ensureWdeWebReaderActive(readerPrefs.copy(customPaperBgOverlayAlpha = alpha))
+                    },
+                    onSetCustomPaperBgOverlayDark = { dark ->
+                        onSetCustomPaperBgOverlayDark(dark)
+                        ensureWdeWebReaderActive(readerPrefs.copy(customPaperBgOverlayDark = dark))
                     },
                     onClose = { showWebReaderPopover = false }
                 )
@@ -2111,581 +2217,7 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     }
 }
 
-/**
- * Bảng nổi tùy chỉnh Chế độ Đọc Sách trực tiếp trên trang Web:
- * - Bật / Tắt chế độ đọc sách ngay lập tức
- * - Chọn Font chữ (toàn bộ 17 font sách offline + font đã nhập)
- * - Chỉnh Cỡ chữ (A- / A+ và thanh trượt 13–36sp)
- * - Chọn Màu nền giấy (4 màu trơn + 5 nền giấy sách thực tế: Giấy cũ, Ngả vàng, Sách tuổi, Dâu tằm, Giấy cổ hoa văn)
- */
-@Composable
-private fun WdeWebReaderStylePopover(
-    isEnabled: Boolean,
-    prefs: ReaderPreferences,
-    customFonts: List<CustomImportedFont>,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSelectFont: (String) -> Unit,
-    onSetFontSize: (Float) -> Unit,
-    onAdjustFontSize: (Float) -> Unit,
-    onSelectPaperTheme: (ReaderPaperTheme) -> Unit,
-    onClose: () -> Unit
-) {
-    val cardBg = neoPaperSurfaceColor()
-    val trayBg = neoSecondaryPaperColor()
-    val inkBorder = neoInkBorderColor()
-    val hardShadow = neoHardShadowColor()
-    val primaryInk = MaterialTheme.colorScheme.onSurface
-    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
-
-    var fontMenuExpanded by remember { mutableStateOf(false) }
-    val allFontOptions = remember(customFonts) { ReaderFontRegistry.allFontOptions(customFonts) }
-    val currentFontName = remember(prefs.fontId, customFonts) {
-        ReaderFontRegistry.findFontDisplayName(prefs.fontId, customFonts)
-    }
-
-    Box(
-        modifier = Modifier
-            .widthIn(max = 312.dp)
-            .fillMaxWidth()
-            .padding(end = 3.dp, bottom = 3.dp)
-            .neoHardOffsetShadow(
-                cornerRadius = 18.dp,
-                offsetX = 4.dp,
-                offsetY = 4.dp,
-                shadowColor = hardShadow
-            )
-            .clip(RoundedCornerShape(18.dp))
-            .background(cardBg)
-            .border(1.6.dp, inkBorder, RoundedCornerShape(18.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {}
-            .testTag("wde_web_reader_popover")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 470.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Header + Toggle OFF/ON button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(IosOrange.copy(alpha = 0.2f))
-                        .border(1.2.dp, inkBorder, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MenuBook,
-                        contentDescription = null,
-                        tint = primaryInk,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Đọc sách trên web",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = primaryInk,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = if (isEnabled) "Đang áp dụng nền & chữ trực tiếp" else "Đang tắt",
-                        fontSize = 10.sp,
-                        color = secondaryInk,
-                        maxLines = 1
-                    )
-                }
-
-                NeoBrutalistPressBox(
-                    onClick = { onToggleEnabled(!isEnabled) },
-                    isPill = true,
-                    shadowOffset = 1.5.dp,
-                    pressDepth = 1.5.dp,
-                    borderWidth = 1.2.dp,
-                    containerColor = if (isEnabled) IosRed else IosGreen,
-                    borderColor = inkBorder,
-                    shadowColor = hardShadow,
-                    modifier = Modifier
-                        .height(30.dp)
-                        .testTag("wde_web_reader_toggle_button")
-                ) {
-                    Text(
-                        text = if (isEnabled) "Tắt" else "Bật",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 11.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onClose)
-                        .testTag("wde_web_reader_popover_close"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Đóng bảng đọc sách",
-                        tint = secondaryInk,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
-
-            HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
-
-            // 1. Font family selector (dropdown with live font preview)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Font chữ",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk,
-                    softWrap = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Box {
-                    NeoBrutalistPressBox(
-                        onClick = { fontMenuExpanded = true },
-                        isPill = true,
-                        shadowOffset = 2.dp,
-                        pressDepth = 1.5.dp,
-                        borderWidth = 1.4.dp,
-                        containerColor = trayBg,
-                        borderColor = inkBorder,
-                        shadowColor = hardShadow,
-                        modifier = Modifier.testTag("wde_web_reader_font_selector")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = currentFontName,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = IosBlue,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 135.dp)
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Chọn font chữ",
-                                tint = IosBlue,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-
-                    Neo3DDropdownMenu(
-                        expanded = fontMenuExpanded,
-                        onDismissRequest = { fontMenuExpanded = false },
-                        containerColor = cardBg,
-                        borderColor = inkBorder,
-                        shadowColor = hardShadow,
-                        modifier = Modifier.heightIn(max = 300.dp)
-                    ) {
-                        allFontOptions.forEach { fontOpt ->
-                            val selected = prefs.fontId == fontOpt.id
-                            val itemFamily = remember(fontOpt.id, customFonts) {
-                                ReaderFontRegistry.resolveFontFamily(fontOpt.id, customFonts)
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(1.dp)
-                                        ) {
-                                            Text(
-                                                text = fontOpt.displayName,
-                                                fontSize = 12.5.sp,
-                                                fontFamily = itemFamily,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) IosBlue else primaryInk,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = fontOpt.subtitle,
-                                                fontSize = 9.5.sp,
-                                                color = secondaryInk,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (selected) {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = IosBlue,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    fontMenuExpanded = false
-                                    onSelectFont(fontOpt.id)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
-
-            // 2. Cỡ chữ đọc web: Tiêu đề bên trái — [ - ] [ số ] [ + ] gọn bên phải
-            val clampedSize = prefs.fontSizeSp.coerceIn(13f, 36f)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Cỡ chữ",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk,
-                    softWrap = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    NeoBrutalistPressBox(
-                        onClick = { onAdjustFontSize(-1f) },
-                        enabled = clampedSize > 13f,
-                        isCircle = true,
-                        shadowOffset = 1.8.dp,
-                        pressDepth = 1.5.dp,
-                        borderWidth = 1.4.dp,
-                        containerColor = trayBg,
-                        borderColor = inkBorder,
-                        shadowColor = hardShadow,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("wde_web_reader_font_decrease")
-                    ) {
-                        Text(
-                            text = "−",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (clampedSize > 13f) primaryInk else secondaryInk.copy(alpha = 0.4f)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .widthIn(min = 52.dp)
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(trayBg)
-                            .border(1.2.dp, inkBorder.copy(alpha = 0.72f), RoundedCornerShape(50))
-                            .padding(horizontal = 8.dp)
-                            .testTag("wde_web_reader_font_slider"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${clampedSize.roundToInt()} sp",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = primaryInk,
-                            maxLines = 1
-                        )
-                    }
-                    NeoBrutalistPressBox(
-                        onClick = { onAdjustFontSize(1f) },
-                        enabled = clampedSize < 36f,
-                        isCircle = true,
-                        shadowOffset = 1.8.dp,
-                        pressDepth = 1.5.dp,
-                        borderWidth = 1.4.dp,
-                        containerColor = trayBg,
-                        borderColor = inkBorder,
-                        shadowColor = hardShadow,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("wde_web_reader_font_increase")
-                    ) {
-                        Text(
-                            text = "+",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (clampedSize < 36f) primaryInk else secondaryInk.copy(alpha = 0.4f)
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
-
-            // 3. Paper Background Themes (Solid + Textured Book Papers)
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text(
-                    text = "Màu nền giấy",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryInk
-                )
-
-                LiquidDropletSelectionContainer(
-                    selectedKey = prefs.paperTheme,
-                    accentColor = IosBlue,
-                    cornerRadius = 10.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    WdePaperColorSwatch(
-                        color = Color(0xFFFFFFFF),
-                        label = "Trắng",
-                        labelInk = Color(0xFF000000),
-                        selected = prefs.paperTheme == ReaderPaperTheme.EINK_WHITE,
-                        tag = "wde_paper_eink_white",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.EINK_WHITE) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.EINK_WHITE)
-                    )
-                    WdePaperColorSwatch(
-                        color = ReaderBrownPaper,
-                        label = "Cổ điển",
-                        labelInk = ReaderBrownInk,
-                        selected = prefs.paperTheme == ReaderPaperTheme.BOOK_BROWN,
-                        tag = "wde_paper_brown",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.BOOK_BROWN) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.BOOK_BROWN)
-                    )
-                    WdePaperColorSwatch(
-                        color = ReaderCreamPaper,
-                        label = "Vàng ấm",
-                        labelInk = ReaderCreamInk,
-                        selected = prefs.paperTheme == ReaderPaperTheme.WARM_CREAM,
-                        tag = "wde_paper_cream",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.WARM_CREAM) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.WARM_CREAM)
-                    )
-                    WdePaperColorSwatch(
-                        color = ReaderWhitePaper,
-                        label = "Ngà sáng",
-                        labelInk = ReaderWhiteInk,
-                        selected = prefs.paperTheme == ReaderPaperTheme.PURE_WHITE,
-                        tag = "wde_paper_white",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.PURE_WHITE) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.PURE_WHITE)
-                    )
-                    WdePaperColorSwatch(
-                        color = ReaderDarkPaper,
-                        label = "Tối",
-                        labelInk = ReaderDarkInk,
-                        selected = prefs.paperTheme == ReaderPaperTheme.DARK_NIGHT,
-                        tag = "wde_paper_dark",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.DARK_NIGHT) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.DARK_NIGHT)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    WdePaperImageSwatch(
-                        drawableRes = R.drawable.img_paper_old_book,
-                        label = "Giấy cũ",
-                        selected = prefs.paperTheme == ReaderPaperTheme.OLD_BOOK_PAPER,
-                        tag = "wde_paper_old_book",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.OLD_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.OLD_BOOK_PAPER)
-                    )
-                    WdePaperImageSwatch(
-                        drawableRes = R.drawable.img_paper_yellowed_book,
-                        label = "Ngả vàng",
-                        selected = prefs.paperTheme == ReaderPaperTheme.YELLOWED_BOOK_PAPER,
-                        tag = "wde_paper_yellowed_book",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.YELLOWED_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.YELLOWED_BOOK_PAPER)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    WdePaperImageSwatch(
-                        drawableRes = R.drawable.img_paper_aged_book,
-                        label = "Sách tuổi",
-                        selected = prefs.paperTheme == ReaderPaperTheme.AGED_BOOK_PAPER,
-                        tag = "wde_paper_aged_book",
-                        imageScale = 1.06f,
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.AGED_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.AGED_BOOK_PAPER)
-                    )
-                    WdePaperImageSwatch(
-                        drawableRes = R.drawable.img_paper_mulberry_book,
-                        label = "Dâu tằm",
-                        selected = prefs.paperTheme == ReaderPaperTheme.MULBERRY_BOOK_PAPER,
-                        tag = "wde_paper_mulberry_book",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.MULBERRY_BOOK_PAPER) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MULBERRY_BOOK_PAPER)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    WdePaperImageSwatch(
-                        drawableRes = R.drawable.bg_reader_vintage_floral,
-                        label = "Giấy cổ hoa văn",
-                        selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
-                        tag = "wde_paper_vintage_floral",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.VINTAGE_FLORAL)
-                    )
-                    WdePaperImageSwatch(
-                        drawableRes = R.drawable.img_paper_antique_parchment,
-                        label = "Giấy sách cổ",
-                        selected = prefs.paperTheme == ReaderPaperTheme.ANTIQUE_PARCHMENT,
-                        tag = "wde_paper_antique_parchment",
-                        onClick = { onSelectPaperTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
-                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.ANTIQUE_PARCHMENT)
-                    )
-                }
-                }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WdePaperColorSwatch(
-    color: Color,
-    label: String,
-    labelInk: Color,
-    selected: Boolean,
-    tag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val inkBorder = neoInkBorderColor()
-    Box(
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(color)
-            .border(
-                width = if (selected) 2.2.dp else 1.2.dp,
-                color = if (selected) IosBlue else inkBorder.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clickable(onClick = onClick)
-            .testTag(tag),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 10.5.sp,
-            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-            color = labelInk,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun WdePaperImageSwatch(
-    @DrawableRes drawableRes: Int,
-    label: String,
-    selected: Boolean,
-    tag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    imageScale: Float = 1f
-) {
-    val inkBorder = neoInkBorderColor()
-    Box(
-        modifier = modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .border(
-                width = if (selected) 2.2.dp else 1.2.dp,
-                color = if (selected) IosBlue else inkBorder.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clickable(onClick = onClick)
-            .testTag(tag),
-        contentAlignment = Alignment.Center
-    ) {
-        Image(
-            painter = painterResource(id = drawableRes),
-            contentDescription = label,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = imageScale
-                    scaleY = imageScale
-                }
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0x45FFF8EB))
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            modifier = Modifier.padding(horizontal = 6.dp)
-        ) {
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = IosBlue,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            Text(
-                text = label,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFF23160A),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
+// (WdeWebReaderStylePopover moved to dedicated WdeWebReaderDisplaySheet.kt)
 
 /**
  * Cửa sổ nổi hiển thị kết quả các chương/nội dung đã quét trong WDE

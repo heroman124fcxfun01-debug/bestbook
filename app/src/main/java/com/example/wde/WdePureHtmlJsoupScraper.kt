@@ -1,10 +1,20 @@
 package com.example.wde
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
 import com.example.data.LibraryManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -121,6 +131,11 @@ object WdePureHtmlJsoupScraper {
     private const val CHAPTER_DELAY_MS = 300L
     private const val MAX_TOC_PAGES_TO_SCAN = 25
     private const val MAX_COVER_BYTES = 4 * 1024 * 1024
+    private const val MAX_AUTO_HTML_CHAPTERS = 2000
+    private const val HTML_PROGRESS_CHANNEL_ID = "wde_pure_html_progress_channel"
+    private const val HTML_DONE_CHANNEL_ID = "wde_pure_html_done_channel"
+    private const val HTML_PROGRESS_NOTIF_ID = 5401
+    private const val HTML_DONE_NOTIF_ID = 5402
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -129,6 +144,9 @@ object WdePureHtmlJsoupScraper {
 
     @Volatile
     private var activeJob: Job? = null
+
+    @Volatile
+    private var lastAppContext: Context? = null
 
     @Volatile
     private var cachedTocUrl: String = ""
@@ -307,6 +325,28 @@ object WdePureHtmlJsoupScraper {
     }
 
     /**
+     * Chế độ Quét HTML tự động 1 chạm (dành cho ô dán link truyện nhanh trên màn hình WDE):
+     * Tự phân tích mục lục HTML, tải toàn bộ các chương (hoặc tự lần chuỗi chương kế tiếp đến hết),
+     * cập nhật thông báo tiến trình liên tục và đóng gói EPUB lưu thẳng vào máy + Thư viện.
+     */
+    fun startAutoFullHtmlScraping(
+        context: Context,
+        rawUrl: String,
+        onBookImported: ((bookId: String) -> Unit)? = null
+    ) {
+        startScraping(
+            context = context,
+            rawUrl = rawUrl,
+            fromChapter = 1,
+            toChapter = MAX_AUTO_HTML_CHAPTERS,
+            customBookTitle = "",
+            appendTarget = null,
+            autoScanAll = true,
+            onBookImported = onBookImported
+        )
+    }
+
+    /**
      * Bắt đầu quét thuần HTML 100% bằng Jsoup từ chương [fromChapter] đến chương [toChapter] (1-based inclusive)
      * và tự động đóng gói tệp EPUB bằng ZipOutputStream thuần của Java, lưu vào máy + Thư viện sách.
      */
@@ -317,6 +357,7 @@ object WdePureHtmlJsoupScraper {
         toChapter: Int,
         customBookTitle: String = "",
         appendTarget: WdeAppendTarget? = null,
+        autoScanAll: Boolean = false,
         onBookImported: ((bookId: String) -> Unit)? = null
     ) {
         val normalizedUrl = normalizeInputUrl(rawUrl)
@@ -334,6 +375,7 @@ object WdePureHtmlJsoupScraper {
         val safeTo = toChapter.coerceAtLeast(safeFrom).coerceAtMost(safeFrom + 1999)
         val expectedCount = (safeTo - safeFrom + 1).coerceAtLeast(1)
         val appCtx = context.applicationContext
+        lastAppContext = appCtx
 
         activeJob?.cancel()
         activeJob = scope.launch {
@@ -341,14 +383,21 @@ object WdePureHtmlJsoupScraper {
                 WdePureHtmlScrapeState(
                     phase = WdePureHtmlPhase.INSPECTING_TOC,
                     tocUrl = normalizedUrl,
-                    bookTitle = customBookTitle.trim().ifBlank { it.bookTitle },
+                    bookTitle = customBookTitle.trim(),
                     fromChapter = safeFrom,
                     toChapter = safeTo,
-                    totalToDownload = expectedCount,
-                    statusMessage = "Đang tải mã nguồn HTML mục lục bằng Jsoup...",
+                    totalToDownload = if (autoScanAll) 0 else expectedCount,
+                    statusMessage = "Đang phân tích mục lục HTML bằng Jsoup...",
                     appendTarget = appendTarget
                 )
             }
+            postProgressNotification(
+                ctx = appCtx,
+                title = "Quét HTML • Đang phân tích mục lục",
+                detail = extractHost(normalizedUrl).ifBlank { normalizedUrl },
+                current = 0,
+                total = 0
+            )
 
             try {
                 // 1. Tải danh sách chương từ mục lục thuần HTML (tận dụng cache nếu trùng URL và đủ chương)
@@ -444,11 +493,21 @@ object WdePureHtmlJsoupScraper {
                             skipped++
                         }
 
+                        val currentDone = offset + 1
                         _state.update {
                             it.copy(
-                                currentDownloadedCount = offset + 1,
+                                currentDownloadedCount = currentDone,
                                 succeededCount = scrapedChapters.size,
                                 skippedCount = skipped
+                            )
+                        }
+                        if (currentDone == 1 || currentDone == targetLinks.size || currentDone % 3 == 0) {
+                            postProgressNotification(
+                                ctx = appCtx,
+                                title = "Đang quét HTML • $resolvedTitle",
+                                detail = "Chương $currentDone/${targetLinks.size}: ${link.title.ifBlank { "Chương $chapterOrdinal" }}",
+                                current = currentDone,
+                                total = targetLinks.size
                             )
                         }
 
@@ -459,6 +518,7 @@ object WdePureHtmlJsoupScraper {
                     }
                 } else {
                     // Trường hợp B: Người dùng dán trực tiếp link một chương -> tự lần theo link Chương sau
+                    val reportedTotal = if (autoScanAll) 0 else expectedCount
                     _state.update {
                         it.copy(
                             phase = WdePureHtmlPhase.DOWNLOADING,
@@ -466,9 +526,13 @@ object WdePureHtmlJsoupScraper {
                             bookAuthor = resolvedAuthor,
                             bookGenre = resolvedGenre,
                             coverUrl = resolvedCoverUrl,
-                            totalToDownload = expectedCount,
+                            totalToDownload = reportedTotal,
                             currentDownloadedCount = 0,
-                            statusMessage = "Đang lần theo liên kết chương tiếp theo bằng Jsoup (trễ 300ms/chương)..."
+                            statusMessage = if (autoScanAll) {
+                                "Đang tự động quét nối tiếp từng chương bằng Jsoup..."
+                            } else {
+                                "Đang lần theo liên kết chương tiếp theo bằng Jsoup (trễ 300ms/chương)..."
+                            }
                         )
                     }
 
@@ -487,7 +551,11 @@ object WdePureHtmlJsoupScraper {
                             it.copy(
                                 currentDownloadedCount = fetchedCount,
                                 currentChapterTitle = "Chương $chapterOrdinal",
-                                statusMessage = "Đang tải chương ${fetchedCount + 1}/$expectedCount bằng Jsoup..."
+                                statusMessage = if (autoScanAll) {
+                                    "Đang tải chương ${fetchedCount + 1} bằng Jsoup..."
+                                } else {
+                                    "Đang tải chương ${fetchedCount + 1}/$expectedCount bằng Jsoup..."
+                                }
                             )
                         }
 
@@ -524,6 +592,19 @@ object WdePureHtmlJsoupScraper {
                                 skippedCount = skipped
                             )
                         }
+                        if (fetchedCount == 1 || fetchedCount % 3 == 0) {
+                            postProgressNotification(
+                                ctx = appCtx,
+                                title = "Đang quét HTML • $resolvedTitle",
+                                detail = if (autoScanAll) {
+                                    "Đã tải $fetchedCount chương • ${extracted.title}"
+                                } else {
+                                    "Chương $fetchedCount/$expectedCount • ${extracted.title}"
+                                },
+                                current = fetchedCount,
+                                total = if (autoScanAll) 0 else expectedCount
+                            )
+                        }
 
                         cursorUrl = extracted.nextChapterUrl.takeIf { it.isNotBlank() }
                         if (!cursorUrl.isNullOrBlank() && fetchedCount < expectedCount) {
@@ -543,9 +624,16 @@ object WdePureHtmlJsoupScraper {
                 _state.update {
                     it.copy(
                         phase = WdePureHtmlPhase.PACKAGING,
-                        statusMessage = "Đang đóng gói ${scrapedChapters.size} chương thành tệp .epub bằng ZipOutputStream..."
+                        statusMessage = "Đang đóng gói ${scrapedChapters.size} chương thành tệp .epub..."
                     )
                 }
+                postProgressNotification(
+                    ctx = appCtx,
+                    title = "Đang đóng gói EPUB • $resolvedTitle",
+                    detail = "Đang nén ${scrapedChapters.size} chương & lưu vào Thư viện...",
+                    current = 96,
+                    total = 100
+                )
 
                 val coverBytes = if (appendTarget == null && resolvedCoverUrl.isNotBlank()) {
                     downloadCoverPureJsoup(resolvedCoverUrl, referer = normalizedUrl)
@@ -642,10 +730,28 @@ object WdePureHtmlJsoupScraper {
                     )
                 }
 
+                WdeScraperEngine.recordExternalRecentBook(
+                    context = appCtx,
+                    bookId = finalBookId,
+                    title = finalBookTitle,
+                    sourceHost = extractHost(normalizedUrl),
+                    chapterCount = finalChapterCount
+                )
+                postCompletedNotification(
+                    ctx = appCtx,
+                    title = "Quét HTML hoàn tất • $finalBookTitle",
+                    detail = if (appendTarget != null) {
+                        "Đã gộp thêm ${scrapedChapters.size} chương (tổng $finalChapterCount chương)."
+                    } else {
+                        "Đã tải xong $finalChapterCount chương và lưu vào Thư viện."
+                    }
+                )
+
                 withContext(Dispatchers.Main) {
                     onBookImported?.invoke(finalBookId)
                 }
             } catch (ce: CancellationException) {
+                cancelProgressNotification(appCtx)
                 _state.update {
                     it.copy(
                         phase = WdePureHtmlPhase.CANCELLED,
@@ -654,10 +760,17 @@ object WdePureHtmlJsoupScraper {
                     )
                 }
             } catch (t: Throwable) {
+                val friendlyErr = formatFriendlyError(t)
+                cancelProgressNotification(appCtx)
+                postCompletedNotification(
+                    ctx = appCtx,
+                    title = "Quét HTML không thành công",
+                    detail = friendlyErr
+                )
                 _state.update {
                     it.copy(
                         phase = WdePureHtmlPhase.ERROR,
-                        errorMessage = formatFriendlyError(t),
+                        errorMessage = friendlyErr,
                         statusMessage = ""
                     )
                 }
@@ -668,6 +781,7 @@ object WdePureHtmlJsoupScraper {
     fun cancelScraping() {
         activeJob?.cancel()
         activeJob = null
+        lastAppContext?.let { cancelProgressNotification(it) }
         _state.update {
             if (it.isBusy) {
                 it.copy(
@@ -682,6 +796,7 @@ object WdePureHtmlJsoupScraper {
 
     fun resetStatus() {
         if (!_state.value.isBusy) {
+            lastAppContext?.let { cancelProgressNotification(it) }
             _state.update {
                 it.copy(
                     phase = WdePureHtmlPhase.IDLE,
@@ -689,6 +804,114 @@ object WdePureHtmlJsoupScraper {
                     statusMessage = ""
                 )
             }
+        }
+    }
+
+    private fun canPostNotifications(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun ensureNotificationChannels(ctx: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(HTML_PROGRESS_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    HTML_PROGRESS_CHANNEL_ID,
+                    "Tiến trình quét truyện HTML",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Hiển thị thanh tiến trình tải chương truyện HTML nền."
+                    setShowBadge(false)
+                }
+            )
+        }
+        if (nm.getNotificationChannel(HTML_DONE_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    HTML_DONE_CHANNEL_ID,
+                    "Hoàn tất quét truyện HTML",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Thông báo khi quá trình quét truyện HTML hoàn tất hoặc gặp lỗi."
+                }
+            )
+        }
+    }
+
+    private fun buildOpenAppPendingIntent(ctx: Context): PendingIntent {
+        val intent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            ctx,
+            5400,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun postProgressNotification(
+        ctx: Context,
+        title: String,
+        detail: String,
+        current: Int,
+        total: Int
+    ) {
+        if (!canPostNotifications(ctx)) return
+        runCatching {
+            ensureNotificationChannels(ctx)
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val indeterminate = total <= 0
+            val builder = NotificationCompat.Builder(ctx, HTML_PROGRESS_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(title)
+                .setContentText(detail)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setContentIntent(buildOpenAppPendingIntent(ctx))
+                .setProgress(
+                    if (indeterminate) 0 else total.coerceAtLeast(1),
+                    if (indeterminate) 0 else current.coerceIn(0, total.coerceAtLeast(1)),
+                    indeterminate
+                )
+            nm.notify(HTML_PROGRESS_NOTIF_ID, builder.build())
+        }
+    }
+
+    private fun postCompletedNotification(
+        ctx: Context,
+        title: String,
+        detail: String
+    ) {
+        cancelProgressNotification(ctx)
+        if (!canPostNotifications(ctx)) return
+        runCatching {
+            ensureNotificationChannels(ctx)
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val builder = NotificationCompat.Builder(ctx, HTML_DONE_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(title)
+                .setContentText(detail)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+                .setAutoCancel(true)
+                .setContentIntent(buildOpenAppPendingIntent(ctx))
+            nm.notify(HTML_DONE_NOTIF_ID, builder.build())
+        }
+    }
+
+    private fun cancelProgressNotification(ctx: Context) {
+        runCatching {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(HTML_PROGRESS_NOTIF_ID)
         }
     }
 

@@ -1223,10 +1223,28 @@ private fun EpubCleanNavHost(
                                 }
                             },
                             onOpenUrlInBrowser = { rawUrl ->
-                                WdeScraperEngine.loadUrlOrSearch(context, rawUrl)
+                                WdeScraperEngine.openUrlInNewTab(context, rawUrl)
                                 navController.navigate(ROUTE_WDE_BROWSER) {
                                     launchSingleTop = true
                                 }
+                            },
+                            onSwitchTabAndOpen = { tabId ->
+                                WdeScraperEngine.switchToTab(context, tabId)
+                                navController.navigate(ROUTE_WDE_BROWSER) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onCreateNewTabAndOpen = {
+                                WdeScraperEngine.createNewTab(context)
+                                navController.navigate(ROUTE_WDE_BROWSER) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onCloseTab = { tabId ->
+                                WdeScraperEngine.closeTab(context, tabId)
+                            },
+                            onPureHtmlBookImported = { _ ->
+                                libraryViewModel.refreshLibrary()
                             },
                             onStopAndSaveClick = {
                                 WdeScraperEngine.stopAndBuildEpub(context)

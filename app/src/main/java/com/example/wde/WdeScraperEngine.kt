@@ -102,7 +102,17 @@ object WdeScraperEngine {
     @Volatile
     private var appContext: Context? = null
 
-    private var webView: WebView? = null
+    private val tabWebViews = LinkedHashMap<String, WebView>()
+    private val tabMeta = LinkedHashMap<String, WdeBrowserTab>()
+
+    @Volatile
+    private var activeTabId: String = ""
+
+    private var tabCounter: Int = 1
+
+    private val webView: WebView?
+        get() = tabWebViews[activeTabId]
+
     private var scrapeJob: Job? = null
 
     private val collectedChapters = CopyOnWriteArrayList<WdeScrapedChapter>()
@@ -333,18 +343,105 @@ object WdeScraperEngine {
         _navigationEvents.tryEmit(event)
     }
 
+    private fun generateNextTabId(): String {
+        var id: String
+        do {
+            id = "tab_${tabCounter++}"
+        } while (tabMeta.containsKey(id) || tabWebViews.containsKey(id))
+        return id
+    }
+
+    private fun friendlyTabTitle(url: String, title: String? = null): String {
+        val cleanTitle = title?.trim().orEmpty()
+        if (cleanTitle.isNotEmpty() && !cleanTitle.equals("about:blank", ignoreCase = true)) {
+            return cleanTitle
+        }
+        val host = normalizeHost(url)
+        return host.ifBlank { "Tab mới" }
+    }
+
+    private fun updateTabMetadata(
+        tabId: String,
+        transform: (WdeBrowserTab) -> WdeBrowserTab
+    ) {
+        val existing = tabMeta[tabId] ?: WdeBrowserTab(id = tabId)
+        tabMeta[tabId] = transform(existing)
+    }
+
+    private fun syncActiveTabToState(wv: WebView? = tabWebViews[activeTabId]) {
+        val activeMeta = tabMeta[activeTabId]
+        val safeUrl = wv?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: activeMeta?.url
+            ?: _state.value.currentUrl.ifBlank { WdeSessionState.DEFAULT_HOME_URL }
+        val hostKey = normalizeHost(safeUrl)
+        val safeTitle = wv?.title?.trim()?.takeIf { it.isNotEmpty() && it != "about:blank" }
+            ?: activeMeta?.title.orEmpty()
+        if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+            lastKnownWebUrl = safeUrl
+            persistLastUrl(safeUrl)
+        }
+        _state.update {
+            it.copy(
+                currentUrl = safeUrl,
+                currentHost = hostKey,
+                savedNextTargetForHost = customNextTargetsByHost[hostKey],
+                pageTitle = safeTitle,
+                isPageLoading = activeMeta?.isLoading == true,
+                loadProgress = activeMeta?.loadProgress ?: 100,
+                canGoBack = wv?.canGoBack() == true,
+                canGoForward = wv?.canGoForward() == true,
+                tabs = tabMeta.values.toList(),
+                activeTabId = activeTabId,
+                errorMessage = null
+            )
+        }
+    }
+
     /**
-     * Khởi tạo (nếu chưa có) và trả về đối tượng WebView gốc duy nhất,
-     * hỗ trợ đầy đủ JavaScript, Cookie, phiên đăng nhập và hiển thị chuẩn di động.
+     * Khởi tạo (nếu chưa có) và trả về đối tượng WebView của tab đang hoạt động,
+     * hỗ trợ đầy đủ đa tab kiểu Chrome, JavaScript, Cookie, phiên đăng nhập và hiển thị chuẩn di động.
      */
     @SuppressLint("SetJavaScriptEnabled")
     fun obtainWebView(context: Context): WebView {
         ensureInitialized(context)
-        val existing = webView
-        if (existing != null) return existing
+        if (activeTabId.isBlank() || !tabMeta.containsKey(activeTabId)) {
+            val firstId = tabMeta.keys.firstOrNull() ?: run {
+                val initialUrl = _state.value.currentUrl.ifBlank { WdeSessionState.DEFAULT_HOME_URL }
+                val createdId = generateNextTabId()
+                tabMeta[createdId] = WdeBrowserTab(
+                    id = createdId,
+                    url = initialUrl,
+                    title = friendlyTabTitle(initialUrl)
+                )
+                createdId
+            }
+            activeTabId = firstId
+        }
+        val existing = tabWebViews[activeTabId]
+        if (existing != null) {
+            if (_state.value.tabs.size != tabMeta.size || _state.value.activeTabId != activeTabId) {
+                syncActiveTabToState(existing)
+            }
+            return existing
+        }
 
+        val initialUrl = tabMeta[activeTabId]?.url
+            ?.takeIf { it.isNotBlank() }
+            ?: _state.value.currentUrl.ifBlank { WdeSessionState.DEFAULT_HOME_URL }
+        val wv = createWebViewForTab(context, activeTabId, initialUrl)
+        tabWebViews[activeTabId] = wv
+        syncActiveTabToState(wv)
+        return wv
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createWebViewForTab(
+        context: Context,
+        tabId: String,
+        initialUrl: String
+    ): WebView {
         val ctx = context.applicationContext
-        val wv = WebView(ctx).apply {
+        return WebView(ctx).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -402,18 +499,40 @@ object WdeScraperEngine {
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    _state.update {
-                        it.copy(
-                            loadProgress = newProgress.coerceIn(0, 100),
-                            isPageLoading = newProgress < 100
+                    val clamped = newProgress.coerceIn(0, 100)
+                    updateTabMetadata(tabId) { tab ->
+                        tab.copy(
+                            loadProgress = clamped,
+                            isLoading = clamped < 100
                         )
+                    }
+                    _state.update { state ->
+                        if (tabId == activeTabId) {
+                            state.copy(
+                                loadProgress = clamped,
+                                isPageLoading = clamped < 100,
+                                tabs = tabMeta.values.toList()
+                            )
+                        } else {
+                            state.copy(tabs = tabMeta.values.toList())
+                        }
                     }
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     val safeTitle = title?.trim().orEmpty()
                     if (safeTitle.isNotEmpty()) {
-                        _state.update { it.copy(pageTitle = safeTitle) }
+                        updateTabMetadata(tabId) { tab -> tab.copy(title = safeTitle) }
+                        _state.update { state ->
+                            if (tabId == activeTabId) {
+                                state.copy(
+                                    pageTitle = safeTitle,
+                                    tabs = tabMeta.values.toList()
+                                )
+                            } else {
+                                state.copy(tabs = tabMeta.values.toList())
+                            }
+                        }
                     }
                 }
 
@@ -529,31 +648,49 @@ object WdeScraperEngine {
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    isPageCurrentlyLoading = true
-                    lastMainFrameError = null
+                    val isActive = tabId == activeTabId
                     val safeUrl = url.orEmpty()
-                    if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
-                        lastKnownWebUrl = safeUrl
-                        persistLastUrl(safeUrl)
-                    }
-                    val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
-                    _state.update {
-                        it.copy(
-                            currentUrl = safeUrl.ifBlank { it.currentUrl },
-                            currentHost = hostKey,
-                            savedNextTargetForHost = customNextTargetsByHost[hostKey],
-                            isPageLoading = true,
-                            loadProgress = 12,
-                            canGoBack = view?.canGoBack() == true,
-                            canGoForward = view?.canGoForward() == true
+                    updateTabMetadata(tabId) { tab ->
+                        tab.copy(
+                            url = safeUrl.ifBlank { tab.url },
+                            title = if (safeUrl.isNotBlank() && tab.title == "Tab mới") {
+                                friendlyTabTitle(safeUrl)
+                            } else {
+                                tab.title
+                            },
+                            isLoading = true,
+                            loadProgress = 12
                         )
+                    }
+                    if (isActive) {
+                        isPageCurrentlyLoading = true
+                        lastMainFrameError = null
+                        if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+                            lastKnownWebUrl = safeUrl
+                            persistLastUrl(safeUrl)
+                        }
+                        val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
+                        _state.update {
+                            it.copy(
+                                currentUrl = safeUrl.ifBlank { it.currentUrl },
+                                currentHost = hostKey,
+                                savedNextTargetForHost = customNextTargetsByHost[hostKey],
+                                isPageLoading = true,
+                                loadProgress = 12,
+                                canGoBack = view?.canGoBack() == true,
+                                canGoForward = view?.canGoForward() == true,
+                                tabs = tabMeta.values.toList()
+                            )
+                        }
+                    } else {
+                        _state.update { it.copy(tabs = tabMeta.values.toList()) }
                     }
                 }
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
                     if (view != null) {
-                        if (isTurboScanActive) {
+                        if (isTurboScanActive && tabId == activeTabId) {
                             view.evaluateJavascript(WdeDomExtractorJs.INJECT_TURBO_NO_ANIM_CSS_JS, null)
                         }
                         if (activeWebReaderConfig.enabled) {
@@ -562,24 +699,27 @@ object WdeScraperEngine {
                                 null
                             )
                         }
-                        if (!isTurboScanActive) {
+                        if (!isTurboScanActive && tabId == activeTabId) {
                             injectRealtimeObserverAndAutoNext(view)
                         }
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    isPageCurrentlyLoading = false
-                    pageLoadSequence++
+                    val isActive = tabId == activeTabId
                     runCatching { CookieManager.getInstance().flush() }
                     val safeUrl = url.orEmpty()
-                    if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
-                        lastKnownWebUrl = safeUrl
-                        persistLastUrl(safeUrl)
-                    }
                     val safeTitle = view?.title?.trim().orEmpty()
+                    updateTabMetadata(tabId) { tab ->
+                        tab.copy(
+                            url = safeUrl.ifBlank { tab.url },
+                            title = friendlyTabTitle(safeUrl.ifBlank { tab.url }, safeTitle.ifBlank { tab.title }),
+                            isLoading = false,
+                            loadProgress = 100
+                        )
+                    }
                     if (view != null) {
-                        if (isTurboScanActive) {
+                        if (isTurboScanActive && isActive) {
                             view.evaluateJavascript(WdeDomExtractorJs.INJECT_TURBO_NO_ANIM_CSS_JS, null)
                         }
                         if (activeWebReaderConfig.enabled) {
@@ -589,22 +729,33 @@ object WdeScraperEngine {
                             )
                         }
                         view.evaluateJavascript(WdeDomExtractorJs.REBIND_ACTIVE_IFRAME_JS, null)
-                        if (!isTurboScanActive) {
+                        if (!isTurboScanActive && isActive) {
                             injectRealtimeObserverAndAutoNext(view)
                         }
                     }
-                    val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
-                    _state.update {
-                        it.copy(
-                            currentUrl = safeUrl.ifBlank { it.currentUrl },
-                            currentHost = hostKey,
-                            savedNextTargetForHost = customNextTargetsByHost[hostKey],
-                            pageTitle = safeTitle.ifBlank { it.pageTitle },
-                            isPageLoading = false,
-                            loadProgress = 100,
-                            canGoBack = view?.canGoBack() == true,
-                            canGoForward = view?.canGoForward() == true
-                        )
+                    if (isActive) {
+                        isPageCurrentlyLoading = false
+                        pageLoadSequence++
+                        if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+                            lastKnownWebUrl = safeUrl
+                            persistLastUrl(safeUrl)
+                        }
+                        val hostKey = normalizeHost(safeUrl.ifBlank { _state.value.currentUrl })
+                        _state.update {
+                            it.copy(
+                                currentUrl = safeUrl.ifBlank { it.currentUrl },
+                                currentHost = hostKey,
+                                savedNextTargetForHost = customNextTargetsByHost[hostKey],
+                                pageTitle = safeTitle.ifBlank { it.pageTitle },
+                                isPageLoading = false,
+                                loadProgress = 100,
+                                canGoBack = view?.canGoBack() == true,
+                                canGoForward = view?.canGoForward() == true,
+                                tabs = tabMeta.values.toList()
+                            )
+                        }
+                    } else {
+                        _state.update { it.copy(tabs = tabMeta.values.toList()) }
                     }
                 }
 
@@ -685,15 +836,15 @@ object WdeScraperEngine {
                     } else {
                         true
                     }
-                    Log.w(TAG, "WebView render process gone (didCrash=$crashed); recovering cleanly.")
+                    Log.w(TAG, "WebView render process gone (tabId=$tabId, didCrash=$crashed); recovering cleanly.")
                     val host = (view?.parent as? FrameLayout)
-                    val lastUrl = _state.value.currentUrl
+                    val lastUrl = tabMeta[tabId]?.url ?: _state.value.currentUrl
                     runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
                     runCatching { view?.destroy() }
-                    if (webView === view) {
-                        webView = null
+                    if (tabWebViews[tabId] === view) {
+                        tabWebViews.remove(tabId)
                     }
-                    if (host != null && host.isAttachedToWindow) {
+                    if (tabId == activeTabId && host != null && host.isAttachedToWindow) {
                         val recreated = obtainWebView(host.context)
                         attachWebView(host.context, host)
                         if (lastUrl.startsWith("http://") || lastUrl.startsWith("https://")) {
@@ -704,23 +855,97 @@ object WdeScraperEngine {
                 }
             }
 
-            val initialUrl = _state.value.currentUrl.ifBlank { WdeSessionState.DEFAULT_HOME_URL }
-            loadUrl(initialUrl)
+            loadUrl(initialUrl.ifBlank { WdeSessionState.DEFAULT_HOME_URL })
         }
-
-        webView = wv
-        return wv
     }
 
     /**
-     * Gắn WebView sống vào một FrameLayout hiển thị (hoặc khung giữ nền 1dp khi thu nhỏ).
+     * Mở một địa chỉ web (hoặc từ khóa tìm kiếm) trong một TAB RIÊNG MỚI kiểu Chrome,
+     * tuyệt đối không ghi đè hay làm mất trang sách đang đọc dở ở các tab trước đó.
+     */
+    fun openUrlInNewTab(context: Context, rawInput: String): String {
+        ensureInitialized(context)
+        val trimmed = rawInput.trim()
+        val normalized = if (trimmed.isEmpty()) {
+            WdeSessionState.DEFAULT_HOME_URL
+        } else {
+            normalizeUserUrl(trimmed)
+        }
+        val newTabId = generateNextTabId()
+        tabMeta[newTabId] = WdeBrowserTab(
+            id = newTabId,
+            url = normalized,
+            title = friendlyTabTitle(normalized),
+            isLoading = true,
+            loadProgress = 12
+        )
+        activeTabId = newTabId
+        lastMainFrameError = null
+        val newWebView = createWebViewForTab(context, newTabId, normalized)
+        tabWebViews[newTabId] = newWebView
+        syncActiveTabToState(newWebView)
+        return newTabId
+    }
+
+    /**
+     * Tạo một tab trống mới kiểu Chrome mà không làm ảnh hưởng các tab đang mở.
+     */
+    fun createNewTab(
+        context: Context,
+        initialUrl: String = WdeSessionState.DEFAULT_HOME_URL
+    ): String = openUrlInNewTab(context, initialUrl)
+
+    /**
+     * Chuyển nhanh sang một tab đang mở khác mà vẫn giữ nguyên toàn bộ trạng thái cuộn & lịch sử trang.
+     */
+    fun switchToTab(context: Context, tabId: String) {
+        ensureInitialized(context)
+        if (!tabMeta.containsKey(tabId)) return
+        if (activeTabId == tabId && tabWebViews.containsKey(tabId)) {
+            syncActiveTabToState(tabWebViews[tabId])
+            return
+        }
+        activeTabId = tabId
+        lastMainFrameError = null
+        val wv = obtainWebView(context)
+        syncActiveTabToState(wv)
+    }
+
+    /**
+     * Đóng một tab bất kỳ; nếu đóng tab cuối cùng sẽ tự mở lại 1 tab mặc định sạch.
+     */
+    fun closeTab(context: Context, tabId: String) {
+        ensureInitialized(context)
+        if (!tabMeta.containsKey(tabId)) return
+        val removedView = tabWebViews.remove(tabId)
+        if (removedView != null) {
+            runCatching { (removedView.parent as? ViewGroup)?.removeView(removedView) }
+            runCatching { removedView.stopLoading() }
+            runCatching { removedView.destroy() }
+        }
+        tabMeta.remove(tabId)
+        if (tabMeta.isEmpty()) {
+            openUrlInNewTab(context, WdeSessionState.DEFAULT_HOME_URL)
+            return
+        }
+        if (activeTabId == tabId) {
+            activeTabId = tabMeta.keys.last()
+            val nextWv = obtainWebView(context)
+            syncActiveTabToState(nextWv)
+        } else {
+            _state.update { it.copy(tabs = tabMeta.values.toList(), activeTabId = activeTabId) }
+        }
+    }
+
+    /**
+     * Gắn WebView sống của tab đang hoạt động vào một FrameLayout hiển thị (hoặc khung giữ nền 1dp khi thu nhỏ).
      */
     fun getActiveWebView(): WebView? = webView
 
     fun attachWebView(context: Context, container: FrameLayout) {
         val wv = obtainWebView(context)
         val currentParent = wv.parent as? ViewGroup
-        if (currentParent !== container) {
+        if (currentParent !== container || container.childCount != 1 || container.getChildAt(0) !== wv) {
             currentParent?.removeView(wv)
             container.removeAllViews()
             container.addView(
@@ -736,9 +961,15 @@ object WdeScraperEngine {
     }
 
     fun detachWebViewIfHostedBy(container: FrameLayout) {
-        val wv = webView ?: return
-        if (wv.parent === container) {
-            container.removeView(wv)
+        var detachedAny = false
+        for (i in container.childCount - 1 downTo 0) {
+            val child = container.getChildAt(i)
+            if (child is WebView) {
+                container.removeViewAt(i)
+                detachedAny = true
+            }
+        }
+        if (detachedAny) {
             // Nếu đang quét chạy nền mà Activity/Composable vừa rời đi -> bàn giao ngay WebView cho Service giữ sống
             val ctx = appContext
             if (ctx != null && _state.value.isActiveJob) {
@@ -809,6 +1040,14 @@ object WdeScraperEngine {
         if (trimmed.isEmpty()) return
         val normalized = normalizeUserUrl(trimmed)
         lastMainFrameError = null
+        updateTabMetadata(activeTabId) { tab ->
+            tab.copy(
+                url = normalized,
+                title = friendlyTabTitle(normalized),
+                isLoading = true,
+                loadProgress = 12
+            )
+        }
         wv.loadUrl(normalized)
         val hostKey = normalizeHost(normalized)
         _state.update {
@@ -816,6 +1055,7 @@ object WdeScraperEngine {
                 currentUrl = normalized,
                 currentHost = hostKey,
                 savedNextTargetForHost = customNextTargetsByHost[hostKey],
+                tabs = tabMeta.values.toList(),
                 errorMessage = null
             )
         }
@@ -4112,6 +4352,15 @@ object WdeScraperEngine {
         customNextTargetsByHost.putAll(parseCustomNextTargets(customTargetsJson))
         val hostKey = normalizeHost(lastUrl)
         val pendingCheckpoint = WdeCheckpointManager.loadCheckpoint(ctx)
+        if (tabMeta.isEmpty()) {
+            val initialTabId = generateNextTabId()
+            tabMeta[initialTabId] = WdeBrowserTab(
+                id = initialTabId,
+                url = lastUrl,
+                title = friendlyTabTitle(lastUrl)
+            )
+            activeTabId = initialTabId
+        }
         _state.update {
             it.copy(
                 currentUrl = lastUrl,
@@ -4122,7 +4371,9 @@ object WdeScraperEngine {
                 maxBackgroundMinutes = savedMaxBgMinutes,
                 minPageDelayMs = savedMinPageDelayMs,
                 turboModeEnabled = savedTurboEnabled,
-                pendingCheckpoint = pendingCheckpoint
+                pendingCheckpoint = pendingCheckpoint,
+                tabs = tabMeta.values.toList(),
+                activeTabId = activeTabId
             )
         }
     }
@@ -4240,6 +4491,32 @@ object WdeScraperEngine {
             .putString(KEY_RECENT_BOOKS, arr.toString())
             .apply()
         _state.update { it.copy(recentBooks = updated) }
+    }
+
+    /**
+     * Ghi nhận sách EPUB được tạo từ bộ quét thuần HTML (Jsoup) vào danh sách sách WDE gần đây
+     * và phát tín hiệu làm mới Thư viện sách.
+     */
+    fun recordExternalRecentBook(
+        context: Context,
+        bookId: String,
+        title: String,
+        sourceHost: String,
+        chapterCount: Int
+    ) {
+        val ctx = context.applicationContext
+        ensureInitialized(ctx)
+        saveRecentBookRecord(
+            ctx = ctx,
+            record = WdeRecentBookRecord(
+                bookId = bookId,
+                title = title,
+                sourceHost = normalizeHost(sourceHost).ifBlank { sourceHost },
+                chapterCount = chapterCount,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+        _libraryUpdatedEvents.tryEmit(bookId)
     }
 
     fun removeRecentBookRecord(context: Context, bookId: String) {

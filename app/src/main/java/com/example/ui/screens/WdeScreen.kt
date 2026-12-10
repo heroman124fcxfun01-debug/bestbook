@@ -1,8 +1,17 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +36,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
@@ -39,11 +52,14 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +83,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.IosFloatingDialog
 import com.example.ui.components.IosPrimaryButton
@@ -80,6 +99,10 @@ import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosOrange
 import com.example.ui.theme.IosRed
 import com.example.ui.theme.NeoInkLight
+import com.example.wde.WdeBrowserTab
+import com.example.wde.WdePureHtmlJsoupScraper
+import com.example.wde.WdePureHtmlPhase
+import com.example.wde.WdePureHtmlScrapeState
 import com.example.wde.WdeRecentBookRecord
 import com.example.wde.WdeScanCheckpoint
 import com.example.wde.WdeScrapePhase
@@ -110,6 +133,10 @@ fun WdeScreen(
     wdeState: WdeSessionState,
     onOpenBrowserClick: () -> Unit,
     onOpenUrlInBrowser: (String) -> Unit,
+    onSwitchTabAndOpen: (String) -> Unit = {},
+    onCreateNewTabAndOpen: () -> Unit = {},
+    onCloseTab: (String) -> Unit = {},
+    onPureHtmlBookImported: (String) -> Unit = {},
     onStopAndSaveClick: () -> Unit,
     onCancelAndExitClick: () -> Unit,
     onOpenScrapedBook: (String) -> Unit,
@@ -121,6 +148,7 @@ fun WdeScreen(
     onDiscardCheckpoint: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val paperBg = neoPaperSurfaceColor()
     val trayBg = neoSecondaryPaperColor()
     val borderCol = neoInkBorderColor()
@@ -130,9 +158,50 @@ fun WdeScreen(
 
     var quickUrlInput by remember { mutableStateOf("") }
     var showCommunityInfoDialog by remember { mutableStateOf(false) }
+    val pureHtmlState by WdePureHtmlJsoupScraper.state.collectAsStateWithLifecycle()
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun readClipboardLink(): String {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        return cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+    }
+
+    fun startAutoHtmlScanFromLink(rawLink: String) {
+        val trimmed = rawLink.trim()
+        if (trimmed.isEmpty()) {
+            Toast.makeText(context, "Vui lòng dán link truyện cần quét HTML.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        focusManager.clearFocus()
+        ensureNotificationPermission()
+        quickUrlInput = ""
+        WdePureHtmlJsoupScraper.startAutoFullHtmlScraping(
+            context = context,
+            rawUrl = trimmed,
+            onBookImported = { bookId ->
+                onPureHtmlBookImported(bookId)
+            }
+        )
+    }
 
     // Kiểm tra điểm dừng wde_scan_checkpoint.json mỗi khi người dùng mở lại tab WDE
     LaunchedEffect(Unit) {
+        WdeScraperEngine.ensureInitialized(context)
         WdeScraperEngine.refreshPendingCheckpoint(context)
     }
     val pendingCheckpoint = wdeState.pendingCheckpoint?.takeIf {
@@ -358,22 +427,26 @@ fun WdeScreen(
                         }
                     }
 
-                    // Quick URL pill input
+                    // Quick Auto Pure-HTML Scan pill input (tự động quét HTML bằng Jsoup, KHÔNG mở trình duyệt)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
                             .clip(RoundedCornerShape(50))
                             .background(trayBg)
-                            .border(1.2.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(50))
-                            .padding(start = 14.dp, end = 6.dp),
+                            .border(
+                                width = 1.2.dp,
+                                color = if (pureHtmlState.isBusy) IosGreen else borderCol.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(50)
+                            )
+                            .padding(start = 12.dp, end = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Language,
-                            contentDescription = null,
-                            tint = secondaryInk,
+                            imageVector = Icons.Rounded.Code,
+                            contentDescription = "Quét HTML tự động",
+                            tint = IosGreen,
                             modifier = Modifier.size(16.dp)
                         )
                         Box(
@@ -382,34 +455,41 @@ fun WdeScreen(
                         ) {
                             if (quickUrlInput.isEmpty()) {
                                 Text(
-                                    text = "Dán link chương truyện hoặc từ khóa…",
+                                    text = "Dán link truyện để tự quét HTML…",
                                     fontSize = 11.5.sp,
-                                    color = secondaryInk.copy(alpha = 0.7f),
+                                    color = secondaryInk.copy(alpha = 0.72f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             BasicTextField(
                                 value = quickUrlInput,
-                                onValueChange = { quickUrlInput = it },
+                                onValueChange = { incoming ->
+                                    val prevLen = quickUrlInput.length
+                                    quickUrlInput = incoming
+                                    val trimmed = incoming.trim()
+                                    val looksLikePastedUrl = (trimmed.length - prevLen) >= 12 &&
+                                        (trimmed.startsWith("http://", ignoreCase = true) ||
+                                            trimmed.startsWith("https://", ignoreCase = true)) &&
+                                        !trimmed.contains(' ')
+                                    if (looksLikePastedUrl && !pureHtmlState.isBusy) {
+                                        startAutoHtmlScanFromLink(trimmed)
+                                    }
+                                },
                                 singleLine = true,
                                 textStyle = TextStyle(
                                     fontSize = 12.sp,
                                     color = primaryInk,
                                     fontWeight = FontWeight.Medium
                                 ),
-                                cursorBrush = SolidColor(IosBlue),
+                                cursorBrush = SolidColor(IosGreen),
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Uri,
                                     imeAction = ImeAction.Go
                                 ),
                                 keyboardActions = KeyboardActions(
                                     onGo = {
-                                        if (quickUrlInput.isNotBlank()) {
-                                            val target = quickUrlInput.trim()
-                                            quickUrlInput = ""
-                                            onOpenUrlInBrowser(target)
-                                        }
+                                        startAutoHtmlScanFromLink(quickUrlInput)
                                     }
                                 ),
                                 modifier = Modifier
@@ -417,21 +497,45 @@ fun WdeScreen(
                                     .testTag("wde_quick_url_input")
                             )
                         }
+                        // Nút Dán nhanh từ bộ nhớ tạm & tự quét HTML ngay
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(paperBg)
+                                .border(1.dp, borderCol.copy(alpha = 0.5f), CircleShape)
+                                .clickable {
+                                    val pasted = readClipboardLink()
+                                    if (pasted.isNotBlank()) {
+                                        startAutoHtmlScanFromLink(pasted)
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Bộ nhớ tạm chưa có link truyện.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                                .testTag("wde_quick_paste_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentPaste,
+                                contentDescription = "Dán link và quét HTML",
+                                tint = primaryInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         NeoBrutalistPressBox(
                             onClick = {
-                                if (quickUrlInput.isNotBlank()) {
-                                    val target = quickUrlInput.trim()
-                                    quickUrlInput = ""
-                                    onOpenUrlInBrowser(target)
-                                } else {
-                                    onOpenBrowserClick()
-                                }
+                                val target = quickUrlInput.trim().ifBlank { readClipboardLink() }
+                                startAutoHtmlScanFromLink(target)
                             },
                             isPill = true,
                             shadowOffset = 1.5.dp,
                             pressDepth = 1.5.dp,
                             borderWidth = 1.2.dp,
-                            containerColor = paperBg,
+                            containerColor = IosGreen,
                             borderColor = borderCol,
                             shadowColor = shadowCol,
                             modifier = Modifier
@@ -439,16 +543,145 @@ fun WdeScreen(
                                 .testTag("wde_quick_go_button")
                         ) {
                             Text(
-                                text = "Đi",
+                                text = "Quét",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = primaryInk,
+                                color = Color.White,
                                 modifier = Modifier.padding(horizontal = 12.dp)
                             )
                         }
                     }
 
-                    // Quick site shortcut pills
+                    // Tiến trình Quét HTML tự động (hiển thị trực tiếp từ lúc bắt đầu đến khi đóng gói xong)
+                    if (pureHtmlState.phase != WdePureHtmlPhase.IDLE) {
+                        WdePureHtmlProgressCard(
+                            state = pureHtmlState,
+                            onCancel = { WdePureHtmlJsoupScraper.cancelScraping() },
+                            onRetry = {
+                                if (pureHtmlState.tocUrl.isNotBlank()) {
+                                    startAutoHtmlScanFromLink(pureHtmlState.tocUrl)
+                                }
+                            },
+                            onOpenBook = { bookId ->
+                                WdePureHtmlJsoupScraper.resetStatus()
+                                onOpenScrapedBook(bookId)
+                            },
+                            onDismiss = { WdePureHtmlJsoupScraper.resetStatus() }
+                        )
+                    }
+
+                    // Thanh các Tab đang mở kiểu Chrome (giữ nguyên trang sách đang đọc dở ở từng tab riêng)
+                    if (wdeState.tabs.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tab,
+                                        contentDescription = null,
+                                        tint = IosBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Tab đang mở (${wdeState.tabs.size})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = primaryInk
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(IosBlue.copy(alpha = 0.14f))
+                                        .border(1.dp, IosBlue.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                        .clickable(onClick = onCreateNewTabAndOpen)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        .testTag("wde_hub_new_tab_button")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Mở tab mới",
+                                            tint = IosBlue,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Tab mới",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = IosBlue
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                wdeState.tabs.forEach { tab ->
+                                    val isCurrent = tab.id == wdeState.activeTabId
+                                    Row(
+                                        modifier = Modifier
+                                            .widthIn(max = 172.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isCurrent) IosBlue.copy(alpha = 0.14f) else trayBg)
+                                            .border(
+                                                width = if (isCurrent) 1.3.dp else 1.dp,
+                                                color = if (isCurrent) IosBlue else borderCol.copy(alpha = 0.45f),
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { onSwitchTabAndOpen(tab.id) }
+                                            .padding(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+                                            .testTag("wde_hub_tab_${tab.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = tab.title.ifBlank { "Tab mới" },
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (isCurrent) IosBlue else primaryInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (wdeState.tabs.size > 1) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { onCloseTab(tab.id) }
+                                                    .testTag("wde_hub_close_tab_${tab.id}"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Đóng tab",
+                                                    tint = secondaryInk,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick site shortcut pills (mỗi web mở ở 1 tab riêng kiểu Chrome)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1315,6 +1548,308 @@ private fun WdeRecentBookRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WdePureHtmlProgressCard(
+    state: WdePureHtmlScrapeState,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenBook: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val paperBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
+    val borderCol = neoInkBorderColor()
+    val shadowCol = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+
+    val accent = when (state.phase) {
+        WdePureHtmlPhase.COMPLETED -> IosGreen
+        WdePureHtmlPhase.ERROR -> IosRed
+        WdePureHtmlPhase.CANCELLED -> IosOrange
+        else -> IosGreen
+    }
+
+    val headerTitle = when (state.phase) {
+        WdePureHtmlPhase.INSPECTING_TOC -> "Đang phân tích mục lục HTML…"
+        WdePureHtmlPhase.DOWNLOADING -> state.bookTitle.ifBlank { "Đang quét truyện HTML…" }
+        WdePureHtmlPhase.PACKAGING -> "Đang đóng gói EPUB…"
+        WdePureHtmlPhase.COMPLETED -> "Quét HTML hoàn tất!"
+        WdePureHtmlPhase.CANCELLED -> "Đã dừng quét HTML"
+        WdePureHtmlPhase.ERROR -> "Không thể quét HTML"
+        WdePureHtmlPhase.IDLE -> ""
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(trayBg)
+            .border(1.3.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+            .padding(12.dp)
+            .testTag("wde_hub_pure_html_progress_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when (state.phase) {
+                    WdePureHtmlPhase.INSPECTING_TOC,
+                    WdePureHtmlPhase.DOWNLOADING,
+                    WdePureHtmlPhase.PACKAGING -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accent
+                        )
+                    }
+                    WdePureHtmlPhase.COMPLETED -> {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = IosGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    WdePureHtmlPhase.ERROR -> {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = IosRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = IosOrange,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headerTitle,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val subtitle = when (state.phase) {
+                        WdePureHtmlPhase.DOWNLOADING -> {
+                            val countText = if (state.totalToDownload > 0) {
+                                "${state.currentDownloadedCount}/${state.totalToDownload} chương (${state.progressPercent}%)"
+                            } else {
+                                "Đã tải ${state.currentDownloadedCount} chương"
+                            }
+                            if (state.currentChapterTitle.isNotBlank()) {
+                                "$countText • ${state.currentChapterTitle}"
+                            } else {
+                                countText
+                            }
+                        }
+                        WdePureHtmlPhase.COMPLETED -> {
+                            "${state.savedBookTitle.ifBlank { state.bookTitle }} • ${state.savedChapterCount} chương"
+                        }
+                        WdePureHtmlPhase.ERROR -> state.errorMessage.orEmpty()
+                        else -> state.statusMessage
+                    }
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = if (state.phase == WdePureHtmlPhase.ERROR) IosRed else secondaryInk,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (!state.isBusy) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss)
+                            .testTag("wde_hub_pure_html_dismiss_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Đóng thông báo",
+                            tint = secondaryInk,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            // Thanh tiến trình trực quan khi đang phân tích / tải / đóng gói
+            if (state.isBusy) {
+                if (state.phase == WdePureHtmlPhase.DOWNLOADING && state.totalToDownload > 0) {
+                    LinearProgressIndicator(
+                        progress = { state.progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = IosGreen,
+                        trackColor = paperBg
+                    )
+                } else if (state.phase == WdePureHtmlPhase.PACKAGING) {
+                    LinearProgressIndicator(
+                        progress = { 0.96f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = IosGreen,
+                        trackColor = paperBg
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = IosGreen,
+                        trackColor = paperBg
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (state.phase == WdePureHtmlPhase.DOWNLOADING) {
+                            "Thành công: ${state.succeededCount} • Bỏ qua: ${state.skippedCount}"
+                        } else {
+                            state.statusMessage
+                        },
+                        fontSize = 10.sp,
+                        color = secondaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    NeoBrutalistPressBox(
+                        onClick = onCancel,
+                        isPill = true,
+                        shadowOffset = 1.5.dp,
+                        pressDepth = 1.5.dp,
+                        borderWidth = 1.1.dp,
+                        containerColor = IosRed,
+                        borderColor = borderCol,
+                        shadowColor = shadowCol,
+                        modifier = Modifier
+                            .height(28.dp)
+                            .testTag("wde_hub_pure_html_cancel_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Hủy quét",
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Hủy quét",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Nút hành động khi hoàn tất hoặc lỗi
+            if (state.phase == WdePureHtmlPhase.COMPLETED && !state.savedBookId.isNullOrBlank()) {
+                NeoBrutalistPressBox(
+                    onClick = { onOpenBook(state.savedBookId) },
+                    isPill = true,
+                    shadowOffset = 2.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = 1.2.dp,
+                    containerColor = IosGreen,
+                    borderColor = borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .testTag("wde_hub_pure_html_open_book_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoStories,
+                            contentDescription = "Mở đọc ngay",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Mở đọc ngay",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                }
+            } else if ((state.phase == WdePureHtmlPhase.ERROR || state.phase == WdePureHtmlPhase.CANCELLED) &&
+                state.tocUrl.isNotBlank()
+            ) {
+                NeoBrutalistPressBox(
+                    onClick = onRetry,
+                    isPill = true,
+                    shadowOffset = 1.5.dp,
+                    pressDepth = 1.5.dp,
+                    borderWidth = 1.2.dp,
+                    containerColor = paperBg,
+                    borderColor = borderCol,
+                    shadowColor = shadowCol,
+                    modifier = Modifier
+                        .height(32.dp)
+                        .testTag("wde_hub_pure_html_retry_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Quét lại",
+                            tint = primaryInk,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Quét lại",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk
+                        )
+                    }
                 }
             }
         }

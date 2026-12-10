@@ -300,6 +300,14 @@ data class WdeRecentBookRecord(
     val createdAtMillis: Long
 )
 
+data class WdeBrowserTab(
+    val id: String,
+    val url: String = WdeSessionState.DEFAULT_HOME_URL,
+    val title: String = "Tab mới",
+    val isLoading: Boolean = false,
+    val loadProgress: Int = 0
+)
+
 /**
  * Ảnh chụp trạng thái trình duyệt WebView + tiến trình Auto-Scraper theo thời gian thực.
  */
@@ -313,6 +321,8 @@ data class WdeSessionState(
     val canGoForward: Boolean = false,
     val isPageLoading: Boolean = false,
     val loadProgress: Int = 0,
+    val tabs: List<WdeBrowserTab> = emptyList(),
+    val activeTabId: String = "",
     val bookTitle: String = "",
     val bookAuthor: String = "Sưu tầm Web",
     val bookGenre: String = "",

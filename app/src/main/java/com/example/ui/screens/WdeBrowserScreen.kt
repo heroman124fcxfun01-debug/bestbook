@@ -161,11 +161,12 @@ import com.example.ui.theme.ReaderFontRegistry
 import com.example.ui.theme.ReaderWhiteInk
 import com.example.ui.theme.ReaderWhitePaper
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.wde.WdeAutoTocItem
+import com.example.wde.WdeBrowserTab
 import com.example.wde.WdeCustomNextTarget
 import com.example.wde.WdeLiveReaderEngine
 import com.example.wde.WdeScanCheckpoint
 import com.example.wde.WdeScrapePhase
-import com.example.wde.WdeAutoTocItem
 import com.example.wde.WdeScrapedChapterSummary
 import com.example.wde.WdeScraperEngine
 import com.example.wde.WdeSessionState
@@ -228,6 +229,7 @@ fun WdeBrowserScreen(
     var showLiveAppendPickerDialog by remember { mutableStateOf(false) }
     var resumeDialogAfterPickNext by remember { mutableStateOf<String?>(null) }
     var showWebReaderPopover by remember { mutableStateOf(false) }
+    var showTabSwitcherDialog by remember { mutableStateOf(false) }
     var pendingBookTitle by remember { mutableStateOf("") }
     var exitCheckpointPrompt by remember { mutableStateOf<WdeScanCheckpoint?>(null) }
     var exitPromptShouldCloseWde by remember { mutableStateOf(false) }
@@ -321,6 +323,7 @@ fun WdeBrowserScreen(
         focusManager.clearFocus()
         isAssistiveMenuOpen = false
         showWebReaderPopover = false
+        showTabSwitcherDialog = false
         showResultsPopup = false
         showLiveAppendPickerDialog = false
         resumeDialogAfterPickNext = null
@@ -345,6 +348,7 @@ fun WdeBrowserScreen(
                 exitCheckpointPrompt = null
                 exitPromptTriggeredByLiveReader = false
             }
+            showTabSwitcherDialog -> showTabSwitcherDialog = false
             showLiveAppendPickerDialog -> showLiveAppendPickerDialog = false
             liveReaderState.isBlackScreenSaver -> WdeLiveReaderEngine.setBlackScreenSaver(false)
             liveReaderState.isPickingNextButton -> {
@@ -365,8 +369,12 @@ fun WdeBrowserScreen(
         }
     }
 
-    // Container hosting the persistent singleton WebView
+    // Container hosting the active tab's live WebView
     var hostContainer by remember { mutableStateOf<FrameLayout?>(null) }
+    LaunchedEffect(wdeState.activeTabId, hostContainer) {
+        val frame = hostContainer ?: return@LaunchedEffect
+        WdeScraperEngine.attachWebView(context, frame)
+    }
     DisposableEffect(Unit) {
         onDispose {
             WdeLiveReaderEngine.exitLiveReader()
@@ -509,6 +517,34 @@ fun WdeBrowserScreen(
                             contentDescription = "Tải lại",
                             tint = primaryInk,
                             modifier = Modifier.size(12.dp)
+                        )
+                    }
+
+                    // Chrome-style Tab Counter Square Button [N]
+                    val openTabCount = wdeState.tabs.size.coerceAtLeast(1)
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (openTabCount > 1) IosBlue.copy(alpha = 0.14f) else trayBg)
+                            .border(
+                                width = 1.4.dp,
+                                color = if (openTabCount > 1) IosBlue else borderCol.copy(alpha = 0.8f),
+                                shape = RoundedCornerShape(7.dp)
+                            )
+                            .clickable {
+                                focusManager.clearFocus()
+                                showTabSwitcherDialog = true
+                            }
+                            .testTag("wde_browser_tabs_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (openTabCount > 99) "99+" else "$openTabCount",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (openTabCount > 1) IosBlue else primaryInk,
+                            maxLines = 1
                         )
                     }
 
@@ -1299,6 +1335,27 @@ fun WdeBrowserScreen(
                         customFonts = customFonts
                     )
                 }
+            }
+
+            if (showTabSwitcherDialog) {
+                WdeBrowserTabSwitcherDialog(
+                    tabs = wdeState.tabs,
+                    activeTabId = wdeState.activeTabId,
+                    onSelectTab = { tabId ->
+                        WdeScraperEngine.switchToTab(context, tabId)
+                        showTabSwitcherDialog = false
+                        isAssistiveMenuOpen = false
+                    },
+                    onCloseTab = { tabId ->
+                        WdeScraperEngine.closeTab(context, tabId)
+                    },
+                    onCreateNewTab = {
+                        WdeScraperEngine.createNewTab(context)
+                        showTabSwitcherDialog = false
+                        isAssistiveMenuOpen = false
+                    },
+                    onDismiss = { showTabSwitcherDialog = false }
+                )
             }
 
             androidx.compose.animation.AnimatedVisibility(
@@ -2548,6 +2605,200 @@ private fun WdeAssistiveVerticalIconItem(
         } else {
             iconOrb()
             labelPill()
+        }
+    }
+}
+
+@Composable
+private fun WdeBrowserTabSwitcherDialog(
+    tabs: List<WdeBrowserTab>,
+    activeTabId: String,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onCreateNewTab: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val paperBg = neoPaperSurfaceColor()
+    val trayBg = neoSecondaryPaperColor()
+    val borderCol = neoInkBorderColor()
+    val shadowCol = neoHardShadowColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Dialog(onDismissRequest = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .padding(end = 3.dp, bottom = 3.dp)
+                .neoHardOffsetShadow(
+                    cornerRadius = 20.dp,
+                    offsetX = 3.dp,
+                    offsetY = 3.dp,
+                    shadowColor = shadowCol
+                )
+                .clip(RoundedCornerShape(20.dp))
+                .background(paperBg)
+                .border(1.5.dp, borderCol, RoundedCornerShape(20.dp))
+                .padding(14.dp)
+                .testTag("wde_tab_switcher_dialog")
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Tab đang mở (${tabs.size.coerceAtLeast(1)})",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        NeoBrutalistPressBox(
+                            onClick = onCreateNewTab,
+                            isPill = true,
+                            shadowOffset = 1.5.dp,
+                            pressDepth = 1.5.dp,
+                            borderWidth = 1.2.dp,
+                            containerColor = IosBlue,
+                            borderColor = borderCol,
+                            shadowColor = shadowCol,
+                            modifier = Modifier
+                                .height(30.dp)
+                                .testTag("wde_tab_switcher_new_tab")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Tạo tab mới",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Tab mới",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(trayBg)
+                                .border(1.dp, borderCol.copy(alpha = 0.55f), CircleShape)
+                                .clickable(onClick = onDismiss)
+                                .testTag("wde_tab_switcher_close_dialog"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Đóng danh sách tab",
+                                tint = secondaryInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(tabs, key = { it.id }) { tab ->
+                        val isActive = tab.id == activeTabId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isActive) IosBlue.copy(alpha = 0.13f) else trayBg)
+                                .border(
+                                    width = if (isActive) 1.5.dp else 1.dp,
+                                    color = if (isActive) IosBlue else borderCol.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSelectTab(tab.id) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("wde_tab_switcher_item_${tab.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = tab.title.ifBlank { "Tab mới" },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isActive) IosBlue else primaryInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(IosBlue)
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(
+                                                text = "Đang đọc",
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = tab.url,
+                                    fontSize = 10.sp,
+                                    color = secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(paperBg)
+                                    .border(1.dp, borderCol.copy(alpha = 0.45f), CircleShape)
+                                    .clickable { onCloseTab(tab.id) }
+                                    .testTag("wde_tab_switcher_close_${tab.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Đóng tab này",
+                                    tint = secondaryInk,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

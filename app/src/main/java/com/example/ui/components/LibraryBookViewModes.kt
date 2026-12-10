@@ -2303,17 +2303,18 @@ fun LibraryStackedCardDeckView(
         // (giữ nguyên toàn bộ bìa sách tỉ lệ dọc 2:3 không bị vuông hay cắt mất hình bìa)
         val metaReserveH = 196.dp
         val stageH = (maxHeight - metaReserveH).coerceAtLeast(356.dp)
-        // Tỉ lệ bìa sách dọc chuẩn 2:3 (cao ráo hơn hẳn khung vuông cũ để hiện trọn bìa sách)
-        val rawBookH = (stageH - 86.dp).coerceIn(270.dp, 376.dp)
-        val bookW = (rawBookH * (2f / 3f)).coerceIn(184.dp, (maxWidth - 78.dp).coerceAtLeast(184.dp))
+        // Tỉ lệ bìa sách dọc chuẩn 2:3, chừa thoáng 2 bên cho cặp đèn dọc ánh sáng vàng ấm
+        val rawBookH = (stageH - 94.dp).coerceIn(256.dp, 368.dp)
+        val bookW = (rawBookH * (2f / 3f)).coerceIn(172.dp, (maxWidth - 96.dp).coerceAtLeast(172.dp))
         val bookH = bookW * 1.50f
 
-        val topStackPad = ((stageH - bookH) * 0.62f).coerceIn(52.dp, 88.dp)
-        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(24.dp)
+        val topStackPad = ((stageH - bookH) * 0.50f).coerceIn(48.dp, 74.dp)
+        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(38.dp)
         val deckPageSpacing = (-bookH * 0.76f)
         val slotPitchPx = with(density) { (bookH + deckPageSpacing).toPx().coerceAtLeast(1f) }
-        val upperStackStepPx = with(density) { 21.dp.toPx() }
-        val bottomPeekOffsetPx = with(density) { 18.dp.toPx() }
+        val upperStackStepPx = with(density) { 20.dp.toPx() }
+        val lowerStackStepPx = with(density) { 19.5.dp.toPx() }
+        val lowerStackCurvePx = with(density) { 1.4.dp.toPx() }
         val swipeArcPx = with(density) { 42.dp.toPx() }
         val camDistPx = 28f * density.density
 
@@ -2370,13 +2371,20 @@ fun LibraryStackedCardDeckView(
                 .padding(bottom = 86.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 1) Vùng Xếp Chồng Bìa Sách 3D Vuốt Dọc (2–3 cuốn lùi dần lên trên + 1 cuốn lấp ló đáy dưới)
+            // 1) Vùng Xếp Chồng Bìa Sách 3D Vuốt Dọc + Hai đèn dọc hắt ánh sáng vàng ấm từ 2 bên
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(stageH),
                 contentAlignment = Alignment.TopCenter
             ) {
+                // Cặp đèn tường dọc bên trái & phải hắt chùm sáng vàng ấm vào chồng sách 3D
+                CardDeckDualVerticalWarmLamps(
+                    isDark = isDark,
+                    ink = ink,
+                    modifier = Modifier.fillMaxSize()
+                )
+
                 VerticalPager(
                     state = pagerState,
                     pageSize = PageSize.Fixed(bookH),
@@ -2392,45 +2400,47 @@ fun LibraryStackedCardDeckView(
                     val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                     val rawPagerY = -pageOffset * slotPitchPx
 
-                    // pageOffset <= 0: cuốn hiện tại (0) & các cuốn phía sau xếp tầng lên trên (depthUp > 0)
-                    // pageOffset > 0: cuốn vừa vuốt qua lượn vòng xuống gầm và lấp ló ngay mép dưới cuốn hiện tại
-                    val isBelowSlot = pageOffset > 0f
-                    val depthUp = (-pageOffset).coerceAtLeast(0f)
-                    val belowDepth = pageOffset.coerceAtLeast(0f)
+                    // Chiều vuốt tự nhiên:
+                    // Vuốt LÊN -> pageOffset tăng (0 -> +1): cuốn hiện tại lướt LÊN trên rồi thu gọn vào chồng tầng trên,
+                    // còn cuốn tiếp theo (pageOffset: -1 -> 0) di chuyển thẳng TỪ DƯỚI LÊN vào vị trí chính diện.
+                    // Vuốt XUỐNG -> cuốn ở tầng trên lướt xuống chính diện, cuốn hiện tại lùi xuống tầng dưới.
+                    val isAboveSlot = pageOffset > 0f
+                    val upDepth = pageOffset.coerceAtLeast(0f)
+                    val downDepth = (-pageOffset).coerceAtLeast(0f)
 
-                    val targetDeckY = if (!isBelowSlot) {
-                        val clampedDepth = depthUp.coerceAtMost(3.6f)
-                        -clampedDepth * upperStackStepPx
-                    } else if (belowDepth <= 1f) {
-                        val arc = sin(belowDepth * PI).toFloat()
-                        arc * swipeArcPx + belowDepth * bottomPeekOffsetPx
+                    val targetDeckY = if (isAboveSlot) {
+                        if (upDepth <= 1f) {
+                            val arc = sin(upDepth * PI).toFloat()
+                            -(arc * swipeArcPx + upDepth * upperStackStepPx)
+                        } else {
+                            val extra = (upDepth - 1f).coerceAtMost(2.5f)
+                            -(upperStackStepPx + extra * (upperStackStepPx * 0.86f))
+                        }
                     } else {
-                        val extra = (belowDepth - 1f).coerceAtMost(1.5f)
-                        bottomPeekOffsetPx + extra * (bottomPeekOffsetPx * 0.72f)
+                        val clampedDown = downDepth.coerceAtMost(3.2f)
+                        clampedDown * lowerStackStepPx - (clampedDown * clampedDown * lowerStackCurvePx)
                     }
 
-                    val bookScale = if (!isBelowSlot) {
-                        (1f - depthUp.coerceAtMost(3.6f) * 0.068f).coerceIn(0.74f, 1f)
-                    } else if (belowDepth <= 1f) {
-                        (1f - belowDepth * 0.075f).coerceIn(0.92f, 1f)
+                    val bookScale = if (isAboveSlot) {
+                        (1f - upDepth.coerceAtMost(3.2f) * 0.068f).coerceIn(0.76f, 1f)
                     } else {
-                        (0.925f - (belowDepth - 1f) * 0.06f).coerceIn(0.82f, 0.925f)
+                        (1f - downDepth.coerceAtMost(3.2f) * 0.068f).coerceIn(0.76f, 1f)
                     }
 
-                    val bookAlpha = if (!isBelowSlot) {
-                        (1f - (depthUp - 2.65f).coerceAtLeast(0f) * 0.85f).coerceIn(0f, 1f)
-                    } else if (belowDepth <= 1f) {
-                        1f
+                    val bookAlpha = if (isAboveSlot) {
+                        (1f - (upDepth - 2.35f).coerceAtLeast(0f) * 0.95f).coerceIn(0f, 1f)
                     } else {
-                        (1f - (belowDepth - 1f) * 1.35f).coerceIn(0f, 1f)
+                        (1f - (downDepth - 2.35f).coerceAtLeast(0f) * 1.05f).coerceIn(0f, 1f)
                     }
 
-                    val bookRotX = if (!isBelowSlot) {
-                        -(depthUp.coerceAtMost(3f) * 2.4f)
-                    } else if (belowDepth <= 1f) {
-                        sin(belowDepth * PI).toFloat() * 11f - belowDepth * 1.5f
+                    val bookRotX = if (isAboveSlot) {
+                        if (upDepth <= 1f) {
+                            -(sin(upDepth * PI).toFloat() * 10f) - upDepth * 2.2f
+                        } else {
+                            -(upDepth.coerceAtMost(3f) * 2.2f)
+                        }
                     } else {
-                        -2f
+                        downDepth.coerceAtMost(3f) * 2.0f
                     }
 
                     // Nghiêng nhẹ trục Y (-5.5°) để lộ rõ đồng thời gáy cong trái & độ dày khối trang giấy 3D bên phải
@@ -2441,15 +2451,16 @@ fun LibraryStackedCardDeckView(
                     }
 
                     val bookZIndex = when {
-                        !isBelowSlot -> 50f - depthUp
-                        belowDepth < 0.5f -> 52f - belowDepth
-                        else -> 48.4f - belowDepth
+                        !isAboveSlot -> 50f - downDepth
+                        upDepth < 0.5f -> 52f - upDepth
+                        else -> 48.4f - upDepth
                     }
 
                     val shadeAlpha = when {
-                        !isBelowSlot -> (depthUp * (if (isDark) 0.17f else 0.11f)).coerceIn(0f, 0.38f)
-                        belowDepth < 0.5f -> 0f
-                        else -> (((belowDepth - 0.5f) * 2f).coerceIn(0f, 1f) * (if (isDark) 0.24f else 0.14f))
+                        !isAboveSlot -> (downDepth * (if (isDark) 0.16f else 0.10f)).coerceIn(0f, 0.36f)
+                        upDepth < 0.5f -> 0f
+                        else -> ((((upDepth - 0.5f) * 2f).coerceIn(0f, 1f) + (upDepth - 1f).coerceAtLeast(0f) * 0.45f) *
+                            (if (isDark) 0.20f else 0.12f)).coerceIn(0f, 0.38f)
                     }
 
                     val isSelected = book.id in selectedBookIds
@@ -2719,6 +2730,281 @@ fun LibraryStackedCardDeckView(
                 }
             }
         }
+    }
+}
+
+/**
+ * Cặp đèn tường nằm dọc 2 bên trái & phải dành cho chế độ xem Thẻ bài 3D:
+ * - Gồm 2 thân đèn ống đồng thau dựng dọc bám 2 mép màn hình với tay đỡ gắn tường và dải bóng phát sáng mặt trong.
+ * - Hắt chùm ánh sáng vàng ấm giao thoa dịu nhẹ vào trung tâm chồng sách 3D (hiển thị cả trong Tất cả & Bộ sưu tập).
+ */
+@Composable
+private fun CardDeckDualVerticalWarmLamps(
+    isDark: Boolean,
+    ink: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier.testTag("library_card_deck_dual_warm_lamps")
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        val barW = 9.5.dp.toPx()
+        val barH = (h * 0.56f).coerceIn(156.dp.toPx(), 236.dp.toPx())
+        val barTop = ((h - barH) * 0.48f).coerceAtLeast(18.dp.toPx())
+        val barBottom = barTop + barH
+        val centerY = (barTop + barBottom) * 0.5f
+        val edgeInset = 6.dp.toPx()
+
+        val leftBarX = edgeInset
+        val leftEmitX = leftBarX + barW
+        val rightBarX = w - edgeInset - barW
+        val rightEmitX = rightBarX
+
+        val outerReachX = w * 0.56f
+        val innerReachX = w * 0.35f
+        val beamSpreadTop = (barTop - h * 0.22f).coerceAtLeast(0f)
+        val beamSpreadBottom = (barBottom + h * 0.22f).coerceAtMost(h)
+
+        // 1) Chùm sáng vàng ấm từ đèn dọc TRÁI hắt vào giữa
+        val leftOuterCone = Path().apply {
+            moveTo(leftEmitX - 1.dp.toPx(), barTop + 6.dp.toPx())
+            lineTo(outerReachX, beamSpreadTop)
+            lineTo(outerReachX, beamSpreadBottom)
+            lineTo(leftEmitX - 1.dp.toPx(), barBottom - 6.dp.toPx())
+            close()
+        }
+        drawPath(
+            path = leftOuterCone,
+            brush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFFFFE47A).copy(alpha = if (isDark) 0.54f else 0.48f),
+                    0.30f to Color(0xFFFFCC4D).copy(alpha = if (isDark) 0.32f else 0.28f),
+                    0.68f to Color(0xFFFFB933).copy(alpha = if (isDark) 0.14f else 0.12f),
+                    1.00f to Color.Transparent
+                ),
+                startX = leftEmitX,
+                endX = outerReachX
+            )
+        )
+
+        val leftInnerCone = Path().apply {
+            moveTo(leftEmitX, barTop + 18.dp.toPx())
+            lineTo(innerReachX, (barTop - h * 0.08f).coerceAtLeast(0f))
+            lineTo(innerReachX, (barBottom + h * 0.08f).coerceAtMost(h))
+            lineTo(leftEmitX, barBottom - 18.dp.toPx())
+            close()
+        }
+        drawPath(
+            path = leftInnerCone,
+            brush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFFFFF5C2).copy(alpha = if (isDark) 0.58f else 0.50f),
+                    0.42f to Color(0xFFFFD863).copy(alpha = if (isDark) 0.24f else 0.20f),
+                    1.00f to Color.Transparent
+                ),
+                startX = leftEmitX,
+                endX = innerReachX
+            )
+        )
+
+        // 2) Chùm sáng vàng ấm từ đèn dọc PHẢI hắt vào giữa (đối xứng)
+        val rightOuterEndX = w - outerReachX
+        val rightInnerEndX = w - innerReachX
+
+        val rightOuterCone = Path().apply {
+            moveTo(rightEmitX + 1.dp.toPx(), barTop + 6.dp.toPx())
+            lineTo(rightOuterEndX, beamSpreadTop)
+            lineTo(rightOuterEndX, beamSpreadBottom)
+            lineTo(rightEmitX + 1.dp.toPx(), barBottom - 6.dp.toPx())
+            close()
+        }
+        drawPath(
+            path = rightOuterCone,
+            brush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color.Transparent,
+                    0.32f to Color(0xFFFFB933).copy(alpha = if (isDark) 0.14f else 0.12f),
+                    0.70f to Color(0xFFFFCC4D).copy(alpha = if (isDark) 0.32f else 0.28f),
+                    1.00f to Color(0xFFFFE47A).copy(alpha = if (isDark) 0.54f else 0.48f)
+                ),
+                startX = rightOuterEndX,
+                endX = rightEmitX
+            )
+        )
+
+        val rightInnerCone = Path().apply {
+            moveTo(rightEmitX, barTop + 18.dp.toPx())
+            lineTo(rightInnerEndX, (barTop - h * 0.08f).coerceAtLeast(0f))
+            lineTo(rightInnerEndX, (barBottom + h * 0.08f).coerceAtMost(h))
+            lineTo(rightEmitX, barBottom - 18.dp.toPx())
+            close()
+        }
+        drawPath(
+            path = rightInnerCone,
+            brush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color.Transparent,
+                    0.58f to Color(0xFFFFD863).copy(alpha = if (isDark) 0.24f else 0.20f),
+                    1.00f to Color(0xFFFFF5C2).copy(alpha = if (isDark) 0.58f else 0.50f)
+                ),
+                startX = rightInnerEndX,
+                endX = rightEmitX
+            )
+        )
+
+        // 3) Quầng sáng tròn dịu gần hai bóng đèn & điểm giao thoa ấm ở trung tâm sau chồng sách
+        val haloW = (w * 0.24f).coerceAtLeast(56.dp.toPx())
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFFF6C7).copy(alpha = if (isDark) 0.65f else 0.56f),
+                    Color(0xFFFFD354).copy(alpha = if (isDark) 0.26f else 0.20f),
+                    Color.Transparent
+                ),
+                center = Offset(leftEmitX + 6.dp.toPx(), centerY),
+                radius = barH * 0.56f
+            ),
+            topLeft = Offset(leftEmitX - 6.dp.toPx(), barTop - 16.dp.toPx()),
+            size = Size(haloW, barH + 32.dp.toPx())
+        )
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFFF6C7).copy(alpha = if (isDark) 0.65f else 0.56f),
+                    Color(0xFFFFD354).copy(alpha = if (isDark) 0.26f else 0.20f),
+                    Color.Transparent
+                ),
+                center = Offset(rightEmitX - 6.dp.toPx(), centerY),
+                radius = barH * 0.56f
+            ),
+            topLeft = Offset(rightEmitX - haloW + 6.dp.toPx(), barTop - 16.dp.toPx()),
+            size = Size(haloW, barH + 32.dp.toPx())
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFFDC73).copy(alpha = if (isDark) 0.16f else 0.15f),
+                    Color.Transparent
+                ),
+                center = Offset(w * 0.5f, centerY),
+                radius = w * 0.44f
+            ),
+            radius = w * 0.44f,
+            center = Offset(w * 0.5f, centerY)
+        )
+
+        // 4) Vẽ thân 2 chiếc đèn ống đồng thau cổ điển dựng dọc bên trái & phải
+        val brassArmColor = if (isDark) Color(0xFF9C7B46) else Color(0xFF6B512B)
+        val wallPlateColor = if (isDark) Color(0xFFB59254) else Color(0xFF7D5F33)
+        val armStrokeW = 2.8.dp.toPx()
+        val topArmY = barTop + barH * 0.22f
+        val bottomArmY = barBottom - barH * 0.22f
+        val barCorner = CornerRadius(barW * 0.5f, barW * 0.5f)
+        val capH = 7.dp.toPx()
+        val glowStripW = 2.6.dp.toPx()
+
+        fun drawVerticalLampBody(barX: Float, isLeftSide: Boolean) {
+            val wallX = if (isLeftSide) 0f else w
+            val mountPlateX = if (isLeftSide) 0f else w - 3.5.dp.toPx()
+
+            // Hai tay đỡ gắn tường ngang
+            listOf(topArmY, bottomArmY).forEach { ay ->
+                drawLine(
+                    color = brassArmColor,
+                    start = Offset(wallX, ay),
+                    end = Offset(barX + barW * 0.5f, ay),
+                    strokeWidth = armStrokeW,
+                    cap = StrokeCap.Round
+                )
+                drawRoundRect(
+                    color = wallPlateColor,
+                    topLeft = Offset(mountPlateX, ay - 6.dp.toPx()),
+                    size = Size(3.5.dp.toPx(), 12.dp.toPx()),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
+            }
+
+            // Bóng đổ nhẹ sau thân đèn dọc
+            drawRoundRect(
+                color = Color.Black.copy(alpha = if (isDark) 0.42f else 0.20f),
+                topLeft = Offset(barX + (if (isLeftSide) 1.5.dp.toPx() else -1.5.dp.toPx()), barTop + 2.dp.toPx()),
+                size = Size(barW, barH),
+                cornerRadius = barCorner
+            )
+
+            // Thân kim loại đồng thau có ánh kim loại theo chiều ngang ống
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colorStops = if (isLeftSide) {
+                        arrayOf(
+                            0.00f to Color(0xFF4B3517),
+                            0.36f to Color(0xFFB58A42),
+                            0.68f to Color(0xFFE7C780),
+                            1.00f to Color(0xFF6A4E24)
+                        )
+                    } else {
+                        arrayOf(
+                            0.00f to Color(0xFF6A4E24),
+                            0.32f to Color(0xFFE7C780),
+                            0.64f to Color(0xFFB58A42),
+                            1.00f to Color(0xFF4B3517)
+                        )
+                    },
+                    startX = barX,
+                    endX = barX + barW
+                ),
+                topLeft = Offset(barX, barTop),
+                size = Size(barW, barH),
+                cornerRadius = barCorner
+            )
+
+            // Dải bóng phát sáng vàng kem dọc theo mép trong của thanh đèn
+            val stripX = if (isLeftSide) (barX + barW - glowStripW - 0.6.dp.toPx()) else (barX + 0.6.dp.toPx())
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color(0xFFFFD86B),
+                        0.20f to Color(0xFFFFF8DC),
+                        0.80f to Color(0xFFFFF8DC),
+                        1.00f to Color(0xFFFFD86B)
+                    ),
+                    startY = barTop + capH,
+                    endY = barBottom - capH
+                ),
+                topLeft = Offset(stripX, barTop + capH + 1.dp.toPx()),
+                size = Size(glowStripW, (barH - capH * 2f - 2.dp.toPx()).coerceAtLeast(10.dp.toPx())),
+                cornerRadius = CornerRadius(glowStripW * 0.5f, glowStripW * 0.5f)
+            )
+
+            // Nắp bo kim loại 2 đầu trên & dưới
+            drawRoundRect(
+                color = Color(0xFF3E2C14),
+                topLeft = Offset(barX, barTop),
+                size = Size(barW, capH),
+                cornerRadius = barCorner
+            )
+            drawRoundRect(
+                color = Color(0xFF3E2C14),
+                topLeft = Offset(barX, barBottom - capH),
+                size = Size(barW, capH),
+                cornerRadius = barCorner
+            )
+
+            // Viền mảnh sắc nét quanh thân đèn
+            drawRoundRect(
+                color = ink.copy(alpha = if (isDark) 0.55f else 0.42f),
+                topLeft = Offset(barX, barTop),
+                size = Size(barW, barH),
+                cornerRadius = barCorner,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+            )
+        }
+
+        drawVerticalLampBody(barX = leftBarX, isLeftSide = true)
+        drawVerticalLampBody(barX = rightBarX, isLeftSide = false)
     }
 }
 

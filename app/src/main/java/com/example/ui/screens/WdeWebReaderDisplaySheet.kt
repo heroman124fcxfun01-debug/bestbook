@@ -63,16 +63,13 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CustomImportedFont
-import com.example.data.HorizontalPageEffect
 import com.example.data.LibraryManager
 import com.example.data.ReaderFontWeight
 import com.example.data.ReaderPaperTheme
 import com.example.data.ReaderPreferences
-import com.example.data.ReaderScrollDirection
 import com.example.ui.components.CustomReaderBackgroundControlPanel
 import com.example.ui.components.DepthAntiquePaperSwatchBackdrop
 import com.example.ui.components.LiquidDropletSelectionContainer
-import com.example.ui.components.LiquidDropletSlider
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.PaperThemeTextureBackdrop
 import com.example.ui.components.ReaderPaperTextureCache
@@ -108,10 +105,7 @@ fun WdeWebReaderDisplaySheet(
     onSelectFontWeight: (ReaderFontWeight) -> Unit,
     onDecreaseFontSize: () -> Unit,
     onIncreaseFontSize: () -> Unit,
-    onSelectScrollDirection: (ReaderScrollDirection) -> Unit,
-    onSelectHorizontalPageEffect: (HorizontalPageEffect) -> Unit,
-    onSetPageTurnSpeed: (Float) -> Unit,
-    onResetPageTurnSpeed: () -> Unit,
+    onSetJustifyText: (Boolean) -> Unit,
     onDecreaseMargin: () -> Unit,
     onIncreaseMargin: () -> Unit,
     onDecreaseTopMargin: () -> Unit,
@@ -576,16 +570,16 @@ fun WdeWebReaderDisplaySheet(
 
             HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
 
-            // 3. Kiểu lật trang (Cuộn dọc | Lật ngang) + Hiệu ứng lật trang + Tốc độ
+            // 3. Căn lề văn bản (Căn đều 2 bên mặc định khi bật Đọc web | Căn trái)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Kiểu lật trang",
+                    text = "Căn lề văn bản",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk
                 )
                 LiquidDropletSelectionContainer(
-                    selectedKey = prefs.scrollDirection,
+                    selectedKey = prefs.justifyText,
                     accentColor = IosBlue,
                     cornerRadius = 50.dp,
                     modifier = Modifier
@@ -599,23 +593,27 @@ fun WdeWebReaderDisplaySheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        ReaderScrollDirection.entries.forEach { dir ->
-                            val active = prefs.scrollDirection == dir
+                        val options = listOf(
+                            true to "Căn đều 2 bên",
+                            false to "Căn trái"
+                        )
+                        options.forEach { (isJustify, label) ->
+                            val active = prefs.justifyText == isJustify
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(32.dp)
-                                    .liquidDropletOption(dir)
+                                    .height(34.dp)
+                                    .liquidDropletOption(isJustify)
                                     .clip(RoundedCornerShape(50))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
-                                    ) { onSelectScrollDirection(dir) }
-                                    .testTag("wde_web_scroll_${dir.storageKey}"),
+                                    ) { onSetJustifyText(isJustify) }
+                                    .testTag(if (isJustify) "wde_web_align_justify" else "wde_web_align_left"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = dir.label,
+                                    text = label,
                                     fontSize = 11.sp,
                                     fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     color = if (active) primaryInk else secondaryInk,
@@ -623,133 +621,6 @@ fun WdeWebReaderDisplaySheet(
                                 )
                             }
                         }
-                    }
-                }
-
-                if (prefs.scrollDirection == ReaderScrollDirection.HORIZONTAL) {
-                    Text(
-                        text = "Hiệu ứng lật trang",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = secondaryInk,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                    val effectRows = HorizontalPageEffect.entries.chunked(2)
-                    LiquidDropletSelectionContainer(
-                        selectedKey = prefs.horizontalPageEffect,
-                        accentColor = IosBlue,
-                        cornerRadius = 15.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(trayBg)
-                            .border(1.2.dp, inkBorder.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
-                            .padding(3.dp)
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            effectRows.forEach { rowEffects ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    rowEffects.forEach { effect ->
-                                        val selected = prefs.horizontalPageEffect == effect
-                                        val shortName = when (effect) {
-                                            HorizontalPageEffect.PAGE_CURL -> "Lật trang 3D"
-                                            HorizontalPageEffect.SLIDE -> "Đẩy ngang"
-                                            HorizontalPageEffect.COVER -> "Chồng trang"
-                                            HorizontalPageEffect.FLIP_3D -> "Gập trang 3D"
-                                            HorizontalPageEffect.FADE -> "Mờ dần"
-                                            HorizontalPageEffect.NONE -> "Không hiệu ứng"
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(30.dp)
-                                                .liquidDropletOption(effect)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable(
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                    indication = null
-                                                ) { onSelectHorizontalPageEffect(effect) }
-                                                .testTag("wde_web_horizontal_effect_${effect.storageKey}"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = shortName,
-                                                fontSize = 10.sp,
-                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                color = if (selected) primaryInk else secondaryInk,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = "Tốc độ",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryInk,
-                                    maxLines = 1
-                                )
-                                NeoBrutalistPressBox(
-                                    onClick = onResetPageTurnSpeed,
-                                    isPill = true,
-                                    shadowOffset = 1.2.dp,
-                                    pressDepth = 1.dp,
-                                    borderWidth = 1.1.dp,
-                                    containerColor = trayBg,
-                                    borderColor = inkBorder,
-                                    shadowColor = hardShadow,
-                                    modifier = Modifier.testTag("wde_web_reset_page_speed_button")
-                                ) {
-                                    Text(
-                                        text = "Đặt lại",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IosBlue,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            LiquidDropletSlider(
-                                value = prefs.pageTurnSpeed,
-                                onValueChange = onSetPageTurnSpeed,
-                                valueRange = LibraryManager.MIN_PAGE_TURN_SPEED..LibraryManager.MAX_PAGE_TURN_SPEED,
-                                stepDelta = 0.1f,
-                                valueFormatter = { String.format(Locale.US, "%.1fx", it) },
-                                accentColor = IosBlue,
-                                modifier = Modifier.testTag("wde_web_page_speed_slider")
-                            )
-                        }
-                        Text(
-                            text = "Chạm 2 mép hoặc vuốt ngang để lật trang trực tiếp trên web",
-                            fontSize = 9.5.sp,
-                            color = secondaryInk,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
             }
@@ -1050,6 +921,57 @@ fun WdeWebReaderDisplaySheet(
                                 tag = "wde_paper_antique_parchment",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
                                 modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.ANTIQUE_PARCHMENT)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WdePaperSwatchCard(
+                                theme = ReaderPaperTheme.MATCHA_CELADON,
+                                color = Color(0xFFDFE7DC),
+                                label = "Trà ngọc",
+                                labelInk = Color(0xFF19271E),
+                                selected = prefs.paperTheme == ReaderPaperTheme.MATCHA_CELADON,
+                                contentDescription = "Nền giấy trà xanh ngọc",
+                                tag = "wde_paper_matcha_celadon",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.MATCHA_CELADON) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MATCHA_CELADON)
+                            )
+                            WdePaperSwatchCard(
+                                theme = ReaderPaperTheme.SAKURA_SILK,
+                                color = Color(0xFFF2E6E2),
+                                label = "Lụa đào",
+                                labelInk = Color(0xFF2B1C1E),
+                                selected = prefs.paperTheme == ReaderPaperTheme.SAKURA_SILK,
+                                contentDescription = "Nền giấy lụa hồng đào",
+                                tag = "wde_paper_sakura_silk",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.SAKURA_SILK) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.SAKURA_SILK)
+                            )
+                            WdePaperSwatchCard(
+                                theme = ReaderPaperTheme.MIST_SLATE_BLUE,
+                                color = Color(0xFFDFE6EC),
+                                label = "Sương lam",
+                                labelInk = Color(0xFF162231),
+                                selected = prefs.paperTheme == ReaderPaperTheme.MIST_SLATE_BLUE,
+                                contentDescription = "Nền giấy sương lam mịn",
+                                tag = "wde_paper_mist_slate_blue",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.MIST_SLATE_BLUE) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MIST_SLATE_BLUE)
+                            )
+                            WdePaperSwatchCard(
+                                theme = ReaderPaperTheme.MIDNIGHT_INDIGO,
+                                color = Color(0xFF151C28),
+                                label = "Đêm xanh",
+                                labelInk = Color(0xFFE6E2D6),
+                                selected = prefs.paperTheme == ReaderPaperTheme.MIDNIGHT_INDIGO,
+                                contentDescription = "Nền giấy đêm xanh mực",
+                                tag = "wde_paper_midnight_indigo",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.MIDNIGHT_INDIGO) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MIDNIGHT_INDIGO)
                             )
                         }
                     }

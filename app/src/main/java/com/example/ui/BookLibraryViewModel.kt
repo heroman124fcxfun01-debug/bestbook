@@ -109,6 +109,7 @@ data class VieNeuCloneUiState(
     val importedUri: Uri? = null,
     val importedFileName: String? = null,
     val customVoiceName: String = "",
+    val customVoiceDescription: String = "",
     val cloneSteps: Int = 12,
     val cloneDenoiseEnabled: Boolean = true,
     val isCloning: Boolean = false,
@@ -2628,6 +2629,12 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         libraryManager.saveWdeWebReaderPreferences(updated)
     }
 
+    fun setWdeWebJustifyText(enabled: Boolean) {
+        val updated = _wdeWebReaderPrefs.value.copy(justifyText = enabled)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
     fun selectWdeWebScrollDirection(direction: ReaderScrollDirection) {
         val updated = _wdeWebReaderPrefs.value.copy(scrollDirection = direction)
         _wdeWebReaderPrefs.value = updated
@@ -3150,10 +3157,13 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             .take(32)
             .ifBlank { "Giọng tự tạo" }
 
+        val prevState = _vieNeuCloneState.value
+        val resolvedVoiceName = prevState.customVoiceName.trim().ifBlank { suggestedVoiceName }
         _vieNeuCloneState.value = VieNeuCloneUiState(
             importedUri = uri,
             importedFileName = displayName,
-            customVoiceName = suggestedVoiceName,
+            customVoiceName = resolvedVoiceName,
+            customVoiceDescription = prevState.customVoiceDescription,
             cloneSteps = 12,
             cloneDenoiseEnabled = true,
             isCloning = false,
@@ -3193,6 +3203,17 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             val updatedName = clipped.trim().ifBlank { existingTurboDraft.meta.name }
             VieNeuTurboVoiceRepository.setDraftVoice(
                 existingTurboDraft.copy(meta = existingTurboDraft.meta.copy(name = updatedName))
+            )
+        }
+    }
+
+    fun onUpdateVieNeuCloneVoiceDescription(description: String) {
+        val clipped = description.take(120)
+        _vieNeuCloneState.update { it.copy(customVoiceDescription = clipped) }
+        val existingTurboDraft = VieNeuTurboVoiceRepository.getDraftVoice()
+        if (existingTurboDraft != null) {
+            VieNeuTurboVoiceRepository.setDraftVoice(
+                existingTurboDraft.copy(meta = existingTurboDraft.meta.copy(description = clipped.trim()))
             )
         }
     }
@@ -3292,6 +3313,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 val savedMeta = VieNeuTurboVoiceRepository.saveCustomVoice(
                     context = app,
                     rawName = state.customVoiceName.ifBlank { draft.meta.name },
+                    rawDescription = state.customVoiceDescription,
                     speakerEmb = draft.speakerEmb,
                     refCodes = draft.refCodes,
                     refFrames = draft.refFrames,

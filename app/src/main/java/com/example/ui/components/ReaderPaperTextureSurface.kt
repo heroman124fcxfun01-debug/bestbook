@@ -97,6 +97,14 @@ enum class ReaderPaperTextureKind {
     OFFSET_NATURAL_WHITE,
     /** Nền tối: mặt đá phiến than lì siêu mịn chống bệt dải màu OLED. */
     CHARCOAL_SLATE_DARK,
+    /** Trà xanh ngọc: giấy washi trà xanh ngọc dịu mắt, thớ bột mịn cùng sợi thực vật mảnh siêu êm. */
+    CELADON_WASHI_TEA,
+    /** Lụa hồng đào: giấy lụa cotton phớt đào kem sang trọng, bề mặt tơ mịn ánh ngọc dịu nhẹ. */
+    SAKURA_SILK_COTTON,
+    /** Sương lam mịn: giấy lanh xanh sương Bắc Âu thanh khiết, vân dệt tinh tế chống mỏi mắt ban ngày. */
+    NORDIC_LINEN_MIST,
+    /** Đêm xanh mực: giấy nhung xanh mực đêm sâu chống chói OLED ban đêm, hạt nhung siêu mịn dịu mắt. */
+    MIDNIGHT_VELVET_INDIGO,
     CUSTOM_IMAGE
 }
 
@@ -692,6 +700,99 @@ object ReaderPaperTextureCache {
                 }
             }
 
+            ReaderPaperTextureKind.CELADON_WASHI_TEA -> {
+                // Giấy washi trà xanh ngọc (Matcha Celadon): vân bột lá trà khô siêu êm + sợi tơ mảnh hữu cơ
+                for (y in 0 until size) {
+                    val v = y * invSize
+                    val rowOff = y * size
+                    for (x in 0 until size) {
+                        val u = x * invSize
+                        val teaCloud = (periodicFbm(u, v, basePeriod = 3, octaves = 4, seed = 1511) - 0.5f) * 8.2f
+                        val washiTooth = (periodicValueNoise(u, v, 64, 1523) - 0.5f) * 3.6f +
+                            (hash2i(x, y, 1531) - 0.5f) * 3.5f
+                        val speck = if (hash2i(x, y, 1543) > 0.9965f) -4.8f else 0f
+                        val lum = teaCloud + washiTooth + speck
+                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.95f, lum * 1.04f, lum * 0.93f)
+                    }
+                }
+                blendOrganicMicroFibers(
+                    pixels = pixels,
+                    size = size,
+                    fiberCount = 38,
+                    seedBase = 1559,
+                    minLen = 12f,
+                    maxLen = 28f,
+                    lightShift = 3.6f,
+                    darkShift = 3.8f,
+                    horizontalBias = false
+                )
+            }
+
+            ReaderPaperTextureKind.SAKURA_SILK_COTTON -> {
+                // Giấy lụa hồng đào (Sakura Silk): cotton tơ mềm mịn, vân lụa mượt dịu mắt đọc truyện dài
+                val twoPi = (2.0 * PI).toFloat()
+                for (y in 0 until size) {
+                    val v = y * invSize
+                    val rowOff = y * size
+                    val silkSheen = sin((v * 24f) * twoPi) * 1.6f
+                    for (x in 0 until size) {
+                        val u = x * invSize
+                        val petalCloud = (periodicFbm(u, v, basePeriod = 3, octaves = 3, seed = 1607) - 0.5f) * 7.4f
+                        val cottonFine = (periodicValueNoise(u, v, 56, 1619) - 0.5f) * 3.8f +
+                            (hash2i(x, y, 1627) - 0.5f) * 3.4f
+                        val lum = petalCloud + cottonFine + silkSheen
+                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 1.03f, lum * 0.96f, lum * 0.98f)
+                    }
+                }
+                blendOrganicMicroFibers(
+                    pixels = pixels,
+                    size = size,
+                    fiberCount = 32,
+                    seedBase = 1637,
+                    minLen = 14f,
+                    maxLen = 30f,
+                    lightShift = 3.8f,
+                    darkShift = 3.0f,
+                    horizontalBias = true
+                )
+            }
+
+            ReaderPaperTextureKind.NORDIC_LINEN_MIST -> {
+                // Giấy sương lam mịn (Nordic Mist Linen): vân lanh siêu thanh mảnh kết hợp nền bột khoáng mát mắt
+                val twoPi = (2.0 * PI).toFloat()
+                for (y in 0 until size) {
+                    val v = y * invSize
+                    val rowOff = y * size
+                    val horiz = sin(v * 76f * twoPi)
+                    for (x in 0 until size) {
+                        val u = x * invSize
+                        val vert = sin(u * 76f * twoPi)
+                        val fineLinen = (horiz * 0.45f + vert * 0.45f) * 2.1f
+                        val mistCloud = (periodicFbm(u, v, basePeriod = 3, octaves = 3, seed = 1709) - 0.5f) * 6.8f
+                        val mineralTooth = (periodicValueNoise(u, v, 64, 1721) - 0.5f) * 3.4f +
+                            (hash2i(x, y, 1733) - 0.5f) * 3.2f
+                        val lum = fineLinen + mistCloud + mineralTooth
+                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.94f, lum * 0.99f, lum * 1.06f)
+                    }
+                }
+            }
+
+            ReaderPaperTextureKind.MIDNIGHT_VELVET_INDIGO -> {
+                // Đêm xanh mực (Midnight Velvet Indigo): nhung xanh mực sâu mịn lì dịu mắt đọc đêm không chói
+                for (y in 0 until size) {
+                    val v = y * invSize
+                    val rowOff = y * size
+                    for (x in 0 until size) {
+                        val u = x * invSize
+                        val velvetWave = (periodicFbm(u, v, basePeriod = 3, octaves = 3, seed = 1801) - 0.5f) * 4.4f
+                        val fineGrain = (periodicValueNoise(u, v, 56, 1811) - 0.5f) * 3.2f +
+                            (hash2i(x, y, 1823) - 0.5f) * 3.6f
+                        val lum = velvetWave + fineGrain
+                        pixels[rowOff + x] = packPaperRgb(baseR, baseG, baseB, lum * 0.88f, lum * 0.96f, lum * 1.15f)
+                    }
+                }
+            }
+
             ReaderPaperTextureKind.CUSTOM_IMAGE -> {
                 pixels.fill((0xFF shl 24) or (baseR shl 16) or (baseG shl 8) or baseB)
             }
@@ -870,6 +971,62 @@ object ReaderPaperTextureCache {
             pageTextureAlpha = 1f,
             swatchTextureAlpha = 1f,
             edgeShadeAlpha = 0.09f
+        )
+        ReaderPaperTheme.MATCHA_CELADON -> ReaderPaperPalette(
+            bgColor = Color(0xFFDFE7DC),         // Trà xanh ngọc (giấy washi ngọc bích dịu mắt chống mỏi)
+            inkColor = Color(0xFF19271E),
+            vignetteColor = Color(0x2289A185),
+            isDark = false,
+            hasProceduralGrain = true,
+            midColor = Color(0xFFD6E0D2),
+            edgeColor = Color(0xFFC8D5C3),
+            cornerColor = Color(0xFFB8C8B2),
+            textureKind = ReaderPaperTextureKind.CELADON_WASHI_TEA,
+            pageTextureAlpha = 1f,
+            swatchTextureAlpha = 1f,
+            edgeShadeAlpha = 0.075f
+        )
+        ReaderPaperTheme.SAKURA_SILK -> ReaderPaperPalette(
+            bgColor = Color(0xFFF2E6E2),         // Lụa hồng đào (giấy lụa cotton phớt đào kem tinh tế)
+            inkColor = Color(0xFF2B1C1E),
+            vignetteColor = Color(0x22C29E96),
+            isDark = false,
+            hasProceduralGrain = true,
+            midColor = Color(0xFFEBDCD7),
+            edgeColor = Color(0xFFE0CEC8),
+            cornerColor = Color(0xFFD2BDB6),
+            textureKind = ReaderPaperTextureKind.SAKURA_SILK_COTTON,
+            pageTextureAlpha = 1f,
+            swatchTextureAlpha = 1f,
+            edgeShadeAlpha = 0.07f
+        )
+        ReaderPaperTheme.MIST_SLATE_BLUE -> ReaderPaperPalette(
+            bgColor = Color(0xFFDFE6EC),         // Sương lam mịn (giấy lanh xanh sương Bắc Âu mát mắt)
+            inkColor = Color(0xFF162231),
+            vignetteColor = Color(0x228BA0B4),
+            isDark = false,
+            hasProceduralGrain = true,
+            midColor = Color(0xFFD6DFE8),
+            edgeColor = Color(0xFFC9D4DF),
+            cornerColor = Color(0xFFB9C7D4),
+            textureKind = ReaderPaperTextureKind.NORDIC_LINEN_MIST,
+            pageTextureAlpha = 1f,
+            swatchTextureAlpha = 1f,
+            edgeShadeAlpha = 0.07f
+        )
+        ReaderPaperTheme.MIDNIGHT_INDIGO -> ReaderPaperPalette(
+            bgColor = Color(0xFF151C28),         // Đêm xanh mực (nhung xanh đêm sâu dịu mắt đọc đêm)
+            inkColor = Color(0xFFE6E2D6),
+            vignetteColor = Color(0x2A070B12),
+            isDark = true,
+            hasProceduralGrain = true,
+            midColor = Color(0xFF121823),
+            edgeColor = Color(0xFF0E141E),
+            cornerColor = Color(0xFF0A0F18),
+            textureKind = ReaderPaperTextureKind.MIDNIGHT_VELVET_INDIGO,
+            pageTextureAlpha = 1f,
+            swatchTextureAlpha = 1f,
+            edgeShadeAlpha = 0.0f
         )
         ReaderPaperTheme.CUSTOM_IMAGE -> ReaderPaperPalette(
             bgColor = DepthPaperCenter,

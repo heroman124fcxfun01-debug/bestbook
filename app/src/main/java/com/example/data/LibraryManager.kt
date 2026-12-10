@@ -181,7 +181,14 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     AGED_BOOK_PAPER("aged_book_paper", "Sách tuổi"),
     MULBERRY_BOOK_PAPER("mulberry_book_paper", "Sách dâu tằm"),
     ANTIQUE_PARCHMENT("antique_parchment", "Giấy sách cổ"),
+    MATCHA_CELADON("matcha_celadon", "Trà xanh ngọc"),
+    SAKURA_SILK("sakura_silk", "Lụa hồng đào"),
+    MIST_SLATE_BLUE("mist_slate_blue", "Sương lam mịn"),
+    MIDNIGHT_INDIGO("midnight_indigo", "Đêm xanh mực"),
     CUSTOM_IMAGE("custom_image", "Ảnh nền tùy chỉnh");
+
+    val isDarkPaper: Boolean
+        get() = this == DARK_NIGHT || this == MIDNIGHT_INDIGO
 
     companion object {
         fun fromKey(key: String?): ReaderPaperTheme {
@@ -552,6 +559,7 @@ data class ReaderPreferences(
     val lineHeightMultiplier: Float = LibraryManager.DEFAULT_LINE_HEIGHT_MULT,
     val paragraphSpacingDp: Float = LibraryManager.DEFAULT_PARAGRAPH_SPACING_DP,
     val letterSpacingSp: Float = 0.0f,
+    val justifyText: Boolean = true,
     val speechRate: Float = 1.0f,
     val voiceProfile: ReaderVoiceProfile = ReaderVoiceProfile.FEMALE_1,
     val customVoicePitches: Map<String, Float> = emptyMap(),
@@ -3320,7 +3328,8 @@ class LibraryManager(
             paragraphSpacingDp = p.getFloat(KEY_WDE_WEB_PARAGRAPH_SPACING_DP, DEFAULT_PARAGRAPH_SPACING_DP)
                 .coerceIn(MIN_PARAGRAPH_SPACING_DP, MAX_PARAGRAPH_SPACING_DP),
             letterSpacingSp = p.getFloat(KEY_WDE_WEB_LETTER_SPACING_SP, DEFAULT_LETTER_SPACING_SP)
-                .coerceIn(MIN_LETTER_SPACING_SP, MAX_LETTER_SPACING_SP)
+                .coerceIn(MIN_LETTER_SPACING_SP, MAX_LETTER_SPACING_SP),
+            justifyText = p.getBoolean(KEY_WDE_WEB_JUSTIFY_TEXT, true)
         )
     }
 
@@ -3377,6 +3386,7 @@ class LibraryManager(
                 KEY_WDE_WEB_LETTER_SPACING_SP,
                 wdePrefs.letterSpacingSp.coerceIn(MIN_LETTER_SPACING_SP, MAX_LETTER_SPACING_SP)
             )
+            ?.putBoolean(KEY_WDE_WEB_JUSTIFY_TEXT, wdePrefs.justifyText)
             ?.apply()
     }
 
@@ -4100,6 +4110,7 @@ class LibraryManager(
         private const val KEY_WDE_WEB_LINE_HEIGHT_MULT = "wde_web_reader_line_height_mult"
         private const val KEY_WDE_WEB_PARAGRAPH_SPACING_DP = "wde_web_reader_paragraph_spacing_dp"
         private const val KEY_WDE_WEB_LETTER_SPACING_SP = "wde_web_reader_letter_spacing_sp"
+        private const val KEY_WDE_WEB_JUSTIFY_TEXT = "wde_web_reader_justify_text"
 
         const val DEFAULT_VIENEU_VOICE_NAME = "Minh Quân"
         const val DEFAULT_VIENEU_TURBO_VOICE_NAME = "Hải Đăng"

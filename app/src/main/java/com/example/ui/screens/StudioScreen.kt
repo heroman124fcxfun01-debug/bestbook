@@ -144,13 +144,14 @@ fun StudioScreen(
     onDeleteVieNeuModels: () -> Unit = {},
     onImportVieNeuCloneAudio: (Uri) -> Unit = {},
     onUpdateVieNeuCloneVoiceName: (String) -> Unit = {},
+    onUpdateVieNeuCloneVoiceDescription: (String) -> Unit = {},
     onSelectVieNeuCloneSteps: (Int) -> Unit = {},
     onToggleVieNeuCloneDenoise: (Boolean) -> Unit = {},
     onCreateClonedVieNeuVoice: () -> Unit = {},
     onSaveClonedVieNeuVoice: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var isPreviewingStudioAmbient by remember { mutableStateOf(false) }
+    var previewingAmbientKey by remember { mutableStateOf<String?>(null) }
     var showStudioInfoDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
@@ -304,6 +305,7 @@ fun StudioScreen(
                     },
                     onImportCloneAudio = onImportVieNeuCloneAudio,
                     onUpdateCloneVoiceName = onUpdateVieNeuCloneVoiceName,
+                    onUpdateCloneVoiceDescription = onUpdateVieNeuCloneVoiceDescription,
                     onSelectCloneSteps = onSelectVieNeuCloneSteps,
                     onToggleCloneDenoise = onToggleVieNeuCloneDenoise,
                     onCreateClonedVoice = onCreateClonedVieNeuVoice,
@@ -661,8 +663,8 @@ fun StudioScreen(
                         checked = isStudioAmbientOn,
                         onCheckedChange = { enabled ->
                             onToggleAutoPlayAmbient(enabled)
-                            if (!enabled && isPreviewingStudioAmbient) {
-                                isPreviewingStudioAmbient = false
+                            if (!enabled && previewingAmbientKey != null) {
+                                previewingAmbientKey = null
                                 BookAudioPlaybackService.setAmbientPreview(context, false)
                             }
                         },
@@ -690,9 +692,11 @@ fun StudioScreen(
                 ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     studioBuiltinTracks.forEach { track ->
+                        val trackKey = "builtin_${track.storageKey}"
                         val selected = isStudioAmbientOn &&
                             readerPrefs.selectedCustomAmbientId.isNullOrBlank() &&
                             readerPrefs.ambientSound == track
+                        val isThisPreviewing = previewingAmbientKey == trackKey
                         val trackIcon = when (track) {
                             AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
                             AmbientSoundTrack.EVENING_PIANO -> Icons.Rounded.MusicNote
@@ -703,7 +707,7 @@ fun StudioScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .liquidDropletOption("builtin_${track.storageKey}")
+                                .liquidDropletOption(trackKey)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) Color.Transparent else trayBg)
                                 .border(
@@ -716,6 +720,10 @@ fun StudioScreen(
                                     indication = null
                                 ) {
                                     onSelectAmbientSound(track)
+                                    if (previewingAmbientKey != null) {
+                                        previewingAmbientKey = trackKey
+                                        BookAudioPlaybackService.setAmbientPreview(context, true)
+                                    }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                 .testTag("studio_ambient_track_${track.storageKey}"),
@@ -758,13 +766,47 @@ fun StudioScreen(
                                     )
                                 }
                             }
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Đang chọn",
-                                    tint = IosBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Đang chọn",
+                                        tint = IosBlue,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                NeoBrutalistPressBox(
+                                    onClick = {
+                                        if (isThisPreviewing) {
+                                            previewingAmbientKey = null
+                                            BookAudioPlaybackService.setAmbientPreview(context, false)
+                                        } else {
+                                            onSelectAmbientSound(track)
+                                            previewingAmbientKey = trackKey
+                                            BookAudioPlaybackService.setAmbientPreview(context, true)
+                                        }
+                                    },
+                                    isCircle = true,
+                                    shadowOffset = 2.dp,
+                                    pressDepth = 1.5.dp,
+                                    borderWidth = 1.2.dp,
+                                    containerColor = if (isThisPreviewing) IosBlue else paperBg,
+                                    borderColor = borderCol,
+                                    shadowColor = shadowCol,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("studio_ambient_preview_${track.storageKey}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isThisPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isThisPreviewing) "Dừng nghe thử ${track.label}" else "Nghe thử ${track.label}",
+                                        tint = if (isThisPreviewing) Color.White else primaryInk,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -772,7 +814,7 @@ fun StudioScreen(
                     // Danh sách nhạc nền do người dùng tự import (.mp3 / .m4a / .wav / .ogg)
                     customAmbientTracks.forEach { customTrack ->
                         val selected = isStudioAmbientOn && readerPrefs.selectedCustomAmbientId == customTrack.id
-                        val isThisPreviewing = selected && isPreviewingStudioAmbient
+                        val isThisPreviewing = previewingAmbientKey == customTrack.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -787,7 +829,13 @@ fun StudioScreen(
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
-                                ) { onSelectCustomAmbient(customTrack.id) }
+                                ) {
+                                    onSelectCustomAmbient(customTrack.id)
+                                    if (previewingAmbientKey != null) {
+                                        previewingAmbientKey = customTrack.id
+                                        BookAudioPlaybackService.setAmbientPreview(context, true)
+                                    }
+                                }
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                 .testTag("studio_custom_ambient_${customTrack.id}"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -838,11 +886,11 @@ fun StudioScreen(
                                 NeoBrutalistPressBox(
                                     onClick = {
                                         if (isThisPreviewing) {
-                                            isPreviewingStudioAmbient = false
+                                            previewingAmbientKey = null
                                             BookAudioPlaybackService.setAmbientPreview(context, false)
                                         } else {
                                             onSelectCustomAmbient(customTrack.id)
-                                            isPreviewingStudioAmbient = true
+                                            previewingAmbientKey = customTrack.id
                                             BookAudioPlaybackService.setAmbientPreview(context, true)
                                         }
                                     },
@@ -868,7 +916,7 @@ fun StudioScreen(
                                 com.example.ui.components.TwoTapDeleteIconButton(
                                     onConfirmedDelete = {
                                         if (isThisPreviewing) {
-                                            isPreviewingStudioAmbient = false
+                                            previewingAmbientKey = null
                                             BookAudioPlaybackService.setAmbientPreview(context, false)
                                         }
                                         onDeleteCustomAmbient(customTrack.id)

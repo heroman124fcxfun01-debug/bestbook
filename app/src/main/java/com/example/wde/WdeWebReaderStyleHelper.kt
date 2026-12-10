@@ -40,7 +40,8 @@ data class WdeWebReaderConfig(
     val bottomMarginDp: Float = LibraryManager.DEFAULT_BOTTOM_MARGIN_DP,
     val lineHeightMultiplier: Float = LibraryManager.DEFAULT_LINE_HEIGHT_MULT,
     val paragraphSpacingDp: Float = LibraryManager.DEFAULT_PARAGRAPH_SPACING_DP,
-    val letterSpacingSp: Float = LibraryManager.DEFAULT_LETTER_SPACING_SP
+    val letterSpacingSp: Float = LibraryManager.DEFAULT_LETTER_SPACING_SP,
+    val justifyText: Boolean = true
 )
 
 /**
@@ -124,7 +125,8 @@ object WdeWebReaderStyleHelper {
             letterSpacingSp = prefs.letterSpacingSp.coerceIn(
                 LibraryManager.MIN_LETTER_SPACING_SP,
                 LibraryManager.MAX_LETTER_SPACING_SP
-            )
+            ),
+            justifyText = prefs.justifyText
         )
     }
 
@@ -258,6 +260,34 @@ object WdeWebReaderStyleHelper {
                 veilRgba = "rgba(255, 251, 242, 0.08)",
                 drawableRes = R.drawable.img_paper_antique_parchment,
                 mimeType = "image/jpeg"
+            )
+            ReaderPaperTheme.MATCHA_CELADON -> PaperWebPalette(
+                bgHex = "#DFE7DC",
+                inkHex = "#19271E",
+                linkHex = "#245B43",
+                borderRgba = "rgba(25, 39, 30, 0.20)",
+                veilRgba = "rgba(72, 102, 74, 0.08)"
+            )
+            ReaderPaperTheme.SAKURA_SILK -> PaperWebPalette(
+                bgHex = "#F2E6E2",
+                inkHex = "#2B1C1E",
+                linkHex = "#8E3B46",
+                borderRgba = "rgba(43, 28, 30, 0.20)",
+                veilRgba = "rgba(154, 102, 96, 0.08)"
+            )
+            ReaderPaperTheme.MIST_SLATE_BLUE -> PaperWebPalette(
+                bgHex = "#DFE6EC",
+                inkHex = "#162231",
+                linkHex = "#1D4E89",
+                borderRgba = "rgba(22, 34, 49, 0.20)",
+                veilRgba = "rgba(74, 104, 136, 0.08)"
+            )
+            ReaderPaperTheme.MIDNIGHT_INDIGO -> PaperWebPalette(
+                bgHex = "#151C28",
+                inkHex = "#E6E2D6",
+                linkHex = "#7CC4FA",
+                borderRgba = "rgba(230, 226, 214, 0.22)",
+                veilRgba = "rgba(6, 10, 18, 0.16)"
             )
         }
     }
@@ -577,7 +607,11 @@ object WdeWebReaderStyleHelper {
             ReaderPaperTheme.BOOK_BROWN,
             ReaderPaperTheme.WARM_CREAM,
             ReaderPaperTheme.PURE_WHITE,
-            ReaderPaperTheme.EINK_WHITE
+            ReaderPaperTheme.EINK_WHITE,
+            ReaderPaperTheme.MATCHA_CELADON,
+            ReaderPaperTheme.SAKURA_SILK,
+            ReaderPaperTheme.MIST_SLATE_BLUE,
+            ReaderPaperTheme.MIDNIGHT_INDIGO
         )
 
         val paperBgCss = when {
@@ -631,9 +665,37 @@ object WdeWebReaderStyleHelper {
             }
         }
 
-        val isHorizontalMode = config.scrollDirection == ReaderScrollDirection.HORIZONTAL
+        // Chế độ Đọc web luôn cuộn dọc tự nhiên (đã gỡ chức năng hiệu ứng lật trang trong WDE)
+        val isHorizontalMode = false
         val effectKey = config.horizontalPageEffect.storageKey
         val turnDurationMs = (340f / config.pageTurnSpeed.coerceIn(0.4f, 2.0f)).toInt().coerceIn(140, 860)
+        val textAlignCssRule = if (config.justifyText) {
+            """
+            p, #chapter-c, #chapter-c p, #chapter-c div, #chapter-content, #chapter-content p,
+            .chapter-c, .chapter-c p, .chapter-c div, .chapter-content, .chapter-content p,
+            .chapter-body, .chapter-body p, #vung_doc, #vung_doc p, #content_chap, #chapter_content,
+            .reading-content, .reading-content p, .chapter-text, .box-chap,
+            .nh-read__content, .nh-read__content p, #article p, .entry-content p,
+            .post-content p, .story-content p, article p, main p, .content p,
+            [id*="chapter"] p, [class*="chapter"] p {
+              text-align: justify !important;
+              text-justify: inter-word !important;
+              text-align-last: left !important;
+            }
+            """.trimIndent()
+        } else {
+            """
+            p, #chapter-c, #chapter-c p, #chapter-c div, #chapter-content, #chapter-content p,
+            .chapter-c, .chapter-c p, .chapter-c div, .chapter-content, .chapter-content p,
+            .chapter-body, .chapter-body p, #vung_doc, #vung_doc p, #content_chap, #chapter_content,
+            .reading-content, .reading-content p, .chapter-text, .box-chap,
+            .nh-read__content, .nh-read__content p, #article p, .entry-content p,
+            .post-content p, .story-content p, article p, main p, .content p,
+            [id*="chapter"] p, [class*="chapter"] p {
+              text-align: left !important;
+            }
+            """.trimIndent()
+        }
 
         val css = """
             @font-face {
@@ -727,6 +789,7 @@ object WdeWebReaderStyleHelper {
               margin-top: 0 !important;
               margin-bottom: ${paragraphSpacingPx}px !important;
             }
+            $textAlignCssRule
             h1, .chapter-title, h1.chapter-title {
               font-size: ${headingH1Px}px !important;
               line-height: 1.35 !important;
@@ -876,7 +939,7 @@ object WdeWebReaderStyleHelper {
             }
         """.trimIndent()
 
-        val canvasOverlayCss = if (config.paperTheme == ReaderPaperTheme.DARK_NIGHT) {
+        val canvasOverlayCss = if (config.paperTheme.isDarkPaper) {
             """
                 position: fixed !important;
                 inset: 0 !important;

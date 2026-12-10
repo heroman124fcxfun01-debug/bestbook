@@ -1795,18 +1795,6 @@ private fun WdeScanConfigPanelContent(
             }
         }
 
-        // Info hint
-        Text(
-            text = if (appendTargetBook != null) {
-                "Quét nguyên bản (không qua CleanBook), tự lưu điểm dừng sau mỗi 3 chương & tự gộp nối tiếp vào cuối sách đã chọn."
-            } else {
-                "Quét nguyên bản (không qua CleanBook), hỗ trợ chạy ngầm kể cả khi vuốt tắt app, tự lưu điểm dừng sau mỗi 3 chương và mở bảng đặt tên/chọn bìa lưu EPUB."
-            },
-            fontSize = 10.5.sp,
-            lineHeight = 14.5.sp,
-            color = secondaryInk
-        )
-
         // 4. Two Start Action Buttons: "Quét tại chỗ" & "Chạy ẩn"
         Row(
             modifier = Modifier

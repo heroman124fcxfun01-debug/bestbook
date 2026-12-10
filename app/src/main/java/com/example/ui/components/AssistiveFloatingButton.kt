@@ -1,10 +1,15 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntOffsetAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -16,9 +21,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,10 +76,14 @@ fun AssistiveFloatingButton(
     edgeMargin: Dp = 12.dp,
     initialVerticalFraction: Float = 0.72f,
     dimmedAlpha: Float = 0.62f,
-    testTagName: String = "assistive_floating_button"
+    topMenuClearance: Dp = 54.dp,
+    onDragStart: () -> Unit = {},
+    testTagName: String = "assistive_floating_button",
+    expandedMenuContent: (@Composable (isSnappedRight: Boolean, expandUpward: Boolean, maxMenuHeight: Dp) -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
 
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
@@ -133,9 +145,9 @@ fun AssistiveFloatingButton(
             interactionEpoch++
         }
 
-        // Tự động làm mờ nhẹ xuống dimmedAlpha (mặc định 0.62f) sau 2.5 giây không tương tác
-        LaunchedEffect(interactionEpoch, isDragging, isPressed) {
-            if (isDragging || isPressed) {
+        // Giữ sáng rõ 100% khi đang mở menu icon/thanh web, đang kéo hoặc chạm; tự làm mờ sau 2.5 giây khi đã ẩn
+        LaunchedEffect(interactionEpoch, isDragging, isPressed, isControlsVisible) {
+            if (isControlsVisible || isDragging || isPressed) {
                 isDimmed = false
             } else {
                 isDimmed = false
@@ -145,7 +157,7 @@ fun AssistiveFloatingButton(
         }
 
         val animatedAlpha by animateFloatAsState(
-            targetValue = if (isDimmed && !isDragging && !isPressed) dimmedAlpha else 1.0f,
+            targetValue = if (isDimmed && !isControlsVisible && !isDragging && !isPressed) dimmedAlpha else 1.0f,
             animationSpec = tween(durationMillis = if (isDimmed) 380 else 110),
             label = "assistive_touch_alpha"
         )
@@ -178,6 +190,65 @@ fun AssistiveFloatingButton(
             animatedSnappedOffset
         }
 
+        val topMenuSafePx = statusBarTopPx + with(density) { topMenuClearance.toPx() }
+        val bottomMenuSafePx = containerHeightPx - navBarBottomPx - edgeMarginPx
+        val menuGapPx = with(density) { 8.dp.toPx() }
+        val spaceAbovePx = (displayOffset.y - topMenuSafePx - menuGapPx).coerceAtLeast(0f)
+        val spaceBelowPx = (bottomMenuSafePx - (displayOffset.y + buttonSizePx) - menuGapPx).coerceAtLeast(0f)
+        val expandUpward = spaceAbovePx >= spaceBelowPx
+        val maxMenuHeightDp = with(density) {
+            (if (expandUpward) spaceAbovePx else spaceBelowPx).coerceAtLeast(120f).toDp()
+        }
+
+        if (expandedMenuContent != null) {
+            val menuAlign = when {
+                snappedToRight && expandUpward -> Alignment.BottomEnd
+                snappedToRight && !expandUpward -> Alignment.TopEnd
+                !snappedToRight && expandUpward -> Alignment.BottomStart
+                else -> Alignment.TopStart
+            }
+            val bottomPadDp = with(density) {
+                (containerHeightPx - displayOffset.y + menuGapPx).coerceAtLeast(0f).toDp()
+            }
+            val topPadDp = with(density) {
+                (displayOffset.y + buttonSizePx + menuGapPx).coerceAtLeast(0f).toDp()
+            }
+            val menuModifier = Modifier
+                .align(menuAlign)
+                .padding(
+                    start = if (!snappedToRight) edgeMargin else 0.dp,
+                    end = if (snappedToRight) edgeMargin else 0.dp,
+                    top = if (!expandUpward) topPadDp else 0.dp,
+                    bottom = if (expandUpward) bottomPadDp else 0.dp
+                )
+
+            AnimatedVisibility(
+                visible = isControlsVisible && !isDragging,
+                enter = fadeIn(tween(150)) + scaleIn(
+                    initialScale = 0.72f,
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = if (snappedToRight) 0.90f else 0.10f,
+                        pivotFractionY = if (expandUpward) 1f else 0f
+                    ),
+                    animationSpec = spring(
+                        dampingRatio = 0.74f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ),
+                exit = fadeOut(tween(120)) + scaleOut(
+                    targetScale = 0.76f,
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = if (snappedToRight) 0.90f else 0.10f,
+                        pivotFractionY = if (expandUpward) 1f else 0f
+                    ),
+                    animationSpec = tween(120)
+                ),
+                modifier = menuModifier
+            ) {
+                expandedMenuContent(snappedToRight, expandUpward, maxMenuHeightDp)
+            }
+        }
+
         Box(
             modifier = Modifier
                 .offset { displayOffset }
@@ -208,6 +279,7 @@ fun AssistiveFloatingButton(
                             dragX = settledX
                             dragY = settledY
                             wakeButton()
+                            currentOnDragStart()
                         },
                         onDragEnd = {
                             val centerX = dragX + buttonSizePx / 2f

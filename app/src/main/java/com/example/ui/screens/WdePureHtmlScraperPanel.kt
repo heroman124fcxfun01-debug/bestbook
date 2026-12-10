@@ -181,72 +181,73 @@ fun WdePureHtmlScraperPanel(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Link mục lục truyện (hoặc chương đầu)",
-                    fontSize = 12.sp,
+                    text = "Link",
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = primaryInk
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // Nút Dán từ clipboard
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(IosBlue.copy(alpha = 0.14f))
-                            .border(1.dp, IosBlue.copy(alpha = 0.55f), RoundedCornerShape(50))
-                            .clickable(enabled = !isBusy) {
-                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                                if (pasted.isNotBlank()) {
-                                    tocUrlInput = pasted
-                                }
+                // Nút Dán từ clipboard đặt ngay bên cạnh chữ Link
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(IosBlue.copy(alpha = 0.14f))
+                        .border(1.dp, IosBlue.copy(alpha = 0.55f), RoundedCornerShape(50))
+                        .clickable(enabled = !isBusy) {
+                            val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                            if (pasted.isNotBlank()) {
+                                tocUrlInput = pasted
                             }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                            .testTag("wde_pure_html_paste_url_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentPaste,
-                            contentDescription = "Dán link",
-                            tint = IosBlue,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "Dán",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = IosBlue
-                        )
-                    }
-
-                    // Nút lấy link trang hiện tại nếu trình duyệt đang mở web
-                    if (currentWebUrl.startsWith("http") && currentWebUrl != WdeSessionState.DEFAULT_HOME_URL) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(IosGreen.copy(alpha = 0.14f))
-                                .border(1.dp, IosGreen.copy(alpha = 0.55f), RoundedCornerShape(50))
-                                .clickable(enabled = !isBusy) {
-                                    tocUrlInput = currentWebUrl
-                                }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                .testTag("wde_pure_html_use_current_url_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = "Lấy link trang đang mở",
-                                tint = IosGreen,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "Link đang mở",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = IosGreen
-                            )
                         }
-                    }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("wde_pure_html_paste_url_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = "Dán link",
+                        tint = IosBlue,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Dán",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = IosBlue
+                    )
+                }
+            }
+
+            // Thanh nút "Link đang mở" nằm ngang màu xanh riêng ở phía dưới
+            if (currentWebUrl.startsWith("http") && currentWebUrl != WdeSessionState.DEFAULT_HOME_URL) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(IosGreen.copy(alpha = 0.15f))
+                        .border(1.2.dp, IosGreen.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                        .clickable(enabled = !isBusy) {
+                            tocUrlInput = currentWebUrl
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("wde_pure_html_use_current_url_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = "Lấy link trang đang mở",
+                        tint = IosGreen,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Link đang mở",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = IosGreen,
+                        maxLines = 1
+                    )
                 }
             }
 

@@ -2,11 +2,8 @@ package com.example.audio
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioManager
 import android.media.MediaPlayer
-import android.media.audiofx.DynamicsProcessing
-import android.media.audiofx.Equalizer
-import android.os.Build
+import android.util.Log
 import androidx.annotation.RawRes
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
@@ -25,8 +22,7 @@ import kotlin.math.cos
  * 4 curated gentle, calm instrumental background tracks downloaded for comfortable audiobook
  * listening (pure soft piano & serene ambient harmony — no weather or nature sound effects),
  * plus support for custom user-imported looping audio files.
- * Every track is voiced warm and recessed behind narration via vocal-scoop EQ
- * and smooth 300ms voice-aware Audio Ducking.
+ * Every track loops seamlessly and ducks smoothly behind narration voice via 260ms cosine fade.
  */
 enum class AmbientSoundTrack(
     val storageKey: String,
@@ -74,27 +70,26 @@ enum class AmbientSoundTrack(
 
 /**
  * Background Music Player designed to sit smoothly underneath TTS / Audio narration:
- * 1. Plays bundled gentle MP3 tracks from `res/raw/` or user-imported local audio files via [MediaPlayer]
- *    with seamless looping.
- * 2. Attaches Android [DynamicsProcessing] (API 28+) with [Equalizer] fallback to the player's
- *    audio session:
- *    - Cuts mid-range vocal presence (1 kHz – 3 kHz by -7.5 dB to -8 dB)
- *    - Attenuates high frequencies (4 kHz+) for a warm, tucked-behind tonal space
- * 3. Smooth Audio Ducking (300 ms cosine fade):
- *    - Voice speaking -> smoothly fades music down behind narration
- *    - Voice paused   -> smoothly fades music up gently
+ * 1. Plays normalized gentle MP3 tracks from `res/raw/` or user-imported local audio files via
+ *    [MediaPlayer] with seamless looping (no DynamicsProcessing/Equalizer session hijacking
+ *    that can silently mute audio sessions on certain Android builds/emulators).
+ * 2. Smooth Audio Ducking (260 ms cosine fade):
+ *    - Voice speaking -> smoothly fades music down behind narration (~36% of user slider level)
+ *    - Voice paused / Studio preview -> clearly audible warm level (~88% of user slider level)
  */
 class AmbientSoundEngine {
 
     companion object {
-        /** Target background music level while narration voice is speaking (10%). */
-        const val DUCK_VOLUME_SPEAKING = 0.10f
+        private const val TAG = "AmbientSoundEngine"
 
-        /** Target background music level while narration is paused / idle (25%). */
-        const val DUCK_VOLUME_PAUSED = 0.25f
+        /** Gain multiplier while narration voice is actively speaking (auto-ducked underneath voice). */
+        const val DUCK_SCALE_SPEAKING = 0.36f
+
+        /** Gain multiplier while previewing or when narration is paused. */
+        const val DUCK_SCALE_PAUSED = 0.88f
 
         /** Smooth ducking fade duration in milliseconds. */
-        const val DUCK_FADE_DURATION_MS = 300L
+        const val DUCK_FADE_DURATION_MS = 260L
 
         private const val MIN_USER_VOLUME = 0.0225f
         private const val MAX_USER_VOLUME = 0.45f
@@ -117,25 +112,24 @@ class AmbientSoundEngine {
     private var isVoiceSpeaking: Boolean = false
 
     @Volatile
-    private var currentMediaGain: Float = DUCK_VOLUME_PAUSED
+    private var currentMediaGain: Float = 0.35f
 
     private val mediaPlayerLock = Any()
     private var activeMediaPlayer: MediaPlayer? = null
 
-    private val fxLock = Any()
-    private var dynamicsProcessing: DynamicsProcessing? = null
-    private var equalizer: Equalizer? = null
-
     private fun computeTargetGain(): Float {
-        val baseDuck = if (isVoiceSpeaking) DUCK_VOLUME_SPEAKING else DUCK_VOLUME_PAUSED
-        val sliderScale = (userVolume / DEFAULT_USER_VOLUME).coerceIn(0.15f, 2.2f)
-        return (baseDuck * sliderScale).coerceIn(0.015f, 0.45f)
+        val userFrac = (userVolume / MAX_USER_VOLUME).coerceIn(0.05f, 1.0f)
+        return if (isVoiceSpeaking) {
+            (userFrac * DUCK_SCALE_SPEAKING).coerceIn(0.05f, 0.45f)
+        } else {
+            (userFrac * DUCK_SCALE_PAUSED).coerceIn(0.10f, 0.92f)
+        }
     }
 
     /**
-     * Smoothly fades background music over [DUCK_FADE_DURATION_MS] (300 ms):
+     * Smoothly fades background music over [DUCK_FADE_DURATION_MS] (260 ms):
      * - [speaking] = true  -> ducks smoothly behind voice
-     * - [speaking] = false -> gently rises when paused
+     * - [speaking] = false -> gently rises when paused / previewing
      */
     fun setVoiceDucking(speaking: Boolean) {
         val changed = (isVoiceSpeaking != speaking)
@@ -172,6 +166,7 @@ class AmbientSoundEngine {
         activeCustomFilePath = filePath
         synchronized(mediaPlayerLock) {
             runCatching {
+                val initialGain = (targetGain * 0.45f).coerceIn(0.04f, targetGain)
                 val player = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
@@ -179,20 +174,23 @@ class AmbientSoundEngine {
                             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                             .build()
                     )
+                    setOnErrorListener { _, what, extra ->
+                        Log.e(TAG, "Custom ambient MediaPlayer error: what=$what extra=$extra")
+                        false
+                    }
                     setDataSource(filePath)
                     isLooping = true
                     prepare()
-                    setVolume(0f, 0f)
+                    setVolume(initialGain, initialGain)
                 }
-                attachVocalRecessionEffects(player.audioSessionId)
                 player.start()
                 activeMediaPlayer = player
-                currentMediaGain = 0f
+                currentMediaGain = initialGain
                 triggerMediaPlayerVolumeFade(targetGain, DUCK_FADE_DURATION_MS)
-            }.onFailure {
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to start custom ambient file: $filePath", err)
                 activeCustomFilePath = null
                 stopMediaPlayerLocked()
-                releaseAudioEffects()
             }
         }
     }
@@ -226,35 +224,54 @@ class AmbientSoundEngine {
         synchronized(mediaPlayerLock) {
             runCatching {
                 val appCtx = context.applicationContext
-                val afd = appCtx.resources.openRawResourceFd(resId)
-                    ?: throw IllegalStateException("Missing raw ambient resource for ${track.storageKey}")
-                val player = try {
-                    MediaPlayer().apply {
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                .build()
-                        )
-                        setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                        isLooping = true
-                        prepare()
-                        setVolume(0f, 0f)
-                    }
-                } finally {
-                    runCatching { afd.close() }
+                val initialGain = (targetGain * 0.45f).coerceIn(0.04f, targetGain)
+                val player = createRawMediaPlayer(appCtx, resId, track.storageKey).apply {
+                    isLooping = true
+                    setVolume(initialGain, initialGain)
                 }
-                attachVocalRecessionEffects(player.audioSessionId)
                 player.start()
                 activeMediaPlayer = player
-                currentMediaGain = 0f
+                currentMediaGain = initialGain
                 triggerMediaPlayerVolumeFade(targetGain, DUCK_FADE_DURATION_MS)
-            }.onFailure {
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to start built-in ambient track: ${track.storageKey}", err)
                 activeTrack = AmbientSoundTrack.NONE
                 stopMediaPlayerLocked()
-                releaseAudioEffects()
             }
         }
+    }
+
+    private fun createRawMediaPlayer(appCtx: Context, @RawRes resId: Int, key: String): MediaPlayer {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+
+        val afd = runCatching { appCtx.resources.openRawResourceFd(resId) }.getOrNull()
+        if (afd != null) {
+            return try {
+                MediaPlayer().apply {
+                    setAudioAttributes(attrs)
+                    setOnErrorListener { _, what, extra ->
+                        Log.e(TAG, "Ambient MediaPlayer error ($key): what=$what extra=$extra")
+                        false
+                    }
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    prepare()
+                }
+            } finally {
+                runCatching { afd.close() }
+            }
+        }
+
+        // Fallback if resource is compressed or FD unavailable
+        return MediaPlayer.create(appCtx, resId)?.apply {
+            setAudioAttributes(attrs)
+            setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "Ambient fallback MediaPlayer error ($key): what=$what extra=$extra")
+                false
+            }
+        } ?: throw IllegalStateException("Unable to create MediaPlayer for raw ambient resource $key")
     }
 
     fun updateVolume(volume: Float) {
@@ -270,7 +287,6 @@ class AmbientSoundEngine {
         synchronized(mediaPlayerLock) {
             stopMediaPlayerLocked()
         }
-        releaseAudioEffects()
     }
 
     private fun triggerMediaPlayerVolumeFade(targetGain: Float, durationMs: Long) {
@@ -309,104 +325,6 @@ class AmbientSoundEngine {
                 delay(stepDelay)
             }
         }
-    }
-
-    /**
-     * Attaches a vocal-recession filter to the background music [audioSessionId]:
-     * - Prefers [DynamicsProcessing] on API 28+ (6-band PreEq + soft limiter)
-     * - Falls back cleanly to [Equalizer] on older APIs or restricted OEM builds
-     */
-    private fun attachVocalRecessionEffects(audioSessionId: Int) {
-        if (audioSessionId == AudioManager.ERROR || audioSessionId == 0) return
-        synchronized(fxLock) {
-            releaseAudioEffectsLocked()
-            var attachedDynamics = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching {
-                    val preEq = DynamicsProcessing.Eq(true, true, 6).apply {
-                        setBand(0, DynamicsProcessing.EqBand(true, 220f, 0.5f))
-                        setBand(1, DynamicsProcessing.EqBand(true, 850f, -1.5f))
-                        setBand(2, DynamicsProcessing.EqBand(true, 1800f, -8.0f))
-                        setBand(3, DynamicsProcessing.EqBand(true, 3200f, -7.5f))
-                        setBand(4, DynamicsProcessing.EqBand(true, 5500f, -6.5f))
-                        setBand(5, DynamicsProcessing.EqBand(true, 16000f, -8.5f))
-                    }
-                    val limiter = DynamicsProcessing.Limiter(
-                        true,
-                        true,
-                        0,
-                        5.0f,
-                        80.0f,
-                        3.0f,
-                        -2.0f,
-                        0.0f
-                    )
-                    val config = DynamicsProcessing.Config.Builder(
-                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                        2,
-                        true,
-                        6,
-                        false,
-                        0,
-                        false,
-                        0,
-                        true
-                    )
-                        .setPreEqAllChannelsTo(preEq)
-                        .setLimiterAllChannelsTo(limiter)
-                        .build()
-
-                    val dp = DynamicsProcessing(0, audioSessionId, config)
-                    dp.enabled = true
-                    dynamicsProcessing = dp
-                    attachedDynamics = true
-                }
-            }
-
-            if (!attachedDynamics) {
-                runCatching {
-                    val eq = Equalizer(0, audioSessionId)
-                    val range = eq.bandLevelRange
-                    val minMb = range.getOrElse(0) { (-1500).toShort() }.toInt()
-                    val maxMb = range.getOrElse(1) { (1500).toShort() }.toInt()
-                    val numBands = eq.numberOfBands.toInt()
-                    for (bandIdx in 0 until numBands) {
-                        val band = bandIdx.toShort()
-                        val centerHz = eq.getCenterFreq(band) / 1000
-                        val targetMb = when {
-                            centerHz < 300 -> 100
-                            centerHz < 900 -> -150
-                            centerHz <= 3200 -> -750
-                            centerHz <= 5500 -> -600
-                            else -> -800
-                        }.coerceIn(minMb, maxMb)
-                        eq.setBandLevel(band, targetMb.toShort())
-                    }
-                    eq.enabled = true
-                    equalizer = eq
-                }
-            }
-        }
-    }
-
-    private fun releaseAudioEffects() {
-        synchronized(fxLock) {
-            releaseAudioEffectsLocked()
-        }
-    }
-
-    private fun releaseAudioEffectsLocked() {
-        dynamicsProcessing?.let { dp ->
-            runCatching { dp.enabled = false }
-            runCatching { dp.release() }
-        }
-        dynamicsProcessing = null
-
-        equalizer?.let { eq ->
-            runCatching { eq.enabled = false }
-            runCatching { eq.release() }
-        }
-        equalizer = null
     }
 
     private fun stopMediaPlayerLocked() {

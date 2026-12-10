@@ -547,7 +547,7 @@ fun BookReaderScreen(
     val latestTrackedPara by rememberUpdatedState(currentTrackedParagraphIndex)
 
     // Nền "Giấy cổ chiều sâu" 3D / Ảnh nền tùy chỉnh + màu chữ mực đen nâu sâu in nổi #1A140E
-    val isDarkReaderPaper = readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT ||
+    val isDarkReaderPaper = readerPrefs.paperTheme.isDarkPaper ||
         (readerPrefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && readerPrefs.customPaperBgOverlayDark)
     val paperBg = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.CLASSIC_SAMPLE -> ReaderPaperTextureCache.DepthPaperCenter
@@ -563,10 +563,18 @@ fun BookReaderScreen(
         ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFD9BE8C)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFF2EBDC)
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFDDC397)
+        ReaderPaperTheme.MATCHA_CELADON -> Color(0xFFDFE7DC)
+        ReaderPaperTheme.SAKURA_SILK -> Color(0xFFF2E6E2)
+        ReaderPaperTheme.MIST_SLATE_BLUE -> Color(0xFFDFE6EC)
+        ReaderPaperTheme.MIDNIGHT_INDIGO -> Color(0xFF151C28)
     }
     val inkColor = when {
+        readerPrefs.paperTheme == ReaderPaperTheme.MIDNIGHT_INDIGO -> Color(0xFFE6E2D6)
         isDarkReaderPaper -> ReaderDarkInk
         readerPrefs.paperTheme == ReaderPaperTheme.EINK_WHITE -> Color(0xFF000000)
+        readerPrefs.paperTheme == ReaderPaperTheme.MATCHA_CELADON -> Color(0xFF19271E)
+        readerPrefs.paperTheme == ReaderPaperTheme.SAKURA_SILK -> Color(0xFF2B1C1E)
+        readerPrefs.paperTheme == ReaderPaperTheme.MIST_SLATE_BLUE -> Color(0xFF162231)
         else -> ReaderPaperTextureCache.DeepEspressoInk
     }
     val subtleInk = inkColor.copy(alpha = 0.56f)
@@ -584,6 +592,10 @@ fun BookReaderScreen(
         ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFCCA974)
         ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFE6DEC9)
         ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFD2B587)
+        ReaderPaperTheme.MATCHA_CELADON -> Color(0xFFD0DCCB)
+        ReaderPaperTheme.SAKURA_SILK -> Color(0xFFE6D6D0)
+        ReaderPaperTheme.MIST_SLATE_BLUE -> Color(0xFFCFD9E3)
+        ReaderPaperTheme.MIDNIGHT_INDIGO -> Color(0xFF1E2838)
     }
     val keycapBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else Color(0xFFFAF7F0)
     val keycapBorder = if (isDarkReaderPaper) NeoInkDark else NeoInkLight
@@ -5855,6 +5867,58 @@ private fun IosReaderAppearancePopover(
                         tag = "paper_theme_antique_parchment",
                         onClick = { onSelectTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
                         modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.ANTIQUE_PARCHMENT)
+                    )
+                }
+
+                // 4 mẫu nền giấy nghệ thuật tuyển chọn mới: Trà ngọc, Lụa đào, Sương lam, Đêm xanh
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.MATCHA_CELADON,
+                        color = Color(0xFFDFE7DC),
+                        label = "Trà ngọc",
+                        labelInk = Color(0xFF19271E),
+                        selected = prefs.paperTheme == ReaderPaperTheme.MATCHA_CELADON,
+                        contentDescription = "Nền giấy trà xanh ngọc",
+                        tag = "paper_theme_matcha_celadon",
+                        onClick = { onSelectTheme(ReaderPaperTheme.MATCHA_CELADON) },
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MATCHA_CELADON)
+                    )
+                    PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.SAKURA_SILK,
+                        color = Color(0xFFF2E6E2),
+                        label = "Lụa đào",
+                        labelInk = Color(0xFF2B1C1E),
+                        selected = prefs.paperTheme == ReaderPaperTheme.SAKURA_SILK,
+                        contentDescription = "Nền giấy lụa hồng đào",
+                        tag = "paper_theme_sakura_silk",
+                        onClick = { onSelectTheme(ReaderPaperTheme.SAKURA_SILK) },
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.SAKURA_SILK)
+                    )
+                    PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.MIST_SLATE_BLUE,
+                        color = Color(0xFFDFE6EC),
+                        label = "Sương lam",
+                        labelInk = Color(0xFF162231),
+                        selected = prefs.paperTheme == ReaderPaperTheme.MIST_SLATE_BLUE,
+                        contentDescription = "Nền giấy sương lam mịn",
+                        tag = "paper_theme_mist_slate_blue",
+                        onClick = { onSelectTheme(ReaderPaperTheme.MIST_SLATE_BLUE) },
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MIST_SLATE_BLUE)
+                    )
+                    PaperSwatchSquareCard(
+                        theme = ReaderPaperTheme.MIDNIGHT_INDIGO,
+                        color = Color(0xFF151C28),
+                        label = "Đêm xanh",
+                        labelInk = Color(0xFFE6E2D6),
+                        selected = prefs.paperTheme == ReaderPaperTheme.MIDNIGHT_INDIGO,
+                        contentDescription = "Nền giấy đêm xanh mực",
+                        tag = "paper_theme_midnight_indigo",
+                        onClick = { onSelectTheme(ReaderPaperTheme.MIDNIGHT_INDIGO) },
+                        modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MIDNIGHT_INDIGO)
                     )
                 }
                 }

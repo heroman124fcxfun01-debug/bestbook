@@ -60,20 +60,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import com.example.audio.ExternalAudiobookPlaybackState
 import com.example.data.AudiobookCollection
 import com.example.data.BookReadingStatus
@@ -139,19 +139,25 @@ fun LibraryAudiobooksSection(
     val inkBorder = neoInkBorderColor()
     val hardShadow = neoHardShadowColor()
 
+    var activeSubTab by remember { mutableStateOf(AudiobookSubTab.ALL) }
     var editingAudiobook by remember { mutableStateOf<ExternalAudiobookItem?>(null) }
     var selectedCollectionId by remember { mutableStateOf<String?>(null) }
     var assignTargetAudiobook by remember { mutableStateOf<ExternalAudiobookItem?>(null) }
+    var pickerTargetCollection by remember { mutableStateOf<AudiobookCollection?>(null) }
     var showCreateCollectionStandalone by remember { mutableStateOf(false) }
-    var managingCollection by remember { mutableStateOf<AudiobookCollection?>(null) }
     var renamingCollection by remember { mutableStateOf<AudiobookCollection?>(null) }
 
     val activeCollection = remember(audiobookCollections, selectedCollectionId) {
         audiobookCollections.firstOrNull { it.id == selectedCollectionId }
     }
+    val audiobooksById = remember(audiobooks) { audiobooks.associateBy { it.id } }
 
-    val filteredItems = remember(audiobooks, activeCollection, searchQuery) {
-        val base = if (activeCollection != null) {
+    BackHandler(enabled = activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null) {
+        selectedCollectionId = null
+    }
+
+    val filteredItems = remember(audiobooks, activeSubTab, activeCollection, searchQuery) {
+        val base = if (activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null) {
             val allowed = activeCollection.audiobookIds.toSet()
             audiobooks.filter { it.id in allowed }
         } else {
@@ -164,6 +170,12 @@ fun LibraryAudiobooksSection(
                 it.author.lowercase(Locale.ROOT).contains(q) ||
                 it.genre.lowercase(Locale.ROOT).contains(q)
         }
+    }
+
+    val filteredCollections = remember(audiobookCollections, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) audiobookCollections
+        else audiobookCollections.filter { it.name.lowercase(Locale.ROOT).contains(q) }
     }
 
     Column(
@@ -219,10 +231,13 @@ fun LibraryAudiobooksSection(
             }
 
             Text(
-                text = if (activeCollection != null) {
-                    "${filteredItems.size}/${audiobooks.size} sách nói"
-                } else {
-                    "${audiobooks.size} sách nói"
+                text = when {
+                    activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null ->
+                        "${filteredItems.size}/${audiobooks.size} sách nói"
+                    activeSubTab == AudiobookSubTab.COLLECTIONS ->
+                        "${audiobookCollections.size} bộ sưu tập"
+                    else ->
+                        "${audiobooks.size} sách nói"
                 },
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -230,106 +245,100 @@ fun LibraryAudiobooksSection(
             )
         }
 
-        // Independent Audiobook Collections strip (separate from ebook collections)
-        if (audiobookCollections.isNotEmpty() || audiobooks.isNotEmpty()) {
-            Row(
+        // 2 nút nổi khối 3D duy nhất: "Tất cả" và "Bộ sưu tập"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("audiobook_mode_switcher_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val isAllTab = activeSubTab == AudiobookSubTab.ALL
+            val isColTab = activeSubTab == AudiobookSubTab.COLLECTIONS
+
+            NeoBrutalistPressBox(
+                onClick = {
+                    activeSubTab = AudiobookSubTab.ALL
+                    selectedCollectionId = null
+                },
+                isPill = false,
+                cornerRadius = 12.dp,
+                shadowOffset = 3.dp,
+                pressDepth = 2.dp,
+                borderWidth = 1.5.dp,
+                containerColor = if (isAllTab) IosBlue else neoPaperSurfaceColor(),
+                borderColor = inkBorder,
+                shadowColor = hardShadow,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .testTag("audiobook_collections_strip"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    .weight(1f)
+                    .testTag("audiobook_collection_chip_all")
             ) {
-                val allSelected = activeCollection == null
-                Box(
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (allSelected) IosBlue else neoPaperSurfaceColor())
-                        .border(1.3.dp, inkBorder, RoundedCornerShape(50))
-                        .clickable { selectedCollectionId = null }
-                        .padding(horizontal = 11.dp, vertical = 5.5.dp)
-                        .testTag("audiobook_collection_chip_all")
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        tint = if (isAllTab) Color.White else IosBlue,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Tất cả (${audiobooks.size})",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (allSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                        color = if (isAllTab) Color.White else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
 
-                audiobookCollections.forEach { col ->
-                    val isColSelected = activeCollection?.id == col.id
-                    val countInCol = remember(col.audiobookIds, audiobooks) {
-                        val validIds = audiobooks.map { it.id }.toSet()
-                        col.audiobookIds.count { it in validIds }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (isColSelected) LibraryCoralRed else neoPaperSurfaceColor())
-                            .border(1.3.dp, inkBorder, RoundedCornerShape(50))
-                            .combinedClickable(
-                                onClick = {
-                                    selectedCollectionId = if (isColSelected) null else col.id
-                                },
-                                onLongClick = { managingCollection = col }
-                            )
-                            .padding(horizontal = 11.dp, vertical = 5.5.dp)
-                            .testTag("audiobook_collection_chip_${col.id}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CollectionsBookmark,
-                                contentDescription = null,
-                                tint = if (isColSelected) Color.White else LibraryCoralRed,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "${col.name} ($countInCol)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isColSelected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-
-                Box(
+            NeoBrutalistPressBox(
+                onClick = {
+                    activeSubTab = AudiobookSubTab.COLLECTIONS
+                    selectedCollectionId = null
+                },
+                isPill = false,
+                cornerRadius = 12.dp,
+                shadowOffset = 3.dp,
+                pressDepth = 2.dp,
+                borderWidth = 1.5.dp,
+                containerColor = if (isColTab) LibraryCoralRed else neoPaperSurfaceColor(),
+                borderColor = inkBorder,
+                shadowColor = hardShadow,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("audiobook_tab_collections_button")
+            ) {
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(neoSecondaryPaperColor())
-                        .border(1.3.dp, inkBorder, RoundedCornerShape(50))
-                        .clickable { showCreateCollectionStandalone = true }
-                        .padding(horizontal = 10.dp, vertical = 5.5.dp)
-                        .testTag("audiobook_collection_create_chip")
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Tạo bộ sưu tập sách nói",
-                            tint = IosBlue,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "Tạo bộ sưu tập",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = IosBlue,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.CollectionsBookmark,
+                        contentDescription = null,
+                        tint = if (isColTab) Color.White else LibraryCoralRed,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Bộ sưu tập (${audiobookCollections.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isColTab) Color.White else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -349,77 +358,466 @@ fun LibraryAudiobooksSection(
             }
         }
 
-        if (filteredItems.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 94.dp),
-                contentAlignment = Alignment.Center
+        if (activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection == null) {
+            // Danh sách bộ sưu tập sách nói xếp dọc giống bộ sưu tập sách
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start
             ) {
-                NeoPaperStackContainer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp),
-                    cornerRadius = 14.dp,
-                    contentAlignment = Alignment.Center
+                NeoBrutalistPressBox(
+                    onClick = { showCreateCollectionStandalone = true },
+                    isPill = true,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.8.dp,
+                    containerColor = neoPaperSurfaceColor(),
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier.testTag("audiobook_collection_create_chip")
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 22.dp, vertical = 20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Headphones,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(30.dp)
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Tạo bộ sưu tập sách nói",
+                            tint = LibraryCoralRed,
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = if (searchQuery.isNotBlank()) "Không tìm thấy sách nói phù hợp" else "Chưa có sách nói nào",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            text = "Tạo bộ sưu tập",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        Text(
-                            text = "Nhập các tệp âm thanh sách nói (MP3, M4A, M4B, WAV, OGG...) từ nguồn ngoài để nghe trực tiếp ngoại tuyến ngay trong ứng dụng.",
-                            fontSize = 11.sp,
-                            lineHeight = 15.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        NeoBrutalistPressBox(
-                            onClick = onImportAudiobooksClick,
-                            isPill = true,
-                            shadowOffset = 2.5.dp,
-                            pressDepth = 1.8.dp,
-                            containerColor = IosBlue,
-                            modifier = Modifier.height(36.dp)
+                    }
+                }
+            }
+
+            if (filteredCollections.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 94.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    NeoPaperStackContainer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp),
+                        cornerRadius = 14.dp,
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp, vertical = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Text(
-                                text = "+ Chọn tệp sách nói",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                            Icon(
+                                imageVector = Icons.Rounded.CollectionsBookmark,
+                                contentDescription = null,
+                                tint = LibraryCoralRed,
+                                modifier = Modifier.size(30.dp)
                             )
+                            Text(
+                                text = if (searchQuery.isNotBlank()) "Không tìm thấy bộ sưu tập phù hợp" else "Chưa có bộ sưu tập sách nói",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "Tạo bộ sưu tập riêng để phân loại các cuốn sách nói yêu thích theo chủ đề hoặc bộ truyện.",
+                                fontSize = 11.sp,
+                                lineHeight = 15.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
+                val colCardShape = RoundedCornerShape(12.dp)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .testTag("audiobook_collections_vertical_list"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 98.dp)
+                ) {
+                    items(filteredCollections, key = { it.id }) { col ->
+                        var colMenuOpen by remember(col.id) { mutableStateOf(false) }
+                        val colItems = remember(col.audiobookIds, audiobooksById) {
+                            col.audiobookIds.mapNotNull { audiobooksById[it] }
+                        }
+                        val representativeItem = remember(colItems) {
+                            colItems.firstOrNull { !it.coverPath.isNullOrBlank() } ?: colItems.firstOrNull()
+                        }
+                        val subtitleLine = remember(colItems.size, representativeItem) {
+                            when {
+                                colItems.isEmpty() -> "0 sách nói • Chưa có tệp"
+                                representativeItem != null -> "${colItems.size} sách nói • ${representativeItem.title}"
+                                else -> "${colItems.size} sách nói"
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wrapContentHeight()
+                                .padding(end = 2.dp, bottom = 2.dp)
+                                .neoHardOffsetShadow(
+                                    shadowColor = hardShadow,
+                                    offsetX = 2.dp,
+                                    offsetY = 2.dp,
+                                    cornerRadius = 12.dp
+                                )
+                                .clip(colCardShape)
+                                .background(neoPaperSurfaceColor())
+                                .border(1.5.dp, inkBorder, colCardShape)
+                                .clickable { selectedCollectionId = col.id }
+                                .testTag("audiobook_collection_row_${col.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .wrapContentHeight()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (representativeItem != null) {
+                                    LibraryBookCoverThumbnail(
+                                        title = representativeItem.title.ifBlank { col.name },
+                                        coverPath = representativeItem.coverPath,
+                                        width = 40.dp,
+                                        height = 54.dp,
+                                        cornerRadius = 7.dp
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 40.dp, height = 54.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(neoSecondaryPaperColor())
+                                            .border(1.2.dp, inkBorder, RoundedCornerShape(7.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            tint = LibraryCoralRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .wrapContentHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = col.name,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = subtitleLine,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(4.dp))
+
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable { colMenuOpen = true }
+                                            .testTag("audiobook_collection_menu_${col.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Tùy chọn bộ sưu tập sách nói",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Neo3DDropdownMenu(
+                                        expanded = colMenuOpen,
+                                        onDismissRequest = { colMenuOpen = false },
+                                        containerColor = neoPaperSurfaceColor(),
+                                        unfoldVertically = true
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Thêm sách nói",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    tint = IosBlue,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                colMenuOpen = false
+                                                pickerTargetCollection = col
+                                            }
+                                        )
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            thickness = 1.dp,
+                                            color = inkBorder.copy(alpha = 0.16f)
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Đổi tên",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Edit,
+                                                    contentDescription = null,
+                                                    tint = IosOrange,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                colMenuOpen = false
+                                                renamingCollection = col
+                                            }
+                                        )
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            thickness = 1.dp,
+                                            color = inkBorder.copy(alpha = 0.16f)
+                                        )
+                                        TwoTapDeleteMenuItem(
+                                            label = "Xóa bộ sưu tập",
+                                            armedLabel = "Bấm lần nữa để xóa",
+                                            menuExpanded = colMenuOpen,
+                                            onConfirmedDelete = {
+                                                colMenuOpen = false
+                                                if (selectedCollectionId == col.id) {
+                                                    selectedCollectionId = null
+                                                }
+                                                onDeleteAudiobookCollection(col.id)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         } else {
-            val cardShape = RoundedCornerShape(14.dp)
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .testTag("library_audiobooks_list"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 98.dp)
-            ) {
+            // Header thanh quay lại khi đang mở chi tiết một bộ sưu tập sách nói
+            if (activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null) {
+                val detailBarShape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 2.dp, bottom = 2.dp)
+                        .neoHardOffsetShadow(
+                            shadowColor = hardShadow,
+                            offsetX = 2.dp,
+                            offsetY = 2.dp,
+                            cornerRadius = 12.dp
+                        )
+                        .clip(detailBarShape)
+                        .background(neoSecondaryPaperColor())
+                        .border(1.4.dp, inkBorder, detailBarShape)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("audiobook_collection_detail_header"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(neoPaperSurfaceColor())
+                            .border(1.2.dp, inkBorder, CircleShape)
+                            .clickable { selectedCollectionId = null }
+                            .testTag("audiobook_collection_back_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Quay lại danh sách bộ sưu tập sách nói",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeCollection.name,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${filteredItems.size} sách nói trong bộ sưu tập",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    NeoBrutalistPressBox(
+                        onClick = { pickerTargetCollection = activeCollection },
+                        isPill = true,
+                        shadowOffset = 2.dp,
+                        pressDepth = 1.4.dp,
+                        containerColor = IosBlue,
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow,
+                        modifier = Modifier.testTag("audiobook_collection_add_items_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Thêm sách nói vào bộ sưu tập",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Thêm",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (filteredItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 94.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    NeoPaperStackContainer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp),
+                        cornerRadius = 14.dp,
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp, vertical = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Headphones,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Text(
+                                text = when {
+                                    searchQuery.isNotBlank() -> "Không tìm thấy sách nói phù hợp"
+                                    activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null ->
+                                        "Bộ sưu tập chưa có sách nói"
+                                    else -> "Chưa có sách nói nào"
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = if (activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null) {
+                                    "Bấm \"+ Thêm\" để chọn các tệp sách nói từ thư viện đưa vào bộ sưu tập này."
+                                } else {
+                                    "Nhập các tệp âm thanh sách nói (MP3, M4A, M4B, WAV, OGG...) từ nguồn ngoài để nghe trực tiếp ngoại tuyến ngay trong ứng dụng."
+                                },
+                                fontSize = 11.sp,
+                                lineHeight = 15.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            NeoBrutalistPressBox(
+                                onClick = {
+                                    if (activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null && audiobooks.isNotEmpty()) {
+                                        pickerTargetCollection = activeCollection
+                                    } else {
+                                        onImportAudiobooksClick()
+                                    }
+                                },
+                                isPill = true,
+                                shadowOffset = 2.5.dp,
+                                pressDepth = 1.8.dp,
+                                containerColor = IosBlue,
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Text(
+                                    text = if (activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null && audiobooks.isNotEmpty()) {
+                                        "+ Chọn sách nói có sẵn"
+                                    } else {
+                                        "+ Chọn tệp sách nói"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val cardShape = RoundedCornerShape(14.dp)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .testTag("library_audiobooks_list"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 98.dp)
+                ) {
                 items(filteredItems, key = { it.id }) { item ->
                     val isCurrent = playbackState.activeId == item.id
                     val isThisPlaying = isCurrent && playbackState.isPlaying
@@ -743,15 +1141,31 @@ fun LibraryAudiobooksSection(
                                         thickness = 1.dp,
                                         color = inkBorder.copy(alpha = 0.16f)
                                     )
-                                    TwoTapDeleteMenuItem(
-                                        label = "Xóa sách nói",
-                                        armedLabel = "Bấm lần nữa để xóa",
-                                        menuExpanded = menuOpen,
-                                        onConfirmedDelete = {
-                                            menuOpen = false
-                                            onDeleteAudiobook(item.id)
-                                        }
-                                    )
+                                    if (activeSubTab == AudiobookSubTab.COLLECTIONS && activeCollection != null) {
+                                        TwoTapDeleteMenuItem(
+                                            label = "Gỡ khỏi bộ sưu tập",
+                                            armedLabel = "Bấm lần nữa để gỡ",
+                                            menuExpanded = menuOpen,
+                                            onConfirmedDelete = {
+                                                menuOpen = false
+                                                val updatedCols = audiobookCollections
+                                                    .filter { item.id in it.audiobookIds && it.id != activeCollection.id }
+                                                    .map { it.id }
+                                                    .toSet()
+                                                onSetCollectionsForAudiobook(item.id, updatedCols)
+                                            }
+                                        )
+                                    } else {
+                                        TwoTapDeleteMenuItem(
+                                            label = "Xóa sách nói",
+                                            armedLabel = "Bấm lần nữa để xóa",
+                                            menuExpanded = menuOpen,
+                                            onConfirmedDelete = {
+                                                menuOpen = false
+                                                onDeleteAudiobook(item.id)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -759,6 +1173,7 @@ fun LibraryAudiobooksSection(
                 }
             }
         }
+    }
     }
 
     // Hộp thoại sửa đầy đủ (chỉnh bìa, mẫu bìa 3D, đặt tên, tác giả, thể loại, trạng thái đọc/nghe) giống hệt sách thường
@@ -857,58 +1272,6 @@ fun LibraryAudiobooksSection(
         )
     }
 
-    // 4. Nhấn giữ chip bộ sưu tập sách nói để Đổi tên hoặc Xóa
-    val targetManage = managingCollection
-    if (targetManage != null) {
-        AlertDialog(
-            onDismissRequest = { managingCollection = null },
-            containerColor = neoPaperSurfaceColor(),
-            title = {
-                Text(
-                    text = targetManage.name,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            },
-            text = {
-                Text(
-                    text = "Quản lý bộ sưu tập sách nói (riêng biệt với bộ sưu tập sách chữ).",
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(
-                        onClick = {
-                            renamingCollection = targetManage
-                            managingCollection = null
-                        }
-                    ) {
-                        Text("Đổi tên", fontWeight = FontWeight.Bold, color = IosBlue)
-                    }
-                    TextButton(
-                        onClick = {
-                            if (selectedCollectionId == targetManage.id) {
-                                selectedCollectionId = null
-                            }
-                            onDeleteAudiobookCollection(targetManage.id)
-                            managingCollection = null
-                        }
-                    ) {
-                        Text("Xóa", fontWeight = FontWeight.Bold, color = IosRed)
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { managingCollection = null }) {
-                    Text("Đóng", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        )
-    }
-
     val targetRename = renamingCollection
     if (targetRename != null) {
         AudiobookCollectionNameDialog(
@@ -921,6 +1284,210 @@ fun LibraryAudiobooksSection(
             },
             onDismiss = { renamingCollection = null }
         )
+    }
+
+    // 5. Chọn nhiều sách nói từ thư viện để thêm vào 1 bộ sưu tập cụ thể
+    val targetPickCol = pickerTargetCollection
+    if (targetPickCol != null) {
+        AudiobookPickItemsForCollectionDialog(
+            collection = targetPickCol,
+            allAudiobooks = audiobooks,
+            onConfirmAdd = { selectedAudiobookIds ->
+                if (selectedAudiobookIds.isNotEmpty()) {
+                    onAddAudiobooksToCollections(selectedAudiobookIds, setOf(targetPickCol.id))
+                }
+                pickerTargetCollection = null
+            },
+            onImportNewClick = {
+                pickerTargetCollection = null
+                onImportAudiobooksClick()
+            },
+            onDismiss = { pickerTargetCollection = null }
+        )
+    }
+}
+
+private enum class AudiobookSubTab {
+    ALL,
+    COLLECTIONS
+}
+
+@Composable
+private fun AudiobookPickItemsForCollectionDialog(
+    collection: AudiobookCollection,
+    allAudiobooks: List<ExternalAudiobookItem>,
+    onConfirmAdd: (List<String>) -> Unit,
+    onImportNewClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
+    val existingIds = remember(collection.audiobookIds) { collection.audiobookIds.toSet() }
+    val candidates = remember(allAudiobooks, existingIds) {
+        allAudiobooks.filter { it.id !in existingIds }
+    }
+    var checkedIds by remember(collection.id) { mutableStateOf<Set<String>>(emptySet()) }
+
+    IosFloatingDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Thêm sách nói",
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Vào bộ sưu tập: ${collection.name}",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (candidates.isEmpty()) {
+                Text(
+                    text = if (allAudiobooks.isEmpty()) {
+                        "Thư viện sách nói đang trống. Hãy nhập tệp sách nói trước."
+                    } else {
+                        "Tất cả sách nói trong thư viện đã nằm trong bộ sưu tập này."
+                    },
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 270.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    candidates.forEach { item ->
+                        val isChecked = item.id in checkedIds
+                        val rowShape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(if (isChecked) IosBlue.copy(alpha = 0.10f) else neoSecondaryPaperColor())
+                                .border(
+                                    width = if (isChecked) 1.4.dp else 1.dp,
+                                    color = if (isChecked) IosBlue else inkBorder.copy(alpha = 0.35f),
+                                    shape = rowShape
+                                )
+                                .clickable {
+                                    checkedIds = if (isChecked) checkedIds - item.id else checkedIds + item.id
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("audiobook_pick_item_${item.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { checked ->
+                                    checkedIds = if (checked) checkedIds + item.id else checkedIds - item.id
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = IosBlue)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.author.ifBlank { "Sách nói ngoại tuyến" },
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NeoBrutalistPressBox(
+                    onClick = onDismiss,
+                    isPill = false,
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.6.dp,
+                    borderWidth = 1.4.dp,
+                    containerColor = neoSecondaryPaperColor(),
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Đóng",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                val canAdd = candidates.isEmpty() || checkedIds.isNotEmpty()
+                NeoBrutalistPressBox(
+                    onClick = {
+                        if (candidates.isEmpty()) onImportNewClick()
+                        else if (checkedIds.isNotEmpty()) onConfirmAdd(checkedIds.toList())
+                    },
+                    isPill = false,
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.6.dp,
+                    borderWidth = 1.4.dp,
+                    containerColor = if (canAdd) IosBlue else neoSecondaryPaperColor(),
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                candidates.isEmpty() -> "+ Nhập tệp mới"
+                                checkedIds.isEmpty() -> "Thêm"
+                                else -> "Thêm (${checkedIds.size})"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (canAdd) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -939,14 +1506,18 @@ private fun AudiobookPostImportCollectionDialog(
     onDismiss: () -> Unit
 ) {
     val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
     var step by remember { mutableStateOf(PostImportStep.CHOICE) }
     var checkedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var newCollectionName by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = neoPaperSurfaceColor(),
-        title = {
+    IosFloatingDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text(
                 text = when (step) {
                     PostImportStep.CHOICE -> "Đã thêm $importedCount sách nói"
@@ -957,34 +1528,40 @@ private fun AudiobookPostImportCollectionDialog(
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-        },
-        text = {
+
             when (step) {
                 PostImportStep.CHOICE -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
                         Text(
                             text = "Chọn thêm vào bộ sưu tập sách nói đã có hoặc tạo một bộ sưu tập mới.",
-                            fontSize = 12.5.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            fontSize = 12.sp,
+                            lineHeight = 16.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
                         )
+                        // 2 nút/icon thu nhỏ còn 2/3 kích thước, nổi khối 3D rõ nét
                         NeoBrutalistPressBox(
                             onClick = { step = PostImportStep.PICK_EXISTING },
                             isPill = false,
-                            cornerRadius = 12.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
+                            cornerRadius = 10.dp,
+                            shadowOffset = 2.5.dp,
+                            pressDepth = 1.6.dp,
                             borderWidth = 1.4.dp,
                             containerColor = IosBlue,
                             borderColor = inkBorder,
+                            shadowColor = hardShadow,
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .fillMaxWidth(0.70f)
                                 .testTag("audiobook_post_import_add_existing_button")
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -992,34 +1569,38 @@ private fun AudiobookPostImportCollectionDialog(
                                     imageVector = Icons.Rounded.CollectionsBookmark,
                                     contentDescription = null,
                                     tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
-                                Spacer(modifier = Modifier.width(7.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = "Thêm vào bộ sưu tập",
-                                    fontSize = 13.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
+
                         NeoBrutalistPressBox(
                             onClick = { step = PostImportStep.CREATE_NEW },
                             isPill = false,
-                            cornerRadius = 12.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 1.5.dp,
+                            cornerRadius = 10.dp,
+                            shadowOffset = 2.5.dp,
+                            pressDepth = 1.6.dp,
                             borderWidth = 1.4.dp,
                             containerColor = IosOrange,
                             borderColor = inkBorder,
+                            shadowColor = hardShadow,
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .fillMaxWidth(0.70f)
                                 .testTag("audiobook_post_import_create_new_button")
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -1027,48 +1608,79 @@ private fun AudiobookPostImportCollectionDialog(
                                     imageVector = Icons.Rounded.CreateNewFolder,
                                     contentDescription = null,
                                     tint = NeoInkLight,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
-                                Spacer(modifier = Modifier.width(7.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = "Tạo bộ sưu tập",
-                                    fontSize = 13.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = NeoInkLight
+                                    color = NeoInkLight,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        NeoBrutalistPressBox(
+                            onClick = onDismiss,
+                            isPill = true,
+                            shadowOffset = 2.dp,
+                            pressDepth = 1.4.dp,
+                            borderWidth = 1.3.dp,
+                            containerColor = neoSecondaryPaperColor(),
+                            borderColor = inkBorder,
+                            shadowColor = hardShadow
+                        ) {
+                            Text(
+                                text = "Để sau",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
 
                 PostImportStep.PICK_EXISTING -> {
                     if (collections.isEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Chưa có bộ sưu tập sách nói nào. Bạn hãy tạo bộ sưu tập mới trước nhé.",
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = "Chưa có bộ sưu tập sách nói nào. Bạn hãy tạo bộ sưu tập mới trước nhé.",
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 260.dp)
                                 .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             collections.forEach { col ->
                                 val isChecked = col.id in checkedIds
+                                val rowShape = RoundedCornerShape(10.dp)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(rowShape)
+                                        .background(if (isChecked) IosBlue.copy(alpha = 0.10f) else neoSecondaryPaperColor())
+                                        .border(
+                                            width = if (isChecked) 1.4.dp else 1.dp,
+                                            color = if (isChecked) IosBlue else inkBorder.copy(alpha = 0.35f),
+                                            shape = rowShape
+                                        )
                                         .clickable {
                                             checkedIds = if (isChecked) checkedIds - col.id else checkedIds + col.id
                                         }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
                                         .testTag("audiobook_post_import_pick_${col.id}"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1082,7 +1694,7 @@ private fun AudiobookPostImportCollectionDialog(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = col.name,
-                                            fontSize = 13.sp,
+                                            fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
@@ -1098,77 +1710,157 @@ private fun AudiobookPostImportCollectionDialog(
                             }
                         }
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        NeoBrutalistPressBox(
+                            onClick = { step = PostImportStep.CHOICE },
+                            isPill = false,
+                            cornerRadius = 11.dp,
+                            shadowOffset = 2.5.dp,
+                            pressDepth = 1.6.dp,
+                            borderWidth = 1.4.dp,
+                            containerColor = neoSecondaryPaperColor(),
+                            borderColor = inkBorder,
+                            shadowColor = hardShadow,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Quay lại",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        val canConfirmPick = collections.isEmpty() || checkedIds.isNotEmpty()
+                        NeoBrutalistPressBox(
+                            onClick = {
+                                if (collections.isEmpty()) step = PostImportStep.CREATE_NEW
+                                else if (checkedIds.isNotEmpty()) onAddToExistingCollections(checkedIds)
+                            },
+                            isPill = false,
+                            cornerRadius = 11.dp,
+                            shadowOffset = 2.5.dp,
+                            pressDepth = 1.6.dp,
+                            borderWidth = 1.4.dp,
+                            containerColor = if (canConfirmPick) IosBlue else neoSecondaryPaperColor(),
+                            borderColor = inkBorder,
+                            shadowColor = hardShadow,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (collections.isEmpty()) "Tạo bộ sưu tập" else "Thêm (${checkedIds.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (canConfirmPick) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
 
                 PostImportStep.CREATE_NEW -> {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Đặt tên cho bộ sưu tập sách nói mới:",
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
                             value = newCollectionName,
                             onValueChange = { newCollectionName = it },
                             singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             placeholder = { Text("Ví dụ: Tiểu thuyết trinh thám...") },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("audiobook_post_import_name_input")
                         )
                     }
-                }
-            }
-        },
-        confirmButton = {
-            when (step) {
-                PostImportStep.CHOICE -> {
-                    TextButton(onClick = onDismiss) {
-                        Text("Để sau", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
 
-                PostImportStep.PICK_EXISTING -> {
-                    if (collections.isEmpty()) {
-                        TextButton(onClick = { step = PostImportStep.CREATE_NEW }) {
-                            Text("Tạo bộ sưu tập", fontWeight = FontWeight.ExtraBold, color = IosBlue)
-                        }
-                    } else {
-                        TextButton(
-                            enabled = checkedIds.isNotEmpty(),
-                            onClick = { onAddToExistingCollections(checkedIds) }
-                        ) {
-                            Text(
-                                text = "Thêm (${checkedIds.size})",
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (checkedIds.isNotEmpty()) IosBlue else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                PostImportStep.CREATE_NEW -> {
-                    TextButton(
-                        enabled = newCollectionName.trim().isNotEmpty(),
-                        onClick = { onCreateNewCollection(newCollectionName.trim()) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Tạo & thêm",
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (newCollectionName.trim().isNotEmpty()) IosGreen else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        NeoBrutalistPressBox(
+                            onClick = { step = PostImportStep.CHOICE },
+                            isPill = false,
+                            cornerRadius = 11.dp,
+                            shadowOffset = 2.5.dp,
+                            pressDepth = 1.6.dp,
+                            borderWidth = 1.4.dp,
+                            containerColor = neoSecondaryPaperColor(),
+                            borderColor = inkBorder,
+                            shadowColor = hardShadow,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Quay lại",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        val canCreate = newCollectionName.trim().isNotEmpty()
+                        NeoBrutalistPressBox(
+                            onClick = {
+                                if (canCreate) onCreateNewCollection(newCollectionName.trim())
+                            },
+                            isPill = false,
+                            cornerRadius = 11.dp,
+                            shadowOffset = 2.5.dp,
+                            pressDepth = 1.6.dp,
+                            borderWidth = 1.4.dp,
+                            containerColor = if (canCreate) IosGreen else neoSecondaryPaperColor(),
+                            borderColor = inkBorder,
+                            shadowColor = hardShadow,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Tạo & thêm",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (canCreate) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                }
-            }
-        },
-        dismissButton = {
-            if (step != PostImportStep.CHOICE) {
-                TextButton(onClick = { step = PostImportStep.CHOICE }) {
-                    Text("Quay lại", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -1182,22 +1874,26 @@ private fun AudiobookCollectionChecklistDialog(
     onCreateCollectionWithItem: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
     var checkedIds by remember(initialSelectedIds) { mutableStateOf(initialSelectedIds) }
     var creatingNew by remember { mutableStateOf(false) }
     var draftName by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = neoPaperSurfaceColor(),
-        title = {
+    IosFloatingDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text(
                 text = if (creatingNew) "Tạo bộ sưu tập sách nói" else title,
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-        },
-        text = {
+
             if (creatingNew) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -1211,6 +1907,7 @@ private fun AudiobookCollectionChecklistDialog(
                         value = draftName,
                         onValueChange = { draftName = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         placeholder = { Text("Tên bộ sưu tập sách nói") },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1236,18 +1933,25 @@ private fun AudiobookCollectionChecklistDialog(
                                 .fillMaxWidth()
                                 .heightIn(max = 240.dp)
                                 .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             collections.forEach { col ->
                                 val isChecked = col.id in checkedIds
+                                val rowShape = RoundedCornerShape(10.dp)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(rowShape)
+                                        .background(if (isChecked) IosBlue.copy(alpha = 0.10f) else neoSecondaryPaperColor())
+                                        .border(
+                                            width = if (isChecked) 1.4.dp else 1.dp,
+                                            color = if (isChecked) IosBlue else inkBorder.copy(alpha = 0.35f),
+                                            shape = rowShape
+                                        )
                                         .clickable {
                                             checkedIds = if (isChecked) checkedIds - col.id else checkedIds + col.id
                                         }
-                                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(
@@ -1259,8 +1963,8 @@ private fun AudiobookCollectionChecklistDialog(
                                     )
                                     Text(
                                         text = "${col.name} (${col.audiobookIds.size})",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1269,37 +1973,106 @@ private fun AudiobookCollectionChecklistDialog(
                             }
                         }
                     }
-                    TextButton(onClick = { creatingNew = true }) {
-                        Text("+ Tạo bộ sưu tập", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = IosBlue)
+
+                    NeoBrutalistPressBox(
+                        onClick = { creatingNew = true },
+                        isPill = true,
+                        shadowOffset = 2.dp,
+                        pressDepth = 1.4.dp,
+                        borderWidth = 1.3.dp,
+                        containerColor = neoSecondaryPaperColor(),
+                        borderColor = inkBorder,
+                        shadowColor = hardShadow
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = IosBlue,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Tạo bộ sưu tập",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IosBlue
+                            )
+                        }
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (creatingNew) {
-                TextButton(
-                    enabled = draftName.trim().isNotEmpty(),
-                    onClick = { onCreateCollectionWithItem(draftName.trim()) }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NeoBrutalistPressBox(
+                    onClick = { if (creatingNew) creatingNew = false else onDismiss() },
+                    isPill = false,
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.6.dp,
+                    borderWidth = 1.4.dp,
+                    containerColor = neoSecondaryPaperColor(),
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text("Tạo", fontWeight = FontWeight.ExtraBold, color = IosBlue)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (creatingNew) "Quay lại" else "Đóng",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
-            } else {
-                TextButton(
-                    enabled = allowEmptySelection || checkedIds.isNotEmpty(),
-                    onClick = { onSaveSelection(checkedIds) }
+
+                val canConfirm = if (creatingNew) draftName.trim().isNotEmpty() else (allowEmptySelection || checkedIds.isNotEmpty())
+                NeoBrutalistPressBox(
+                    onClick = {
+                        if (creatingNew) {
+                            if (draftName.trim().isNotEmpty()) onCreateCollectionWithItem(draftName.trim())
+                        } else if (canConfirm) {
+                            onSaveSelection(checkedIds)
+                        }
+                    },
+                    isPill = false,
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.6.dp,
+                    borderWidth = 1.4.dp,
+                    containerColor = if (canConfirm) IosBlue else neoSecondaryPaperColor(),
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text("Lưu", fontWeight = FontWeight.ExtraBold, color = IosBlue)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (creatingNew) "Tạo" else "Lưu",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (canConfirm) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                if (creatingNew) creatingNew = false else onDismiss()
-            }) {
-                Text(if (creatingNew) "Quay lại" else "Đóng", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -1310,41 +2083,92 @@ private fun AudiobookCollectionNameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val inkBorder = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
     var nameText by remember(initialName) { mutableStateOf(initialName) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = neoPaperSurfaceColor(),
-        title = {
+
+    IosFloatingDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text(
                 text = title,
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-        },
-        text = {
             OutlinedTextField(
                 value = nameText,
                 onValueChange = { nameText = it },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 placeholder = { Text("Nhập tên bộ sưu tập...") },
                 modifier = Modifier.fillMaxWidth()
             )
-        },
-        confirmButton = {
-            TextButton(
-                enabled = nameText.trim().isNotEmpty(),
-                onClick = { onConfirm(nameText.trim()) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(confirmLabel, fontWeight = FontWeight.ExtraBold, color = IosBlue)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Hủy", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NeoBrutalistPressBox(
+                    onClick = onDismiss,
+                    isPill = false,
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.6.dp,
+                    borderWidth = 1.4.dp,
+                    containerColor = neoSecondaryPaperColor(),
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Hủy",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                val canConfirm = nameText.trim().isNotEmpty()
+                NeoBrutalistPressBox(
+                    onClick = { if (canConfirm) onConfirm(nameText.trim()) },
+                    isPill = false,
+                    cornerRadius = 11.dp,
+                    shadowOffset = 2.5.dp,
+                    pressDepth = 1.6.dp,
+                    borderWidth = 1.4.dp,
+                    containerColor = if (canConfirm) IosBlue else neoSecondaryPaperColor(),
+                    borderColor = inkBorder,
+                    shadowColor = hardShadow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = confirmLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (canConfirm) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
-    )
+    }
 }
 
 /**

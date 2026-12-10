@@ -2786,9 +2786,6 @@ object WdeScraperEngine {
                 statusMessage = progressLabel
             )
         }
-        if (count % CHECKPOINT_EVERY_N_CHAPTERS == 0) {
-            saveCheckpointAsync(ctx, stopReason = "Tự động lưu điểm dừng ($count chương)")
-        }
         WebScanForegroundService.startOrUpdate(
             context = ctx,
             bookTitle = _state.value.bookTitle,
@@ -3158,7 +3155,7 @@ object WdeScraperEngine {
                         captured.paragraphs.isEmpty() ||
                         (lastNormalizedFp.isNotBlank() && WdeLiveReaderEngine.isDuplicateTextContent(lastNormalizedFp, curFp))
 
-                    // 2. Nếu nội dung trùng trang trước hoặc trang đang tải chậm -> Smart Retry 4 bước (>10s) y hệt Đọc sách
+                    // 2. Nếu nội dung trùng trang trước hoặc trang đang tải chậm -> Chờ tải xong & thử lật lại an toàn
                     if (isDupOrBlank && collectedChapters.isNotEmpty()) {
                         data class RetryStep(
                             val attemptIndex: Int,
@@ -3168,35 +3165,48 @@ object WdeScraperEngine {
                         )
                         val retryPlan = listOf(
                             RetryStep(1, shouldReTurn = false, waitMs = 1_500L, label = "1.5s"),
-                            RetryStep(2, shouldReTurn = true, waitMs = 3_000L, label = "3s"),
-                            RetryStep(3, shouldReTurn = true, waitMs = 4_500L, label = "4.5s"),
-                            RetryStep(4, shouldReTurn = true, waitMs = 2_000L, label = "2s")
+                            RetryStep(2, shouldReTurn = true, waitMs = 2_500L, label = "2.5s"),
+                            RetryStep(3, shouldReTurn = true, waitMs = 3_500L, label = "3.5s"),
+                            RetryStep(4, shouldReTurn = true, waitMs = 4_000L, label = "4s"),
+                            RetryStep(5, shouldReTurn = true, waitMs = 2_500L, label = "2.5s")
                         )
                         val waitStartMs = SystemClock.elapsedRealtime()
 
                         for (step in retryPlan) {
                             _state.update {
                                 it.copy(
-                                    statusMessage = if (step.shouldReTurn) {
-                                        "Thử lật lại & chờ trang mới (${step.attemptIndex}/4 • ${step.label})…"
+                                    statusMessage = if (step.shouldReTurn && !isPageCurrentlyLoading) {
+                                        "Thử lật lại & chờ trang mới (${step.attemptIndex}/${retryPlan.size} • ${step.label})…"
                                     } else {
-                                        "Đang chờ tải trang mới (${step.attemptIndex}/4 • ${step.label})…"
+                                        "Đang chờ tải trang mới (${step.attemptIndex}/${retryPlan.size} • ${step.label})…"
                                     }
                                 )
                             }
-                            if (step.shouldReTurn) {
+                            if (isPageCurrentlyLoading) {
+                                // Trang đang tải dở -> tuyệt đối không bấm lại làm hủy điều hướng, chờ tải xong
+                                waitForPageSettled(maxWaitMs = 7_000L)
+                            } else if (step.shouldReTurn) {
                                 val hostKey = normalizeHost(
                                     getCurrentWebViewUrlMainSafe(_state.value.currentUrl, "")
                                 )
                                 WdePageTurnController.performPageTurn(wv, liveTurnMode, customNextTargetsByHost[hostKey])
+                                if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                                    delay(380L)
+                                    if (isPageCurrentlyLoading) {
+                                        waitForPageSettled(maxWaitMs = 7_000L)
+                                    }
+                                }
                             }
-                            val effectiveWaitMs = if (step.attemptIndex == 4) {
+                            val effectiveWaitMs = if (step.attemptIndex == retryPlan.size) {
                                 val elapsed = SystemClock.elapsedRealtime() - waitStartMs
-                                maxOf(step.waitMs, (10_500L - elapsed).coerceAtLeast(1_500L))
+                                maxOf(step.waitMs, (14_000L - elapsed).coerceAtLeast(1_500L))
                             } else {
                                 step.waitMs
                             }
                             delay(effectiveWaitMs)
+                            if (isPageCurrentlyLoading) {
+                                waitForPageSettled(maxWaitMs = 6_000L)
+                            }
                             captured = WdeLiveReaderEngine.captureWebViewPageContent(wv, liveTurnMode)
                             curFp = WdeLiveReaderEngine.buildNormalizedFingerprint(captured.rawText)
                             isDupOrBlank = captured.rawText.isBlank() ||
@@ -3297,25 +3307,24 @@ object WdeScraperEngine {
                         unitLabel = unitLabel
                     )
 
-                    if (count % CHECKPOINT_EVERY_N_CHAPTERS == 0) {
-                        saveCheckpointAsync(
-                            ctx,
-                            stopReason = "Tự động lưu điểm dừng ($count/$effectiveLimit $unitLabel)"
-                        )
-                    }
-
                     // Đạt đủ giới hạn người dùng đặt -> dừng ngay, không lật thừa!
                     if (collectedChapters.size >= effectiveLimit) {
                         break
                     }
 
-                    // 4. Lật sang trang/chương kế tiếp bằng ĐÚNG tốc độ & cơ chế mượt mà của chế độ Đọc sách
+                    // 4. Lật sang trang/chương kế tiếp và chờ trang mới tải ổn định trước khi quét tiếp
                     val hostKey = normalizeHost(pageUrl.ifBlank { _state.value.currentUrl })
                     WdePageTurnController.performPageTurn(
                         webView = wv,
                         mode = liveTurnMode,
                         customTarget = customNextTargetsByHost[hostKey]
                     )
+                    if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                        delay(380L)
+                        if (isPageCurrentlyLoading) {
+                            waitForPageSettled(maxWaitMs = 9_000L)
+                        }
+                    }
                     delay(WdeLiveReaderEngine.PAGE_SETTLE_DELAY_MS)
                 }
 

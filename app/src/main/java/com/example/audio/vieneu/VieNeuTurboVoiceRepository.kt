@@ -36,6 +36,14 @@ data class VieNeuVoiceMeta(
             isFemale -> "Nữ"
             else -> "Nam"
         }
+
+    val displayDescription: String
+        get() = if (isCustom) {
+            val trimmed = description.trim()
+            if (trimmed.isNotEmpty() && !trimmed.startsWith("Giọng Turbo 48kHz")) trimmed else ""
+        } else {
+            description.ifBlank { "Giọng tiếng Việt tự nhiên" }
+        }
 }
 
 /**
@@ -245,6 +253,7 @@ object VieNeuTurboVoiceRepository {
     fun saveCustomVoice(
         context: Context,
         rawName: String,
+        rawDescription: String = "",
         speakerEmb: FloatArray,
         refCodes: IntArray,
         refFrames: Int,
@@ -282,9 +291,7 @@ object VieNeuTurboVoiceRepository {
             }
             File(dir, "$voiceId.tbin").writeBytes(bb.array())
 
-            val durationText = String.format(java.util.Locale.US, "%.1fs", refSeconds)
-            val denoiseTag = if (denoised) "Lọc ồn" else "Âm gốc"
-            val description = "Giọng Turbo 48kHz • $denoiseTag • $durationText (${sourceFileName.take(24)})"
+            val description = rawDescription.trim()
 
             val newRecord = CustomTurboVoiceRecord(
                 id = voiceId,

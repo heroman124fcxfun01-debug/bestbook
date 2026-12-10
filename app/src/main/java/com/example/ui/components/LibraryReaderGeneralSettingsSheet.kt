@@ -587,7 +587,7 @@ fun LibraryReaderGeneralSettingsSheet(
                                 )
                             }
                             Text(
-                                text = if (readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT ||
+                                text = if (readerPrefs.paperTheme.isDarkPaper ||
                                     (readerPrefs.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE && readerPrefs.customPaperBgOverlayDark)
                                 ) {
                                     "Chữ sáng dịu"
@@ -839,6 +839,65 @@ fun LibraryReaderGeneralSettingsSheet(
                                 tag = "general_paper_antique_parchment",
                                 onClick = { onSelectPaperTheme(ReaderPaperTheme.ANTIQUE_PARCHMENT) },
                                 modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.ANTIQUE_PARCHMENT)
+                            )
+                        }
+
+                        // Hàng 4 chất liệu giấy nghệ thuật tuyển chọn: Trà ngọc, Lụa đào, Sương lam, Đêm xanh
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.MATCHA_CELADON,
+                                color = Color(0xFFDFE7DC),
+                                label = "Trà ngọc",
+                                labelInk = Color(0xFF19271E),
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.MATCHA_CELADON,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_matcha_celadon",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.MATCHA_CELADON) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MATCHA_CELADON)
+                            )
+                            GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.SAKURA_SILK,
+                                color = Color(0xFFF2E6E2),
+                                label = "Lụa đào",
+                                labelInk = Color(0xFF2B1C1E),
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.SAKURA_SILK,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_sakura_silk",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.SAKURA_SILK) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.SAKURA_SILK)
+                            )
+                            GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.MIST_SLATE_BLUE,
+                                color = Color(0xFFDFE6EC),
+                                label = "Sương lam",
+                                labelInk = Color(0xFF162231),
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.MIST_SLATE_BLUE,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_mist_slate_blue",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.MIST_SLATE_BLUE) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MIST_SLATE_BLUE)
+                            )
+                            GeneralPaperSwatchCard(
+                                theme = ReaderPaperTheme.MIDNIGHT_INDIGO,
+                                color = Color(0xFF151C28),
+                                label = "Đêm xanh",
+                                labelInk = Color(0xFFE6E2D6),
+                                selected = readerPrefs.paperTheme == ReaderPaperTheme.MIDNIGHT_INDIGO,
+                                borderCol = borderCol,
+                                accentBlue = accentBlue,
+                                hardShadow = hardShadow,
+                                tag = "general_paper_midnight_indigo",
+                                onClick = { onSelectPaperTheme(ReaderPaperTheme.MIDNIGHT_INDIGO) },
+                                modifier = Modifier.weight(1f).liquidDropletOption(ReaderPaperTheme.MIDNIGHT_INDIGO)
                             )
                         }
                         }

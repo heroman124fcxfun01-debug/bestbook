@@ -615,9 +615,10 @@ fun VieNeuVoiceLibraryContent(
                                         )
                                     }
                                 }
-                                if (!voice.isCustom) {
+                                val descText = voice.displayDescription
+                                if (descText.isNotEmpty()) {
                                     Text(
-                                        text = voice.description.ifBlank { "Giọng tiếng Việt tự nhiên" },
+                                        text = descText,
                                         fontSize = 12.sp,
                                         lineHeight = 15.5.sp,
                                         color = if (selected) selectedDescColor else secondaryInk,

@@ -425,6 +425,7 @@ class BookAudioPlaybackService : Service() {
 
             ACTION_PREVIEW_AMBIENT -> {
                 val active = intent.getBooleanExtra(EXTRA_AMBIENT_PREVIEW_ACTIVE, false)
+                activePrefs = libraryManager.getReaderPreferences()
                 isPreviewingAmbient = active
                 syncAmbientPlayback()
                 if (!active && !isPlaying && !AudioPlaybackStateHolder.state.value.hasActiveSession) {
@@ -2284,13 +2285,9 @@ class BookAudioPlaybackService : Service() {
             when {
                 !customPath.isNullOrBlank() -> {
                     ambientEngine.startCustomFile(customPath, volume, voiceSpeaking = voiceSpeaking)
-                    ambientEngine.updateVolume(volume)
-                    ambientEngine.setVoiceDucking(voiceSpeaking)
                 }
                 track != AmbientSoundTrack.NONE -> {
                     ambientEngine.start(applicationContext, track, volume, voiceSpeaking = voiceSpeaking)
-                    ambientEngine.updateVolume(volume)
-                    ambientEngine.setVoiceDucking(voiceSpeaking)
                 }
                 else -> {
                     isSessionPausedWithAmbient = false

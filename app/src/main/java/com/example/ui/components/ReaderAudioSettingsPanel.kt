@@ -150,6 +150,7 @@ fun ReaderAudioSettingsSheetContent(
     onUpdateVoiceCastingConfig: (BookVoiceCastingConfig, Boolean) -> Unit = { _, _ -> },
     onSelectAmbientSound: (AmbientSoundTrack) -> Unit,
     onChangeAmbientVolume: (Float) -> Unit,
+    onToggleAmbientEnabled: (Boolean) -> Unit = {},
     customAmbientTracks: List<CustomAmbientTrack> = emptyList(),
     onImportCustomAmbientClick: () -> Unit = {},
     onSelectCustomAmbient: (String) -> Unit = {},
@@ -385,6 +386,7 @@ fun ReaderAudioSettingsSheetContent(
                             onImportCustomAmbientClick = onImportCustomAmbientClick,
                             onDeleteCustomAmbient = onDeleteCustomAmbient,
                             onChangeAmbientVolume = onChangeAmbientVolume,
+                            onToggleAmbientEnabled = onToggleAmbientEnabled,
                             embeddedInCard = true
                         )
                     }
@@ -538,10 +540,21 @@ fun ReaderAudioSettingsSheetContent(
                 sectionEnabled = true
             )
 
+            val isSystemAmbientOn = readerPrefs.autoPlayAmbientWithAudio && readerPrefs.isAnyAmbientActive
             AudioSectionBlock(
                 icon = Icons.Rounded.MusicNote,
                 title = "Âm thanh nền",
-                subtitle = "Chạm để mở danh sách nhạc nền dịu nhẹ sau giọng đọc"
+                subtitle = "",
+                trailingAction = {
+                    LiquidDropletSwitch(
+                        checked = isSystemAmbientOn,
+                        onCheckedChange = onToggleAmbientEnabled,
+                        accentColor = IosBlue,
+                        modifier = Modifier
+                            .scale(0.84f)
+                            .testTag("reader_ambient_toggle_switch")
+                    )
+                }
             ) {
                 CollapsibleAmbientSoundDropdown(
                     readerPrefs = readerPrefs,
@@ -551,6 +564,7 @@ fun ReaderAudioSettingsSheetContent(
                     onImportCustomAmbientClick = onImportCustomAmbientClick,
                     onDeleteCustomAmbient = onDeleteCustomAmbient,
                     onChangeAmbientVolume = onChangeAmbientVolume,
+                    onToggleAmbientEnabled = onToggleAmbientEnabled,
                     embeddedInCard = false
                 )
             }
@@ -1414,6 +1428,7 @@ private fun CollapsibleAmbientSoundDropdown(
     onImportCustomAmbientClick: () -> Unit,
     onDeleteCustomAmbient: (String) -> Unit,
     onChangeAmbientVolume: (Float) -> Unit,
+    onToggleAmbientEnabled: (Boolean) -> Unit = {},
     embeddedInCard: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -1430,25 +1445,31 @@ private fun CollapsibleAmbientSoundDropdown(
         label = "ambient_dropdown_arrow_rotation"
     )
 
+    val isAmbientOn = readerPrefs.autoPlayAmbientWithAudio && readerPrefs.isAnyAmbientActive
     val activeCustomTrack = remember(readerPrefs.selectedCustomAmbientId, customAmbientTracks) {
         val id = readerPrefs.selectedCustomAmbientId
         if (id.isNullOrBlank()) null else customAmbientTracks.firstOrNull { it.id == id }
     }
-    val activeTitle = activeCustomTrack?.displayName ?: readerPrefs.ambientSound.label
-    val activeSubtitle = if (activeCustomTrack != null) {
+    val activeTitle = if (!isAmbientOn) {
+        "Đang tắt"
+    } else {
+        activeCustomTrack?.displayName ?: readerPrefs.ambientSound.label
+    }
+    val activeSubtitle = if (!isAmbientOn) {
+        "Bật nút gạt hoặc chạm để chọn âm thanh nền"
+    } else if (activeCustomTrack != null) {
         "Nhạc nền đã import (lặp liên tục)"
     } else {
         readerPrefs.ambientSound.subtitle
     }
     val activeIcon = when {
+        !isAmbientOn -> Icons.Rounded.VolumeOff
         activeCustomTrack != null -> Icons.Rounded.AudioFile
         readerPrefs.ambientSound == AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
-        readerPrefs.ambientSound == AmbientSoundTrack.ANCIENT_CLASSICAL -> Icons.Rounded.MusicNote
-        readerPrefs.ambientSound == AmbientSoundTrack.EMOTIONAL -> Icons.Rounded.Favorite
-        readerPrefs.ambientSound == AmbientSoundTrack.LOFI_CHILL -> Icons.Rounded.Headphones
-        readerPrefs.ambientSound == AmbientSoundTrack.AFTERNOON_TEA -> Icons.Rounded.LocalCafe
-        readerPrefs.ambientSound == AmbientSoundTrack.MORNING_BELL -> Icons.Rounded.NotificationsActive
-        else -> Icons.Rounded.Shield
+        readerPrefs.ambientSound == AmbientSoundTrack.EVENING_PIANO -> Icons.Rounded.MusicNote
+        readerPrefs.ambientSound == AmbientSoundTrack.SOFT_PIANO -> Icons.Rounded.Favorite
+        readerPrefs.ambientSound == AmbientSoundTrack.SERENE_MELODY -> Icons.Rounded.Headphones
+        else -> Icons.Rounded.GraphicEq
     }
 
     val containerModifier = if (embeddedInCard) {
@@ -1470,20 +1491,35 @@ private fun CollapsibleAmbientSoundDropdown(
     ) {
         if (embeddedInCard) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = IosBlue,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "Âm thanh nền",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = primaryInk
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = IosBlue,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Âm thanh nền",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk
+                    )
+                }
+                LiquidDropletSwitch(
+                    checked = isAmbientOn,
+                    onCheckedChange = onToggleAmbientEnabled,
+                    accentColor = IosBlue,
+                    modifier = Modifier
+                        .scale(0.82f)
+                        .testTag("reader_ambient_toggle_switch")
                 )
             }
         }
@@ -1520,14 +1556,14 @@ private fun CollapsibleAmbientSoundDropdown(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(CircleShape)
-                            .background(if (readerPrefs.isAnyAmbientActive) IosBlue else cardBg)
+                            .background(if (isAmbientOn) IosBlue else cardBg)
                             .border(1.dp, borderCol, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = activeIcon,
                             contentDescription = null,
-                            tint = if (readerPrefs.isAnyAmbientActive) Color.White else secondaryInk,
+                            tint = if (isAmbientOn) Color.White else secondaryInk,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -1590,12 +1626,10 @@ private fun CollapsibleAmbientSoundDropdown(
                                 readerPrefs.ambientSound == track
                             val trackIcon = when (track) {
                                 AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
-                                AmbientSoundTrack.ANCIENT_CLASSICAL -> Icons.Rounded.MusicNote
-                                AmbientSoundTrack.EMOTIONAL -> Icons.Rounded.Favorite
-                                AmbientSoundTrack.LOFI_CHILL -> Icons.Rounded.Headphones
-                                AmbientSoundTrack.AFTERNOON_TEA -> Icons.Rounded.LocalCafe
-                                AmbientSoundTrack.MORNING_BELL -> Icons.Rounded.NotificationsActive
-                                AmbientSoundTrack.HEROIC_EPIC -> Icons.Rounded.Shield
+                                AmbientSoundTrack.EVENING_PIANO -> Icons.Rounded.MusicNote
+                                AmbientSoundTrack.SOFT_PIANO -> Icons.Rounded.Favorite
+                                AmbientSoundTrack.SERENE_MELODY -> Icons.Rounded.Headphones
+                                AmbientSoundTrack.WARM_DREAM -> Icons.Rounded.GraphicEq
                             }
                             Row(
                                 modifier = Modifier
@@ -1790,14 +1824,14 @@ private fun CollapsibleAmbientSoundDropdown(
             }
         }
 
-        AnimatedVisibility(visible = readerPrefs.isAnyAmbientActive) {
+        AnimatedVisibility(visible = isAmbientOn) {
             LiquidDropletSlider(
                 label = "Âm lượng nền",
                 value = readerPrefs.ambientVolume,
                 onValueChange = onChangeAmbientVolume,
                 valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
-                stepDelta = 0.05f,
-                valueFormatter = { "${((it / LibraryManager.MAX_AMBIENT_VOLUME) * 100f).toInt()}%" },
+                stepDelta = LibraryManager.STEP_AMBIENT_VOLUME,
+                valueFormatter = { "${LibraryManager.ambientVolumeToPercent(it)}%" },
                 accentColor = IosBlue,
                 modifier = Modifier
                     .padding(top = 2.dp)
@@ -1844,13 +1878,15 @@ private fun AudioSectionBlock(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = subtitle,
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             if (trailingAction != null) {

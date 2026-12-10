@@ -2288,7 +2288,7 @@ class BookAudioPlaybackService : Service() {
                     ambientEngine.setVoiceDucking(voiceSpeaking)
                 }
                 track != AmbientSoundTrack.NONE -> {
-                    ambientEngine.start(track, volume, voiceSpeaking = voiceSpeaking)
+                    ambientEngine.start(applicationContext, track, volume, voiceSpeaking = voiceSpeaking)
                     ambientEngine.updateVolume(volume)
                     ambientEngine.setVoiceDucking(voiceSpeaking)
                 }

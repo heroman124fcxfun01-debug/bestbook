@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -80,6 +81,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
@@ -319,6 +321,7 @@ fun BookReaderScreen(
     onHideCharacterPicker: () -> Unit,
     onSelectAmbientSound: (AmbientSoundTrack) -> Unit,
     onChangeAmbientVolume: (Float) -> Unit,
+    onToggleAmbientEnabled: (Boolean) -> Unit = {},
     customAmbientTracks: List<CustomAmbientTrack> = emptyList(),
     onImportCustomAmbientClick: () -> Unit = {},
     onSelectCustomAmbient: (String) -> Unit = {},
@@ -2936,6 +2939,7 @@ fun BookReaderScreen(
                     onUpdateVoiceCastingConfig = onUpdateVoiceCastingConfig,
                     onSelectAmbientSound = onSelectAmbientSound,
                     onChangeAmbientVolume = onChangeAmbientVolume,
+                    onToggleAmbientEnabled = onToggleAmbientEnabled,
                     customAmbientTracks = customAmbientTracks,
                     onImportCustomAmbientClick = onImportCustomAmbientClick,
                     onSelectCustomAmbient = onSelectCustomAmbient,
@@ -4716,9 +4720,78 @@ private fun IosReaderAppearancePopover(
     val primaryInk = MaterialTheme.colorScheme.onSurface
     val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
 
+    val density = LocalDensity.current
+    val dismissThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
+    val dismissSlideOffPx = remember(density) { with(density) { 520.dp.toPx() } }
+    val dragOffsetY = remember { Animatable(0f) }
+    val sheetScope = rememberCoroutineScope()
+    val contentScrollState = rememberScrollState()
+    val latestOnClose by rememberUpdatedState(onClose)
+
+    fun settleOrDismissSheet(flingVelocityY: Float = 0f) {
+        val currentOffset = dragOffsetY.value
+        val shouldDismiss = currentOffset >= dismissThresholdPx ||
+            (currentOffset > 12f && flingVelocityY > 650f)
+        sheetScope.launch {
+            if (shouldDismiss) {
+                dragOffsetY.animateTo(
+                    targetValue = dismissSlideOffPx,
+                    animationSpec = tween(durationMillis = 165)
+                )
+                latestOnClose()
+            } else {
+                dragOffsetY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 460f)
+                )
+            }
+        }
+    }
+
+    val sheetPullDismissNestedScroll = remember(dismissThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && dragOffsetY.value > 0f) {
+                    val consumedY = maxOf(available.y, -dragOffsetY.value)
+                    sheetScope.launch {
+                        dragOffsetY.snapTo((dragOffsetY.value + consumedY).coerceAtLeast(0f))
+                    }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && contentScrollState.value == 0) {
+                    sheetScope.launch {
+                        dragOffsetY.snapTo((dragOffsetY.value + available.y).coerceAtLeast(0f))
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetY.value > 0f) {
+                    settleOrDismissSheet(flingVelocityY = available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = dragOffsetY.value
+            }
+            .nestedScroll(sheetPullDismissNestedScroll)
             .clip(sheetShape)
             .background(cardBg)
             .border(1.5.dp, inkBorder, sheetShape)
@@ -4730,55 +4803,57 @@ private fun IosReaderAppearancePopover(
             .navigationBarsPadding()
             .testTag("reader_appearance_popover")
     ) {
-        // Thanh kéo (Drag handle) + tiêu đề gọn đồng bộ với Cài đặt nghe sách
-        Box(
+        // Thanh kéo (Drag handle) + tiêu đề có thể kéo xuống để đóng mượt như Cài đặt nghe sách
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp, bottom = 2.dp),
-            contentAlignment = Alignment.Center
+                .pointerInput(dismissThresholdPx) {
+                    var lastDragDelta = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { lastDragDelta = 0f },
+                        onVerticalDrag = { _, dragAmount ->
+                            lastDragDelta = dragAmount
+                            sheetScope.launch {
+                                dragOffsetY.snapTo((dragOffsetY.value + dragAmount).coerceAtLeast(0f))
+                            }
+                        },
+                        onDragEnd = {
+                            settleOrDismissSheet(flingVelocityY = if (lastDragDelta > 12f) 1100f else 0f)
+                        },
+                        onDragCancel = {
+                            settleOrDismissSheet(0f)
+                        }
+                    )
+                }
         ) {
             Box(
                 modifier = Modifier
-                    .width(38.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(inkBorder.copy(alpha = 0.35f))
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "Cài đặt hiển thị",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = primaryInk,
-                maxLines = 1,
-                softWrap = true,
-                modifier = Modifier.weight(1f)
-            )
-            NeoBrutalistPressBox(
-                onClick = onClose,
-                isPill = true,
-                shadowOffset = 2.dp,
-                pressDepth = 1.4.dp,
-                borderWidth = 1.3.dp,
-                containerColor = trayBg,
-                borderColor = inkBorder,
-                shadowColor = hardShadow,
-                modifier = Modifier
-                    .size(30.dp)
-                    .testTag("reader_appearance_sheet_close")
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 2.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Đóng cài đặt hiển thị",
-                    tint = primaryInk,
-                    modifier = Modifier.size(15.dp)
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(inkBorder.copy(alpha = 0.35f))
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Cài đặt hiển thị",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryInk,
+                    maxLines = 1,
+                    softWrap = true
                 )
             }
         }
@@ -4788,7 +4863,7 @@ private fun IosReaderAppearancePopover(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(contentScrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {

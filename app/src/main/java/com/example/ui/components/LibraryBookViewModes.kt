@@ -43,6 +43,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.ViewModule
@@ -141,7 +143,8 @@ enum class LibraryViewMode(
     LIST("list", "Danh sách", Icons.AutoMirrored.Rounded.ViewList),
     GRID_3_COL("grid_3_col", "Bìa sách (3 cột)", Icons.Rounded.ViewModule),
     GRID_2_COL("grid_2_col", "Bìa lớn (2 cột)", Icons.Rounded.GridView),
-    BOOKSHELF_3D("bookshelf_3d", "Kệ sách 3D", Icons.Rounded.ViewCarousel);
+    BOOKSHELF_3D("bookshelf_3d", "Kệ sách 3D", Icons.Rounded.ViewCarousel),
+    CARD_DECK("card_deck", "Thẻ bài", Icons.Rounded.Style);
 
     companion object {
         fun fromStorageKey(key: String?): LibraryViewMode =
@@ -2240,3 +2243,470 @@ private fun Bookshelf3DPageBlockFace(
             }
     )
 }
+
+/**
+ * View Mode 5: Vertical Stacked Card Deck ("Thẻ bài") — xếp chồng thẻ bài theo chiều sâu 3D,
+ * vuốt dọc lên / xuống để di chuyển mượt giữa các cuốn sách (tương tự Kệ sách 3D nhưng theo chiều dọc).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LibraryStackedCardDeckView(
+    books: List<LibraryBook>,
+    isMultiSelectMode: Boolean,
+    selectedBookIds: Set<String>,
+    deleteLabel: String,
+    onToggleSelect: (String) -> Unit,
+    onOpenBook: (LibraryBook, TransformOrigin) -> Unit,
+    onEditBook: (LibraryBook) -> Unit,
+    onPreTranslateBook: (LibraryBook) -> Unit,
+    onCleanBook: (LibraryBook) -> Unit,
+    onExportBook: (LibraryBook) -> Unit,
+    onAddToCollection: (LibraryBook) -> Unit,
+    onDeleteBook: (String) -> Unit,
+    highlightedBookId: String? = null,
+    matchedBookIds: Set<String> = emptySet(),
+    searchJumpNonce: Int = 0
+) {
+    if (books.isEmpty()) return
+
+    val isDark = LocalIsDarkTheme.current
+    val ink = neoInkBorderColor()
+    val hardShadow = neoHardShadowColor()
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { books.size })
+    val activeIndex = pagerState.currentPage.coerceIn(0, books.lastIndex)
+    val activeBook = books[activeIndex]
+    var activeBookOrigin by remember { mutableStateOf(TransformOrigin.Center) }
+    var activeMenuExpanded by remember { mutableStateOf(false) }
+    var menuTargetBook by remember { mutableStateOf<LibraryBook?>(null) }
+
+    val deckFlingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        pagerSnapDistance = PagerSnapDistance.atMost(8),
+        snapPositionalThreshold = 0.22f,
+        snapAnimationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = 300f
+        )
+    )
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("library_card_deck_view")
+    ) {
+        val deckW = (maxWidth - 44.dp).coerceIn(220.dp, 344.dp)
+        val availableH = (maxHeight - 108.dp).coerceAtLeast(310.dp)
+        val cardH = (availableH * 0.72f).coerceIn(270.dp, 430.dp)
+        val topPad = ((availableH - cardH) * 0.24f).coerceIn(10.dp, 36.dp)
+        val bottomPad = (maxHeight - cardH - topPad).coerceAtLeast(98.dp)
+        val deckPageSpacing = (-cardH * 0.72f)
+        val slotPitchPx = with(density) { (cardH + deckPageSpacing).toPx().coerceAtLeast(1f) }
+        val stackPeekStepPx = with(density) { 22.dp.toPx() }
+        val departSlidePx = with(density) { (cardH * 0.96f).toPx() }
+        val camDistPx = 24f * density.density
+
+        // Tự động lướt dọc mượt qua chồng thẻ bài đến cuốn sách khớp từ khóa tìm kiếm
+        LaunchedEffect(highlightedBookId, searchJumpNonce, books) {
+            val targetId = highlightedBookId ?: return@LaunchedEffect
+            val targetIndex = books.indexOfFirst { it.id == targetId }
+            if (targetIndex < 0) return@LaunchedEffect
+            delay(85L)
+            if (targetIndex == pagerState.currentPage && abs(pagerState.currentPageOffsetFraction) < 0.01f) {
+                return@LaunchedEffect
+            }
+            val layoutStepPx = (pagerState.layoutInfo.pageSize + pagerState.layoutInfo.pageSpacing).toFloat()
+            val stepPx = if (layoutStepPx > 1f) layoutStepPx else slotPitchPx
+            val currentPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+            val rawDistance = abs(targetIndex - currentPos)
+
+            if (rawDistance > 10f) {
+                val stagingPage = if (targetIndex > pagerState.currentPage) {
+                    (targetIndex - 6).coerceAtLeast(0)
+                } else {
+                    (targetIndex + 6).coerceAtMost(books.lastIndex)
+                }
+                pagerState.scrollToPage(stagingPage)
+            }
+
+            val adjustedPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+            val pageDelta = targetIndex - adjustedPos
+            val glidePages = abs(pageDelta)
+            if (glidePages > 0.01f) {
+                val durationMs = (380 + (glidePages * 85f).toInt()).coerceIn(380, 1020)
+                pagerState.animateScrollBy(
+                    value = pageDelta * stepPx,
+                    animationSpec = tween(
+                        durationMillis = durationMs,
+                        easing = FastOutSlowInEasing
+                    )
+                )
+            }
+            if (pagerState.currentPage != targetIndex || abs(pagerState.currentPageOffsetFraction) > 0.005f) {
+                pagerState.animateScrollToPage(
+                    page = targetIndex,
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = 340f
+                    )
+                )
+            }
+        }
+
+        VerticalPager(
+            state = pagerState,
+            pageSize = PageSize.Fixed(cardH),
+            contentPadding = PaddingValues(top = topPad, bottom = bottomPad),
+            pageSpacing = deckPageSpacing,
+            flingBehavior = deckFlingBehavior,
+            beyondViewportPageCount = 4,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("library_card_deck_pager")
+        ) { page ->
+            val book = books[page]
+            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+            val rawPagerY = -pageOffset * slotPitchPx
+
+            val isDeparting = pageOffset > 0f
+            val depthBehind = (-pageOffset).coerceAtLeast(0f)
+            val departAmount = pageOffset.coerceAtLeast(0f)
+
+            val targetDeckY = if (isDeparting) {
+                -departAmount * departSlidePx
+            } else {
+                val visibleDepth = depthBehind.coerceAtMost(4.2f)
+                // Các thẻ phía sau xếp chồng lùi dần xuống dưới tạo hiệu ứng xấp thẻ bài
+                visibleDepth * stackPeekStepPx
+            }
+
+            val cardScale = if (isDeparting) {
+                (1f - departAmount * 0.04f).coerceIn(0.92f, 1f)
+            } else {
+                (1f - depthBehind * 0.055f).coerceIn(0.76f, 1f)
+            }
+
+            val cardAlpha = if (isDeparting) {
+                (1f - departAmount * 1.18f).coerceIn(0f, 1f)
+            } else {
+                (1f - (depthBehind - 3.0f).coerceAtLeast(0f) * 0.55f).coerceIn(0f, 1f)
+            }
+
+            val cardRotX = if (isDeparting) {
+                departAmount.coerceIn(0f, 1f) * 14f
+            } else {
+                -(depthBehind.coerceAtMost(3f) * 1.8f)
+            }
+
+            val cardZIndex = if (isDeparting) {
+                55f + departAmount
+            } else {
+                50f - depthBehind
+            }
+
+            val isSelected = book.id in selectedBookIds
+            val isActiveSearchMatch = highlightedBookId != null && book.id == highlightedBookId
+            val cardShape = RoundedCornerShape(22.dp)
+            val progressPercent = remember(book.lastChapterIndex, book.chapterCount, book.lastOpenedAtMillis) {
+                computeBookProgressPercent(book)
+            }
+            val progressFraction = (progressPercent / 100f).coerceIn(0f, 1f)
+            val chapterBadge = remember(book.lastChapterIndex, book.chapterCount, book.sourceType, book.readingMode) {
+                val currentIdx = (book.lastChapterIndex + 1).coerceAtMost(book.chapterCount.coerceAtLeast(1))
+                val fmt = book.sourceType.uppercase().ifBlank { "EPUB" }
+                when {
+                    book.isComic -> "Tr. $currentIdx/${book.chapterCount} · $fmt"
+                    book.isNativePdf -> "Tr. $currentIdx/${book.chapterCount} · PDF gốc"
+                    book.chapterCount > 0 -> "Ch. $currentIdx/${book.chapterCount}"
+                    else -> fmt
+                }
+            }
+            val fallbackPalette = remember(book.title) {
+                val palettes = listOf(
+                    Color(0xFF2B56C5) to Color(0xFF1A378A),
+                    Color(0xFFB8543B) to Color(0xFF7D3120),
+                    Color(0xFF257157) to Color(0xFF154736),
+                    Color(0xFF5C43A4) to Color(0xFF392670),
+                    Color(0xFF3C4959) to Color(0xFF222B36),
+                    Color(0xFF9C6644) to Color(0xFF663F26)
+                )
+                palettes[(book.title.hashCode().and(0x7fffffff)) % palettes.size]
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(cardH)
+                    .zIndex(cardZIndex)
+                    .onGloballyPositioned { coords ->
+                        if (page == activeIndex) {
+                            val bounds = coords.boundsInRoot()
+                            var rootNode = coords
+                            while (rootNode.parentLayoutCoordinates != null) {
+                                rootNode = rootNode.parentLayoutCoordinates!!
+                            }
+                            val rootW = rootNode.size.width.toFloat().coerceAtLeast(1f)
+                            val rootH = rootNode.size.height.toFloat().coerceAtLeast(1f)
+                            activeBookOrigin = TransformOrigin(
+                                pivotFractionX = (bounds.center.x / rootW).coerceIn(0.1f, 0.9f),
+                                pivotFractionY = (bounds.center.y / rootH).coerceIn(0.1f, 0.9f)
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.TopCenter
+            ) {
+                if (cardAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = deckW, height = cardH)
+                            .graphicsLayer {
+                                translationY = targetDeckY - rawPagerY
+                                scaleX = cardScale
+                                scaleY = cardScale
+                                alpha = cardAlpha
+                                rotationX = cardRotX
+                                cameraDistance = camDistPx
+                                transformOrigin = TransformOrigin(0.5f, 0.15f)
+                            }
+                            .neoHardOffsetShadow(
+                                shadowColor = hardShadow.copy(alpha = (1f - depthBehind * 0.2f).coerceIn(0.25f, 1f)),
+                                offsetX = 3.dp,
+                                offsetY = 4.dp,
+                                cornerRadius = 22.dp
+                            )
+                            .clip(cardShape)
+                            .background(neoPaperSurfaceColor())
+                            .border(
+                                width = if (isActiveSearchMatch && abs(pageOffset) < 0.45f) 2.6.dp else 1.8.dp,
+                                color = if (isActiveSearchMatch && abs(pageOffset) < 0.45f) IosOrange else ink,
+                                shape = cardShape
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    if (page == pagerState.currentPage) {
+                                        if (isMultiSelectMode) onToggleSelect(book.id)
+                                        else onOpenBook(book, activeBookOrigin)
+                                    } else {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(
+                                                page = page,
+                                                animationSpec = spring(
+                                                    dampingRatio = 0.85f,
+                                                    stiffness = 320f
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (page != pagerState.currentPage) {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(page)
+                                        }
+                                    }
+                                    menuTargetBook = book
+                                    activeMenuExpanded = true
+                                }
+                            )
+                            .testTag("library_card_deck_book_${book.id}")
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // Phần ảnh bìa lớn nổi bật ở nửa trên thẻ bài
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(fallbackPalette.first, fallbackPalette.second)
+                                        )
+                                    )
+                            ) {
+                                Bookshelf3DCoverFace(
+                                    title = book.title,
+                                    coverPath = book.coverPath,
+                                    fallbackTop = fallbackPalette.first,
+                                    fallbackBottom = fallbackPalette.second,
+                                    ink = Color.Transparent,
+                                    shadeAlpha = (depthBehind * 0.14f).coerceIn(0f, 0.38f),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                // Nhãn số thứ tự thẻ góc trên trái (ví dụ: 1 / 14)
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = Color(0xBF121216),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = "${page + 1} / ${books.size}",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+
+                                // Góc trên phải: multi-select checkbox hoặc dấu tích xanh hoàn thành + nút 3 chấm
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isMultiSelectMode) {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            onCheckedChange = { onToggleSelect(book.id) },
+                                            colors = CheckboxDefaults.colors(checkedColor = LibraryCoralRed)
+                                        )
+                                    } else {
+                                        if (book.readingStatus == BookReadingStatus.COMPLETED) {
+                                            BookCompletedCheckBadge(size = 22.dp)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xBF121216))
+                                                .clickable {
+                                                    menuTargetBook = book
+                                                    activeMenuExpanded = true
+                                                }
+                                                .testTag("library_card_deck_menu_${book.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = "Tùy chọn sách",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Phần thông tin sách gọn đẹp ở đáy thẻ bài
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(neoPaperSurfaceColor())
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = book.title,
+                                    fontSize = 15.sp,
+                                    lineHeight = 19.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = book.author.ifBlank { "Chưa rõ tác giả" },
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = LibraryCoralSoft
+                                    ) {
+                                        Text(
+                                            text = chapterBadge,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = LibraryCoralText,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E7EB))
+                                    ) {
+                                        if (progressFraction > 0f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(progressFraction.coerceAtLeast(0.06f))
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(LibraryCoralRed)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "$progressPercent%",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // Lớp phủ tối nhẹ cho các thẻ nằm sâu phía sau chồng thẻ
+                        if (!isDeparting && depthBehind > 0.05f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Color.Black.copy(
+                                            alpha = (depthBehind * (if (isDark) 0.16f else 0.08f)).coerceIn(0f, 0.36f)
+                                        )
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Menu 3 chấm chia sẻ chung trên thẻ bài đang chọn
+        Box(modifier = Modifier.align(Alignment.Center)) {
+            val targetBookForMenu = menuTargetBook ?: activeBook
+            LibraryBookActionMenu(
+                book = targetBookForMenu,
+                expanded = activeMenuExpanded,
+                deleteLabel = deleteLabel,
+                onDismiss = { activeMenuExpanded = false },
+                onReadClick = { onOpenBook(targetBookForMenu, activeBookOrigin) },
+                onEditClick = { onEditBook(targetBookForMenu) },
+                onPreTranslateClick = { onPreTranslateBook(targetBookForMenu) },
+                onCleanClick = { onCleanBook(targetBookForMenu) },
+                onExportClick = { onExportBook(targetBookForMenu) },
+                onAddToCollectionClick = { onAddToCollection(targetBookForMenu) },
+                onDeleteClick = { onDeleteBook(targetBookForMenu.id) }
+            )
+        }
+    }
+}
+

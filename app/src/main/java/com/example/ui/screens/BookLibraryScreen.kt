@@ -137,6 +137,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.audio.ExternalAudiobookPlaybackState
+import com.example.data.AudiobookCollection
 import com.example.data.BookCollection
 import com.example.data.BookReadingStatus
 import com.example.data.ExternalAudiobookItem
@@ -162,6 +163,7 @@ import com.example.ui.components.LibraryBookshelf3DCarouselView
 import com.example.ui.components.LibraryImportFlowDialogs
 import com.example.ui.components.LibraryInfoStatsDialog
 import com.example.ui.components.LibraryPillDropdownSelector
+import com.example.ui.components.LibraryStackedCardDeckView
 import com.example.ui.components.LibraryViewMode
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
@@ -265,9 +267,17 @@ fun BookLibraryScreen(
     onAddBookToCollection: (collectionId: String, bookId: String) -> Unit,
     onDeleteCollection: (String) -> Unit,
     audiobooks: List<ExternalAudiobookItem> = emptyList(),
+    audiobookCollections: List<AudiobookCollection> = emptyList(),
+    pendingImportedAudiobookIds: List<String> = emptyList(),
     isImportingAudiobook: Boolean = false,
     externalAudiobookState: ExternalAudiobookPlaybackState = ExternalAudiobookPlaybackState(),
     onImportAudiobooksClick: () -> Unit = {},
+    onDismissPendingAudiobookImportPrompt: () -> Unit = {},
+    onCreateAudiobookCollection: (name: String, initialAudiobookIds: List<String>) -> Unit = { _, _ -> },
+    onAddAudiobooksToCollections: (audiobookIds: List<String>, targetCollectionIds: Set<String>) -> Unit = { _, _ -> },
+    onSetCollectionsForAudiobook: (audiobookId: String, selectedCollectionIds: Set<String>) -> Unit = { _, _ -> },
+    onRenameAudiobookCollection: (collectionId: String, newName: String) -> Unit = { _, _ -> },
+    onDeleteAudiobookCollection: (collectionId: String) -> Unit = {},
     onPlayOrToggleAudiobook: (ExternalAudiobookItem) -> Unit = {},
     onStopAudiobook: () -> Unit = {},
     onSeekAudiobookBy: (Long) -> Unit = {},
@@ -332,7 +342,8 @@ fun BookLibraryScreen(
 
     val isGlideSearchMode = viewMode == LibraryViewMode.GRID_3_COL ||
         viewMode == LibraryViewMode.GRID_2_COL ||
-        viewMode == LibraryViewMode.BOOKSHELF_3D
+        viewMode == LibraryViewMode.BOOKSHELF_3D ||
+        viewMode == LibraryViewMode.CARD_DECK
     var mainSearchMatchIndex by remember { mutableIntStateOf(0) }
     var mainSearchJumpNonce by remember { mutableIntStateOf(0) }
     var collectionSearchMatchIndex by remember { mutableIntStateOf(0) }
@@ -914,7 +925,7 @@ fun BookLibraryScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Tạo bộ sưu tập mới",
+                                        text = "Tạo bộ sưu tập",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -1587,6 +1598,8 @@ fun BookLibraryScreen(
                         viewKey.filter == LibraryFilterMode.AUDIOBOOKS -> {
                             LibraryAudiobooksSection(
                                 audiobooks = audiobooks,
+                                audiobookCollections = audiobookCollections,
+                                pendingImportedAudiobookIds = pendingImportedAudiobookIds,
                                 searchQuery = searchQuery,
                                 isImporting = isImportingAudiobook,
                                 playbackState = externalAudiobookState,
@@ -1598,7 +1611,13 @@ fun BookLibraryScreen(
                                 onSaveAudiobookEdit = onSaveAudiobookEdit,
                                 onResetAudiobookProgress = onResetAudiobookProgress,
                                 onExportAudiobook = onExportAudiobook,
-                                onDeleteAudiobook = onDeleteAudiobook
+                                onDeleteAudiobook = onDeleteAudiobook,
+                                onDismissPendingImportPrompt = onDismissPendingAudiobookImportPrompt,
+                                onCreateAudiobookCollection = onCreateAudiobookCollection,
+                                onAddAudiobooksToCollections = onAddAudiobooksToCollections,
+                                onSetCollectionsForAudiobook = onSetCollectionsForAudiobook,
+                                onRenameAudiobookCollection = onRenameAudiobookCollection,
+                                onDeleteAudiobookCollection = onDeleteAudiobookCollection
                             )
                         }
 
@@ -2531,6 +2550,24 @@ private fun LibraryBooksDisplaySwitch(
                 onDeleteBook = onDeleteBook,
                 showWarmBookshelfLamp = showWarmBookshelfLamp,
                 warmLampHeight = warmLampHeight,
+                highlightedBookId = highlightedBookId,
+                matchedBookIds = matchedBookIds,
+                searchJumpNonce = searchJumpNonce
+            )
+
+            LibraryViewMode.CARD_DECK -> LibraryStackedCardDeckView(
+                books = books,
+                isMultiSelectMode = isMultiSelectMode,
+                selectedBookIds = selectedBookIds,
+                deleteLabel = deleteLabel,
+                onToggleSelect = onToggleSelect,
+                onOpenBook = onOpenBook,
+                onEditBook = onEditBook,
+                onPreTranslateBook = onPreTranslateBook,
+                onCleanBook = onCleanBook,
+                onExportBook = onExportBook,
+                onAddToCollection = onAddToCollection,
+                onDeleteBook = onDeleteBook,
                 highlightedBookId = highlightedBookId,
                 matchedBookIds = matchedBookIds,
                 searchJumpNonce = searchJumpNonce

@@ -646,26 +646,26 @@ fun StudioScreen(
                                 modifier = Modifier.size(15.dp)
                             )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Âm thanh nền khi nghe sách",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = primaryInk,
-                                softWrap = true
-                            )
-                            Text(
-                                text = "Tự động lùi ấm dưới giọng đọc (10% khi đọc • 25% khi tạm dừng)",
-                                fontSize = 10.sp,
-                                color = secondaryInk,
-                                softWrap = true
-                            )
-                        }
+                        Text(
+                            text = "Âm thanh nền khi nghe sách",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryInk,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
+                    val isStudioAmbientOn = readerPrefs.autoPlayAmbientWithAudio && readerPrefs.isAnyAmbientActive
                     LiquidDropletSwitch(
-                        checked = readerPrefs.autoPlayAmbientWithAudio,
-                        onCheckedChange = onToggleAutoPlayAmbient,
+                        checked = isStudioAmbientOn,
+                        onCheckedChange = { enabled ->
+                            onToggleAutoPlayAmbient(enabled)
+                            if (!enabled && isPreviewingStudioAmbient) {
+                                isPreviewingStudioAmbient = false
+                                BookAudioPlaybackService.setAmbientPreview(context, false)
+                            }
+                        },
                         accentColor = IosBlue,
                         modifier = Modifier
                             .scale(0.86f)
@@ -687,12 +687,10 @@ fun StudioScreen(
                             readerPrefs.ambientSound == track
                         val trackIcon = when (track) {
                             AmbientSoundTrack.NONE -> Icons.Rounded.VolumeOff
-                            AmbientSoundTrack.ANCIENT_CLASSICAL -> Icons.Rounded.MusicNote
-                            AmbientSoundTrack.EMOTIONAL -> Icons.Rounded.Favorite
-                            AmbientSoundTrack.LOFI_CHILL -> Icons.Rounded.Headphones
-                            AmbientSoundTrack.AFTERNOON_TEA -> Icons.Rounded.LocalCafe
-                            AmbientSoundTrack.MORNING_BELL -> Icons.Rounded.NotificationsActive
-                            AmbientSoundTrack.HEROIC_EPIC -> Icons.Rounded.Shield
+                            AmbientSoundTrack.EVENING_PIANO -> Icons.Rounded.MusicNote
+                            AmbientSoundTrack.SOFT_PIANO -> Icons.Rounded.Favorite
+                            AmbientSoundTrack.SERENE_MELODY -> Icons.Rounded.Headphones
+                            AmbientSoundTrack.WARM_DREAM -> Icons.Rounded.GraphicEq
                         }
                         Row(
                             modifier = Modifier
@@ -934,14 +932,14 @@ fun StudioScreen(
                 }
                 }
 
-                if (readerPrefs.isAnyAmbientActive) {
+                if (readerPrefs.autoPlayAmbientWithAudio && readerPrefs.isAnyAmbientActive) {
                     LiquidDropletSlider(
                         label = "Âm lượng nền",
                         value = readerPrefs.ambientVolume,
                         onValueChange = onChangeAmbientVolume,
                         valueRange = LibraryManager.MIN_AMBIENT_VOLUME..LibraryManager.MAX_AMBIENT_VOLUME,
-                        stepDelta = 0.05f,
-                        valueFormatter = { "${(it * 100f).roundToInt()}%" },
+                        stepDelta = LibraryManager.STEP_AMBIENT_VOLUME,
+                        valueFormatter = { "${LibraryManager.ambientVolumeToPercent(it)}%" },
                         accentColor = IosBlue,
                         modifier = Modifier
                             .padding(top = 4.dp)

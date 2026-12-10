@@ -14,6 +14,7 @@ import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.audio.vieneu.VieNeuTurboVoiceRepository
 import com.example.audio.vieneu.VieNeuVoiceCloner
 import com.example.audio.vieneu.VieNeuVoiceMeta
+import com.example.data.AudiobookCollection
 import com.example.data.BookCollection
 import com.example.data.BookIllustrationItem
 import com.example.data.BookReadingStatus
@@ -283,6 +284,12 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private val _audiobooks = MutableStateFlow<List<ExternalAudiobookItem>>(emptyList())
     val audiobooks: StateFlow<List<ExternalAudiobookItem>> = _audiobooks.asStateFlow()
 
+    private val _audiobookCollections = MutableStateFlow<List<AudiobookCollection>>(emptyList())
+    val audiobookCollections: StateFlow<List<AudiobookCollection>> = _audiobookCollections.asStateFlow()
+
+    private val _pendingImportedAudiobookIds = MutableStateFlow<List<String>>(emptyList())
+    val pendingImportedAudiobookIds: StateFlow<List<String>> = _pendingImportedAudiobookIds.asStateFlow()
+
     private val _isImportingAudiobook = MutableStateFlow(false)
     val isImportingAudiobook: StateFlow<Boolean> = _isImportingAudiobook.asStateFlow()
 
@@ -302,6 +309,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _readerPrefs = MutableStateFlow(libraryManager.getReaderPreferences())
     val readerPrefs: StateFlow<ReaderPreferences> = _readerPrefs.asStateFlow()
+
+    private val _wdeWebReaderPrefs = MutableStateFlow(libraryManager.getWdeWebReaderPreferences())
+    val wdeWebReaderPrefs: StateFlow<ReaderPreferences> = _wdeWebReaderPrefs.asStateFlow()
 
     private val _customFonts = MutableStateFlow<List<CustomImportedFont>>(emptyList())
     val customFonts: StateFlow<List<CustomImportedFont>> = _customFonts.asStateFlow()
@@ -367,9 +377,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 libraryManager.ensureSampleBookSeeded()
                 val (loadedBooks, loadedCollections) = libraryManager.loadLibraryIndex()
                 val loadedAudiobooks = libraryManager.loadExternalAudiobooks()
+                val loadedAudiobookCollections = libraryManager.loadAudiobookCollections()
                 val loadedFonts = libraryManager.loadCustomImportedFonts()
                 val loadedCustomAmbient = libraryManager.loadCustomAmbientTracks()
                 val reloadedReaderPrefs = libraryManager.getReaderPreferences()
+                val reloadedWdeWebPrefs = libraryManager.getWdeWebReaderPreferences()
                 val sizesMap = loadedBooks.associate { book ->
                     book.id to libraryManager.getBookStorageSizeBytes(book)
                 }
@@ -378,9 +390,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 _bookSizesBytes.value = sizesMap
                 _collections.value = loadedCollections
                 _audiobooks.value = loadedAudiobooks
+                _audiobookCollections.value = loadedAudiobookCollections
                 _customFonts.value = loadedFonts
                 _customAmbientTracks.value = loadedCustomAmbient
                 _readerPrefs.value = reloadedReaderPrefs
+                _wdeWebReaderPrefs.value = reloadedWdeWebPrefs
 
                 // Tự động nâng cấp sắc nét một lần cho các ảnh bìa cũ trước đây bị nén nhỏ <= 360px
                 val upgradedBooks = libraryManager.upgradeLegacyLowResCovers()
@@ -479,20 +493,73 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             _isImportingAudiobook.value = true
             val appCtx = getApplication<Application>()
-            var importedCount = 0
+            val importedIds = mutableListOf<String>()
             var lastErr: String? = null
             for (uri in uris) {
                 libraryManager.importExternalAudiobookFromUri(appCtx, uri)
-                    .onSuccess { importedCount++ }
+                    .onSuccess { item -> importedIds.add(item.id) }
                     .onFailure { lastErr = it.localizedMessage }
             }
             _audiobooks.value = libraryManager.loadExternalAudiobooks()
+            _audiobookCollections.value = libraryManager.loadAudiobookCollections()
             _isImportingAudiobook.value = false
+            if (importedIds.isNotEmpty()) {
+                _pendingImportedAudiobookIds.value = importedIds
+            }
             _statusMessage.value = when {
-                importedCount > 0 -> "Đã thêm $importedCount tệp sách nói vào thư viện"
+                importedIds.isNotEmpty() -> "Đã thêm ${importedIds.size} tệp sách nói vào thư viện"
                 !lastErr.isNullOrBlank() -> "Không thêm được sách nói: $lastErr"
                 else -> "Không thể nhập tệp âm thanh đã chọn"
             }
+        }
+    }
+
+    fun dismissPendingAudiobookImportPrompt() {
+        _pendingImportedAudiobookIds.value = emptyList()
+    }
+
+    fun createAudiobookCollection(name: String, initialAudiobookIds: List<String> = emptyList()) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobookCollections.value = libraryManager.createAudiobookCollection(clean, initialAudiobookIds)
+            _pendingImportedAudiobookIds.value = emptyList()
+            _statusMessage.value = "Đã tạo bộ sưu tập sách nói \"$clean\""
+        }
+    }
+
+    fun addAudiobooksToCollections(audiobookIds: List<String>, targetCollectionIds: Set<String>) {
+        if (audiobookIds.isEmpty() || targetCollectionIds.isEmpty()) {
+            _pendingImportedAudiobookIds.value = emptyList()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobookCollections.value = libraryManager.addAudiobooksToCollections(audiobookIds, targetCollectionIds)
+            _pendingImportedAudiobookIds.value = emptyList()
+            _statusMessage.value = "Đã thêm vào bộ sưu tập sách nói"
+        }
+    }
+
+    fun setCollectionsForAudiobook(audiobookId: String, selectedCollectionIds: Set<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobookCollections.value = libraryManager.setCollectionsForAudiobook(audiobookId, selectedCollectionIds)
+            _statusMessage.value = "Đã cập nhật bộ sưu tập sách nói"
+        }
+    }
+
+    fun renameAudiobookCollection(collectionId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobookCollections.value = libraryManager.renameAudiobookCollection(collectionId, clean)
+            _statusMessage.value = "Đã đổi tên bộ sưu tập sách nói"
+        }
+    }
+
+    fun deleteAudiobookCollection(collectionId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _audiobookCollections.value = libraryManager.deleteAudiobookCollection(collectionId)
+            _statusMessage.value = "Đã xóa bộ sưu tập sách nói"
         }
     }
 
@@ -647,6 +714,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         ExternalAudiobookPlayer.onAudiobookDeleted(appCtx, id)
         viewModelScope.launch(Dispatchers.IO) {
             _audiobooks.value = libraryManager.deleteExternalAudiobook(id)
+            _audiobookCollections.value = libraryManager.loadAudiobookCollections()
             _statusMessage.value = "Đã xóa sách nói"
         }
     }
@@ -2523,6 +2591,37 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Independent WDE Web Reader Display Settings (Separate from Main Book Reader)
+    // -------------------------------------------------------------------------
+
+    fun setWdeWebFontSize(newSizeSp: Float) {
+        val clamped = newSizeSp.roundToInt().toFloat().coerceIn(
+            LibraryManager.MIN_FONT_SIZE_SP,
+            LibraryManager.MAX_FONT_SIZE_SP
+        )
+        val updated = _wdeWebReaderPrefs.value.copy(fontSizeSp = clamped)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun adjustWdeWebFontSize(delta: Float) {
+        setWdeWebFontSize(_wdeWebReaderPrefs.value.fontSizeSp + delta)
+    }
+
+    fun selectWdeWebFont(fontId: String) {
+        val cleanId = fontId.ifBlank { LibraryManager.DEFAULT_FONT_ID }
+        val updated = _wdeWebReaderPrefs.value.copy(fontId = cleanId)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
+    fun selectWdeWebPaperTheme(theme: ReaderPaperTheme) {
+        val updated = _wdeWebReaderPrefs.value.copy(paperTheme = theme)
+        _wdeWebReaderPrefs.value = updated
+        libraryManager.saveWdeWebReaderPreferences(updated)
+    }
+
     fun deleteCustomFont(fontId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val targetPath = _customFonts.value.firstOrNull { it.id == fontId }?.filePath
@@ -2535,6 +2634,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 val updated = _readerPrefs.value.copy(fontId = LibraryManager.DEFAULT_FONT_ID)
                 _readerPrefs.value = updated
                 libraryManager.saveReaderPreferences(updated)
+            }
+            if (_wdeWebReaderPrefs.value.fontId == fontId) {
+                val updatedWde = _wdeWebReaderPrefs.value.copy(fontId = LibraryManager.DEFAULT_FONT_ID)
+                _wdeWebReaderPrefs.value = updatedWde
+                libraryManager.saveWdeWebReaderPreferences(updatedWde)
             }
         }
     }
@@ -3304,7 +3408,20 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setAutoPlayAmbientWithAudio(enabled: Boolean) {
-        val updated = _readerPrefs.value.copy(autoPlayAmbientWithAudio = enabled)
+        val current = _readerPrefs.value
+        val updated = if (enabled) {
+            if (!current.isAnyAmbientActive) {
+                current.copy(
+                    autoPlayAmbientWithAudio = true,
+                    ambientSound = AmbientSoundTrack.EVENING_PIANO,
+                    selectedCustomAmbientId = null
+                )
+            } else {
+                current.copy(autoPlayAmbientWithAudio = true)
+            }
+        } else {
+            current.copy(autoPlayAmbientWithAudio = false)
+        }
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
         BookAudioPlaybackService.syncSettings(getApplication())
@@ -3313,7 +3430,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun selectAmbientSound(track: AmbientSoundTrack) {
         val updated = _readerPrefs.value.copy(
             ambientSound = track,
-            selectedCustomAmbientId = null
+            selectedCustomAmbientId = null,
+            autoPlayAmbientWithAudio = track != AmbientSoundTrack.NONE
         )
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
@@ -3323,7 +3441,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun selectCustomAmbientTrack(trackId: String) {
         val updated = _readerPrefs.value.copy(
             ambientSound = AmbientSoundTrack.NONE,
-            selectedCustomAmbientId = trackId
+            selectedCustomAmbientId = trackId,
+            autoPlayAmbientWithAudio = true
         )
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
@@ -3359,7 +3478,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             if (_readerPrefs.value.selectedCustomAmbientId == trackId) {
                 val updated = _readerPrefs.value.copy(
                     selectedCustomAmbientId = null,
-                    ambientSound = AmbientSoundTrack.NONE
+                    ambientSound = AmbientSoundTrack.NONE,
+                    autoPlayAmbientWithAudio = false
                 )
                 _readerPrefs.value = updated
                 libraryManager.saveReaderPreferences(updated)
@@ -3369,8 +3489,10 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setAmbientVolume(volume: Float) {
-        val clamped = volume.coerceIn(LibraryManager.MIN_AMBIENT_VOLUME, LibraryManager.MAX_AMBIENT_VOLUME)
-        val updated = _readerPrefs.value.copy(ambientVolume = clamped)
+        val pctSteps = kotlin.math.round((volume / LibraryManager.MAX_AMBIENT_VOLUME) * 20f).toInt().coerceIn(1, 20)
+        val snapped = (pctSteps * LibraryManager.STEP_AMBIENT_VOLUME)
+            .coerceIn(LibraryManager.MIN_AMBIENT_VOLUME, LibraryManager.MAX_AMBIENT_VOLUME)
+        val updated = _readerPrefs.value.copy(ambientVolume = snapped)
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
         BookAudioPlaybackService.syncSettings(getApplication())

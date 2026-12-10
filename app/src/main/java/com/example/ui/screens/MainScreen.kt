@@ -171,6 +171,7 @@ fun MainScreen(
     var selectedHistoryItem by remember { mutableStateOf<CleanedFileHistory?>(null) }
     var isHistorySearchOpen by remember { mutableStateOf(false) }
     var historySearchQuery by remember { mutableStateOf("") }
+    var showCleanbookInfoDialog by remember { mutableStateOf(false) }
 
     val filteredRecentFiles = remember(recentFiles, historySearchQuery) {
         val q = historySearchQuery.trim()
@@ -201,7 +202,10 @@ fun MainScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = "BookTiflo",
                         fontSize = 22.sp,
@@ -212,18 +216,25 @@ fun MainScreen(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("clean_epub_header_title")
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("clean_epub_header_title")
                     )
-                    Spacer(modifier = Modifier.height(1.dp))
-                    Text(
-                        text = "Làm sạch & hiệu đính sách Offline",
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Ios3DCircleIconButton(
+                        onClick = { showCleanbookInfoDialog = true },
+                        size = 28.dp,
+                        highlighted = showCleanbookInfoDialog,
+                        highlightBg = IosOrange,
+                        modifier = Modifier.testTag("clean_epub_info_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PriorityHigh,
+                            contentDescription = "Thông tin BookTiflo",
+                            tint = if (showCleanbookInfoDialog) NeoInkLight else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
@@ -809,6 +820,61 @@ fun MainScreen(
             },
             onDismiss = { selectedHistoryItem = null }
         )
+    }
+
+    if (showCleanbookInfoDialog) {
+        IosFloatingDialog(
+            onDismissRequest = { showCleanbookInfoDialog = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(IosOrange)
+                            .border(1.5.dp, neoInkBorderColor(), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PriorityHigh,
+                            contentDescription = null,
+                            tint = NeoInkLight,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = "BookTiflo",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Text(
+                    text = "Làm sạch & hiệu đính sách Offline",
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                IosPrimaryButton(
+                    text = "Đã hiểu",
+                    onClick = { showCleanbookInfoDialog = false },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("clean_epub_info_close_button")
+                )
+            }
+        }
     }
 }
 

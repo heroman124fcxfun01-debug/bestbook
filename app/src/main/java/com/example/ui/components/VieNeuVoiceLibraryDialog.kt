@@ -598,49 +598,34 @@ fun VieNeuVoiceLibraryContent(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    val tagColor = when {
-                                        voice.isCustom -> IosGreen
-                                        voice.isFemale -> IosOrange
-                                        else -> IosBlue
-                                    }
-                                    Text(
-                                        text = voice.shortTag,
-                                        fontSize = 10.5.sp,
-                                        lineHeight = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(tagColor)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                    if (voice.isCustom && voice.preferredSteps != null) {
+                                    if (!voice.isCustom) {
+                                        val tagColor = if (voice.isFemale) IosOrange else IosBlue
                                         Text(
-                                            text = "${voice.preferredSteps}b",
+                                            text = voice.shortTag,
                                             fontSize = 10.5.sp,
                                             lineHeight = 13.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = primaryInk,
+                                            color = Color.White,
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(borderCol.copy(alpha = 0.14f))
+                                                .background(tagColor)
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
-                                Text(
-                                    text = voice.description.ifBlank { "Giọng tiếng Việt tự nhiên" },
-                                    fontSize = 12.sp,
-                                    lineHeight = 15.5.sp,
-                                    color = if (selected) selectedDescColor else secondaryInk,
-                                    maxLines = 2,
-                                    softWrap = true,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (!voice.isCustom) {
+                                    Text(
+                                        text = voice.description.ifBlank { "Giọng tiếng Việt tự nhiên" },
+                                        fontSize = 12.sp,
+                                        lineHeight = 15.5.sp,
+                                        color = if (selected) selectedDescColor else secondaryInk,
+                                        maxLines = 2,
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             Row(

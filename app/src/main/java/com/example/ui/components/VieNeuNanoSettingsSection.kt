@@ -298,38 +298,31 @@ fun VieNeuNanoSettingsSection(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Mô hình sẵn sàng",
+                                    contentDescription = "Gói giọng VieNeu đã sẵn sàng",
                                     tint = IosGreen,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Sẵn sàng đọc Offline 48 kHz (Turbo ONNX + MOSS Codec)",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = primaryInk,
-                                        softWrap = true
-                                    )
-                                    Text(
-                                        text = "Dung lượng lưu máy: ${VieNeuTurboModelManager.formatBytes(modelState.totalSizeBytes)}",
-                                        fontSize = 10.sp,
-                                        color = secondaryInk,
-                                        softWrap = true
-                                    )
-                                }
+                                Text(
+                                    text = "Gói giọng VieNeu (496 MB)",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
-                            TwoTapDeletePillButton(
-                                label = "Xóa",
-                                armedLabel = "Bấm lại xóa",
-                                contentDescription = "Xóa mô hình VieNeu v3 Turbo",
+                            TwoTapDeleteIconButton(
                                 onConfirmedDelete = onDeleteModels,
-                                shadowColor = shadowCol,
+                                contentDescription = "Xóa gói giọng VieNeu",
+                                key = "vieneu_model_package",
+                                iconSize = 16.dp,
+                                borderColor = borderCol,
                                 modifier = Modifier.testTag("vieneu_delete_models_button")
                             )
                         }
@@ -464,54 +457,53 @@ fun VieNeuNanoSettingsSection(
                     }
 
                     is VieNeuModelDownloadState.NotDownloaded -> {
-                        Text(
-                            text = if (modelState.downloadedCount > 0) {
-                                "Đã tải ${modelState.downloadedCount}/${modelState.totalCount} tệp mô hình. Tải tiếp để đọc sách 48 kHz 100% ngoại tuyến."
-                            } else {
-                                "Cần tải 1 lần ${VieNeuTurboModelManager.CORE_ARTIFACTS.size} tệp trọng số ONNX từ HuggingFace (${VieNeuTurboModelManager.HF_TURBO_REPO_ID} & ${VieNeuTurboModelManager.HF_CODEC_REPO_ID}) để đọc sách chuẩn 48 kHz ngoại tuyến."
-                            },
-                            fontSize = 10.5.sp,
-                            lineHeight = 14.sp,
-                            color = secondaryInk
-                        )
-                        NeoBrutalistPressBox(
-                            onClick = onDownloadModels,
-                            isPill = false,
-                            cornerRadius = 10.dp,
-                            shadowOffset = 2.dp,
-                            pressDepth = 2.dp,
-                            borderWidth = 1.5.dp,
-                            containerColor = IosBlue,
-                            borderColor = borderCol,
-                            shadowColor = shadowCol,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("vieneu_download_models_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 9.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                            Text(
+                                text = "Gói giọng VieNeu (496 MB)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            NeoBrutalistPressBox(
+                                onClick = onDownloadModels,
+                                isPill = true,
+                                shadowOffset = 2.dp,
+                                pressDepth = 1.5.dp,
+                                borderWidth = 1.4.dp,
+                                containerColor = IosBlue,
+                                borderColor = borderCol,
+                                shadowColor = shadowCol,
+                                modifier = Modifier.testTag("vieneu_download_models_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudDownload,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (modelState.downloadedCount > 0) {
-                                        "Tải tiếp mô hình VieNeu v3 Turbo"
-                                    } else {
-                                        "Tải mô hình VieNeu v3 Turbo"
-                                    },
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudDownload,
+                                        contentDescription = "Tải gói giọng VieNeu",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (modelState.downloadedCount > 0) "Tải tiếp" else "Tải gói",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -564,39 +556,23 @@ fun VieNeuNanoSettingsSection(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = activeVoiceName,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = primaryInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (selectedVoiceMeta?.isCustom == true) {
-                                    Text(
-                                        text = "Tự tạo",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(IosGreen)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
                             Text(
-                                text = selectedVoiceMeta?.description ?: "Giọng tiếng Việt tự nhiên 48 kHz",
-                                fontSize = 10.sp,
-                                color = secondaryInk,
+                                text = activeVoiceName,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (selectedVoiceMeta?.isCustom != true) {
+                                Text(
+                                    text = selectedVoiceMeta?.description ?: "Giọng tiếng Việt tự nhiên",
+                                    fontSize = 10.sp,
+                                    color = secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,

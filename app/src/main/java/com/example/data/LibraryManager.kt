@@ -118,6 +118,17 @@ data class ExternalAudiobookItem(
     val addedAtMillis: Long
 )
 
+/**
+ * Independent collection exclusively for Audiobooks ("Sách nói"), completely separate from ebook collections.
+ */
+data class AudiobookCollection(
+    val id: String,
+    val name: String,
+    val createdAtMillis: Long,
+    val audiobookIds: List<String> = emptyList(),
+    val colorArgb: Long? = null
+)
+
 data class LibraryChapterMeta(
     val index: Int,
     val title: String,
@@ -2663,7 +2674,162 @@ class LibraryManager(
             ?.forEach { old -> runCatching { old.delete() } }
         val updated = current.filterNot { it.id == id }
         saveExternalAudiobooks(updated)
+        removeAudiobookFromAllAudiobookCollections(id)
         return updated
+    }
+
+    // -------------------------------------------------------------------------
+    // Independent Audiobook Collections ("Bộ sưu tập sách nói") Persistence
+    // -------------------------------------------------------------------------
+
+    private val audiobookCollectionsIndexFile: File
+        get() = File(libraryRootDir, "audiobook_collections_index.json")
+
+    @Synchronized
+    fun loadAudiobookCollections(): List<AudiobookCollection> {
+        if (!audiobookCollectionsIndexFile.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(audiobookCollectionsIndexFile.readText(Charsets.UTF_8))
+            val out = ArrayList<AudiobookCollection>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val name = obj.optString("name").trim()
+                if (id.isEmpty() || name.isEmpty()) continue
+                val idsArr = obj.optJSONArray("audiobookIds")
+                val ids = mutableListOf<String>()
+                if (idsArr != null) {
+                    for (j in 0 until idsArr.length()) {
+                        val aid = idsArr.optString(j).trim()
+                        if (aid.isNotEmpty()) ids.add(aid)
+                    }
+                }
+                val colorArgb = if (obj.has("colorArgb") && !obj.isNull("colorArgb")) {
+                    obj.optLong("colorArgb")
+                } else null
+                out.add(
+                    AudiobookCollection(
+                        id = id,
+                        name = name,
+                        createdAtMillis = obj.optLong("createdAtMillis", 0L),
+                        audiobookIds = ids.distinct(),
+                        colorArgb = colorArgb
+                    )
+                )
+            }
+            out.sortedByDescending { it.createdAtMillis }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    private fun saveAudiobookCollections(collections: List<AudiobookCollection>) {
+        libraryRootDir.mkdirs()
+        val arr = JSONArray()
+        collections.forEach { col ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", col.id)
+                    put("name", col.name)
+                    put("createdAtMillis", col.createdAtMillis)
+                    put("audiobookIds", JSONArray(col.audiobookIds.distinct()))
+                    if (col.colorArgb != null) put("colorArgb", col.colorArgb)
+                }
+            )
+        }
+        val tmp = File(libraryRootDir, "audiobook_collections_index.json.tmp")
+        tmp.writeText(arr.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(audiobookCollectionsIndexFile)) {
+            audiobookCollectionsIndexFile.writeText(arr.toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    @Synchronized
+    fun createAudiobookCollection(
+        rawName: String,
+        initialAudiobookIds: List<String> = emptyList()
+    ): List<AudiobookCollection> {
+        val cleanName = rawName.trim()
+        val current = loadAudiobookCollections()
+        if (cleanName.isEmpty()) return current
+        val created = AudiobookCollection(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            createdAtMillis = System.currentTimeMillis(),
+            audiobookIds = initialAudiobookIds.distinct()
+        )
+        val updated = listOf(created) + current
+        saveAudiobookCollections(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun addAudiobooksToCollections(
+        audiobookIds: List<String>,
+        targetCollectionIds: Set<String>
+    ): List<AudiobookCollection> {
+        val current = loadAudiobookCollections()
+        if (audiobookIds.isEmpty() || targetCollectionIds.isEmpty()) return current
+        val updated = current.map { col ->
+            if (col.id in targetCollectionIds) {
+                col.copy(audiobookIds = (col.audiobookIds + audiobookIds).distinct())
+            } else col
+        }
+        saveAudiobookCollections(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun setCollectionsForAudiobook(
+        audiobookId: String,
+        selectedCollectionIds: Set<String>
+    ): List<AudiobookCollection> {
+        val current = loadAudiobookCollections()
+        val updated = current.map { col ->
+            val shouldContain = col.id in selectedCollectionIds
+            val nextIds = if (shouldContain) {
+                (col.audiobookIds + audiobookId).distinct()
+            } else {
+                col.audiobookIds.filterNot { it == audiobookId }
+            }
+            col.copy(audiobookIds = nextIds)
+        }
+        saveAudiobookCollections(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun renameAudiobookCollection(collectionId: String, rawNewName: String): List<AudiobookCollection> {
+        val clean = rawNewName.trim()
+        val current = loadAudiobookCollections()
+        if (clean.isEmpty()) return current
+        val updated = current.map { col ->
+            if (col.id == collectionId) col.copy(name = clean) else col
+        }
+        saveAudiobookCollections(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun deleteAudiobookCollection(collectionId: String): List<AudiobookCollection> {
+        val current = loadAudiobookCollections()
+        val updated = current.filterNot { it.id == collectionId }
+        saveAudiobookCollections(updated)
+        return updated
+    }
+
+    @Synchronized
+    private fun removeAudiobookFromAllAudiobookCollections(audiobookId: String) {
+        val current = loadAudiobookCollections()
+        if (current.isEmpty()) return
+        var changed = false
+        val updated = current.map { col ->
+            if (audiobookId in col.audiobookIds) {
+                changed = true
+                col.copy(audiobookIds = col.audiobookIds.filterNot { it == audiobookId })
+            } else col
+        }
+        if (changed) saveAudiobookCollections(updated)
     }
 
     // -------------------------------------------------------------------------
@@ -3100,6 +3266,38 @@ class LibraryManager(
             ?.putString(KEY_DEFAULT_MALE_VOICE_ID, readerPrefs.defaultMaleVoiceId)
             ?.putString(KEY_DEFAULT_FEMALE_VOICE_ID, readerPrefs.defaultFemaleVoiceId)
             ?.putString(KEY_TRANSLATION_MODE, readerPrefs.translationMode.storageKey)
+            ?.apply()
+    }
+
+    /**
+     * Independent display preferences exclusively for WDE Web Reader mode
+     * (font size, font family, paper theme) — completely decoupled from the main Book Reader.
+     */
+    fun getWdeWebReaderPreferences(): ReaderPreferences {
+        val p = prefs ?: return ReaderPreferences()
+        val rawPaperTheme = ReaderPaperTheme.fromKey(p.getString(KEY_WDE_WEB_PAPER_THEME, null))
+        val safeTheme = if (rawPaperTheme == ReaderPaperTheme.CUSTOM_IMAGE) {
+            ReaderPaperTheme.EINK_WHITE
+        } else {
+            rawPaperTheme
+        }
+        return ReaderPreferences(
+            fontSizeSp = p.getFloat(KEY_WDE_WEB_FONT_SIZE, 18f)
+                .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
+            fontId = p.getString(KEY_WDE_WEB_FONT_ID, DEFAULT_FONT_ID)
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_FONT_ID,
+            paperTheme = safeTheme
+        )
+    }
+
+    fun saveWdeWebReaderPreferences(wdePrefs: ReaderPreferences) {
+        prefs?.edit()
+            ?.putFloat(
+                KEY_WDE_WEB_FONT_SIZE,
+                wdePrefs.fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
+            )
+            ?.putString(KEY_WDE_WEB_FONT_ID, wdePrefs.fontId.ifBlank { DEFAULT_FONT_ID })
+            ?.putString(KEY_WDE_WEB_PAPER_THEME, wdePrefs.paperTheme.storageKey)
             ?.apply()
     }
 
@@ -3786,6 +3984,11 @@ class LibraryManager(
         private const val KEY_TRANSLATION_MODE = "reader_translation_mode"
         private const val KEY_SAMPLE_BOOK_SEEDED_V1 = "library_sample_book_seeded_v1"
 
+        // Independent WDE Web Reader display settings keys (decoupled from Book Reader)
+        private const val KEY_WDE_WEB_FONT_SIZE = "wde_web_reader_font_size"
+        private const val KEY_WDE_WEB_FONT_ID = "wde_web_reader_font_id"
+        private const val KEY_WDE_WEB_PAPER_THEME = "wde_web_reader_paper_theme"
+
         const val DEFAULT_VIENEU_VOICE_NAME = "Minh Quân"
         const val DEFAULT_VIENEU_TURBO_VOICE_NAME = "Hải Đăng"
         const val DEFAULT_VIENEU_STEPS = 12
@@ -3853,9 +4056,15 @@ class LibraryManager(
         const val DEFAULT_SENTENCE_PAUSE_MS = 300
         const val STEP_SENTENCE_PAUSE_MS = 50
 
-        const val MIN_AMBIENT_VOLUME = 0.05f
+        const val MIN_AMBIENT_VOLUME = 0.0225f
         const val MAX_AMBIENT_VOLUME = 0.45f
-        const val DEFAULT_AMBIENT_VOLUME = 0.20f
+        const val STEP_AMBIENT_VOLUME = 0.0225f
+        const val DEFAULT_AMBIENT_VOLUME = 0.18f
+
+        fun ambientVolumeToPercent(volume: Float): Int {
+            val rawPct = kotlin.math.round((volume / MAX_AMBIENT_VOLUME) * 100f).toInt()
+            return rawPct.coerceIn(5, 100)
+        }
 
         val SPEECH_RATE_STEPS = listOf(0.8f, 1.0f, 1.2f, 1.5f, 1.8f)
 

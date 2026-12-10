@@ -281,6 +281,8 @@ private fun EpubCleanNavHost(
     val libraryBookSizesBytes by libraryViewModel.bookSizesBytes.collectAsStateWithLifecycle()
     val libraryCollections by libraryViewModel.collections.collectAsStateWithLifecycle()
     val libraryAudiobooks by libraryViewModel.audiobooks.collectAsStateWithLifecycle()
+    val libraryAudiobookCollections by libraryViewModel.audiobookCollections.collectAsStateWithLifecycle()
+    val pendingImportedAudiobookIds by libraryViewModel.pendingImportedAudiobookIds.collectAsStateWithLifecycle()
     val isImportingAudiobook by libraryViewModel.isImportingAudiobook.collectAsStateWithLifecycle()
     val externalAudiobookState by libraryViewModel.externalAudiobookState.collectAsStateWithLifecycle()
     val isImportingLibraryBook by libraryViewModel.isImporting.collectAsStateWithLifecycle()
@@ -290,6 +292,7 @@ private fun EpubCleanNavHost(
     val libraryAutoOpenBook by libraryViewModel.autoOpenBookEvent.collectAsStateWithLifecycle()
     val bookReaderState by libraryViewModel.readerState.collectAsStateWithLifecycle()
     val bookReaderPrefs by libraryViewModel.readerPrefs.collectAsStateWithLifecycle()
+    val wdeWebReaderPrefs by libraryViewModel.wdeWebReaderPrefs.collectAsStateWithLifecycle()
     val customFonts by libraryViewModel.customFonts.collectAsStateWithLifecycle()
     val customAmbientTracks by libraryViewModel.customAmbientTracks.collectAsStateWithLifecycle()
     val isImportingAmbient by libraryViewModel.isImportingAmbient.collectAsStateWithLifecycle()
@@ -1042,10 +1045,30 @@ private fun EpubCleanNavHost(
                             },
                             onDeleteCollection = { colId -> libraryViewModel.deleteCollection(colId) },
                             audiobooks = libraryAudiobooks,
+                            audiobookCollections = libraryAudiobookCollections,
+                            pendingImportedAudiobookIds = pendingImportedAudiobookIds,
                             isImportingAudiobook = isImportingAudiobook,
                             externalAudiobookState = externalAudiobookState,
                             onImportAudiobooksClick = {
                                 audiobookImportLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onDismissPendingAudiobookImportPrompt = {
+                                libraryViewModel.dismissPendingAudiobookImportPrompt()
+                            },
+                            onCreateAudiobookCollection = { name, initialIds ->
+                                libraryViewModel.createAudiobookCollection(name, initialIds)
+                            },
+                            onAddAudiobooksToCollections = { audiobookIds, collectionIds ->
+                                libraryViewModel.addAudiobooksToCollections(audiobookIds, collectionIds)
+                            },
+                            onSetCollectionsForAudiobook = { audiobookId, collectionIds ->
+                                libraryViewModel.setCollectionsForAudiobook(audiobookId, collectionIds)
+                            },
+                            onRenameAudiobookCollection = { colId, newName ->
+                                libraryViewModel.renameAudiobookCollection(colId, newName)
+                            },
+                            onDeleteAudiobookCollection = { colId ->
+                                libraryViewModel.deleteAudiobookCollection(colId)
                             },
                             onPlayOrToggleAudiobook = { item ->
                                 libraryViewModel.playOrToggleAudiobook(item)
@@ -1374,6 +1397,7 @@ private fun EpubCleanNavHost(
                 onHideCharacterPicker = { libraryViewModel.hideCharacterVoicePicker() },
                 onSelectAmbientSound = { track -> libraryViewModel.selectAmbientSound(track) },
                 onChangeAmbientVolume = { vol -> libraryViewModel.setAmbientVolume(vol) },
+                onToggleAmbientEnabled = { enabled -> libraryViewModel.setAutoPlayAmbientWithAudio(enabled) },
                 customAmbientTracks = customAmbientTracks,
                 onImportCustomAmbientClick = { ambientImportLauncher.launch(arrayOf("audio/*")) },
                 onSelectCustomAmbient = { id -> libraryViewModel.selectCustomAmbientTrack(id) },
@@ -1544,12 +1568,12 @@ private fun EpubCleanNavHost(
             WdeBrowserScreen(
                 wdeState = wdeState,
                 libraryBooks = libraryBooks,
-                readerPrefs = bookReaderPrefs,
+                readerPrefs = wdeWebReaderPrefs,
                 customFonts = customFonts,
-                onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
-                onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
-                onAdjustFontSize = { delta -> libraryViewModel.adjustReaderFontSize(delta) },
-                onSelectPaperTheme = { theme -> libraryViewModel.selectReaderPaperTheme(theme) },
+                onSelectFont = { fontId -> libraryViewModel.selectWdeWebFont(fontId) },
+                onSetFontSize = { size -> libraryViewModel.setWdeWebFontSize(size) },
+                onAdjustFontSize = { delta -> libraryViewModel.adjustWdeWebFontSize(delta) },
+                onSelectPaperTheme = { theme -> libraryViewModel.selectWdeWebPaperTheme(theme) },
                 onCloseBrowser = {
                     navController.popBackStack()
                 },

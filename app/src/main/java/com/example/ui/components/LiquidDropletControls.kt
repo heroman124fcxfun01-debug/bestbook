@@ -123,7 +123,7 @@ fun LiquidDropletSwitch(
         targetValue = if (animFraction >= 0.5f) {
             accentColor.copy(alpha = if (enabled) 0.78f else 0.35f)
         } else {
-            if (isDark) Color(0x52E2E8F0) else Color(0x4A64748B)
+            if (isDark) Color(0x3DFFFFFF) else Color(0x2E2A2622)
         },
         animationSpec = tween(180),
         label = "liquid_switch_track_color"
@@ -185,19 +185,19 @@ fun LiquidDropletSwitch(
             val trackTop = (h - trackH) / 2f
             val trackCr = trackH / 2f
 
-            // 1. Bóng mờ nhẹ dưới rãnh kính
+            // 1. Bóng mờ mềm rất nhẹ dưới rãnh kính nước
             drawRoundRect(
-                color = if (isDark) Color(0x40000000) else Color(0x1C1E293B),
-                topLeft = Offset(0f, trackTop + 1.5.dp.toPx()),
+                color = if (isDark) Color(0x2E000000) else Color(0x14000000),
+                topLeft = Offset(0f, trackTop + 1.2.dp.toPx()),
                 size = Size(w, trackH),
                 cornerRadius = CornerRadius(trackCr, trackCr)
             )
 
-            // 2. Rãnh kính đục trong suốt + màu nhấn khi bật
+            // 2. Rãnh kính nước trong suốt dịu mắt + màu nhấn khi bật
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        trackColor.copy(alpha = (trackColor.alpha * 0.90f).coerceIn(0f, 1f)),
+                        trackColor.copy(alpha = (trackColor.alpha * 0.88f).coerceIn(0f, 1f)),
                         trackColor
                     ),
                     startY = trackTop,
@@ -208,13 +208,13 @@ fun LiquidDropletSwitch(
                 cornerRadius = CornerRadius(trackCr, trackCr)
             )
 
-            // 3. Viền sáng kính lỏng quanh rãnh
-            val trackStroke = 1.1.dp.toPx()
+            // 3. Viền sáng nước mềm quanh rãnh
+            val trackStroke = 1.dp.toPx()
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.45f else 0.78f),
-                        Color(0xFF1E293B).copy(alpha = if (isDark) 0.35f else 0.22f)
+                        Color.White.copy(alpha = if (isDark) 0.42f else 0.76f),
+                        Color.Black.copy(alpha = if (isDark) 0.24f else 0.12f)
                     ),
                     startY = trackTop,
                     endY = trackTop + trackH
@@ -225,7 +225,7 @@ fun LiquidDropletSwitch(
                 style = Stroke(width = trackStroke)
             )
 
-            // 4. Giọt nước trắng sữa trong suốt (có hiệu ứng bè ngang + đàn hồi vật lý)
+            // 4. Giọt nước trong suốt mềm mại tự nhiên (không ám xanh)
             val baseThumbRadius = (trackH - 5.dp.toPx()) / 2f
             val minCenterX = trackCr
             val maxCenterX = w - trackCr
@@ -239,51 +239,66 @@ fun LiquidDropletSwitch(
                     pivot = Offset(thumbCenterX, thumbCenterY)
                 )
             }) {
-                // Bóng giọt nước
+                // Bóng giọt nước mềm nhẹ
                 drawCircle(
-                    color = Color.Black.copy(alpha = if (activeInteraction) 0.28f else 0.20f),
-                    radius = baseThumbRadius * 1.06f,
-                    center = Offset(thumbCenterX, thumbCenterY + 1.8.dp.toPx())
+                    color = Color.Black.copy(alpha = if (activeInteraction) 0.16f else 0.11f),
+                    radius = baseThumbRadius * 1.04f,
+                    center = Offset(thumbCenterX, thumbCenterY + 1.4.dp.toPx())
                 )
 
-                // Thân giọt nước trắng đục trong suốt (milky frosted liquid glass)
+                // Thân giọt nước trong suốt tinh khiết (neutral crystal water)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0xF6FFFFFF),
-                            0.62f to Color(0xE6EDF3FA),
-                            0.88f to Color(0xD6DCE6F2),
-                            1.0f to Color(0xF8FFFFFF)
+                            0.0f to Color(0xFAFFFFFF),
+                            0.52f to Color(0xDCFFFFFF),
+                            0.84f to Color(0xB8F9F8F5),
+                            1.0f to Color(0xF6FFFFFF)
                         ),
-                        center = Offset(thumbCenterX - baseThumbRadius * 0.22f, thumbCenterY - baseThumbRadius * 0.24f),
-                        radius = baseThumbRadius * 1.25f
+                        center = Offset(thumbCenterX - baseThumbRadius * 0.22f, thumbCenterY - baseThumbRadius * 0.26f),
+                        radius = baseThumbRadius * 1.28f
                     ),
                     radius = baseThumbRadius,
                     center = Offset(thumbCenterX, thumbCenterY)
                 )
 
-                // Đốm lóe sáng nước phía trên-trái
+                // Đốm lóe sáng nước cong phía trên-trái
                 drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             Color.White.copy(alpha = 0.96f),
+                            Color.White.copy(alpha = 0.25f),
                             Color.White.copy(alpha = 0f)
                         ),
-                        center = Offset(thumbCenterX - baseThumbRadius * 0.24f, thumbCenterY - baseThumbRadius * 0.34f),
-                        radius = baseThumbRadius * 0.56f
+                        center = Offset(thumbCenterX - baseThumbRadius * 0.22f, thumbCenterY - baseThumbRadius * 0.34f),
+                        radius = baseThumbRadius * 0.58f
                     ),
-                    topLeft = Offset(thumbCenterX - baseThumbRadius * 0.54f, thumbCenterY - baseThumbRadius * 0.62f),
-                    size = Size(baseThumbRadius * 0.80f, baseThumbRadius * 0.42f)
+                    topLeft = Offset(thumbCenterX - baseThumbRadius * 0.56f, thumbCenterY - baseThumbRadius * 0.64f),
+                    size = Size(baseThumbRadius * 0.84f, baseThumbRadius * 0.44f)
                 )
 
-                // Viền sáng kính 1.dp quanh giọt nước
-                val rimWidth = 1.dp.toPx()
+                // Ánh sáng tụ đáy nhẹ của giọt nước thật (bottom caustic glow)
+                drawOval(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.65f),
+                            Color.Transparent
+                        ),
+                        center = Offset(thumbCenterX, thumbCenterY + baseThumbRadius * 0.46f),
+                        radius = baseThumbRadius * 0.52f
+                    ),
+                    topLeft = Offset(thumbCenterX - baseThumbRadius * 0.48f, thumbCenterY + baseThumbRadius * 0.22f),
+                    size = Size(baseThumbRadius * 0.96f, baseThumbRadius * 0.42f)
+                )
+
+                // Viền ánh sáng kính nước mỏng mềm
+                val rimWidth = 0.95.dp.toPx()
                 drawCircle(
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.98f),
-                            Color(0xFF64748B).copy(alpha = 0.28f),
-                            Color.White.copy(alpha = 0.85f)
+                            Color.White.copy(alpha = 0.96f),
+                            Color.Black.copy(alpha = 0.14f),
+                            Color.White.copy(alpha = 0.88f)
                         ),
                         start = Offset(thumbCenterX - baseThumbRadius, thumbCenterY - baseThumbRadius),
                         end = Offset(thumbCenterX + baseThumbRadius, thumbCenterY + baseThumbRadius)
@@ -502,7 +517,7 @@ private fun LiquidStepperButton(
             }
             .clickable(
                 interactionSource = interactionSource,
-                indication = androidx.compose.material3.ripple(bounded = true, color = accentColor),
+                indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
@@ -514,7 +529,7 @@ private fun LiquidStepperButton(
             // Bóng đổ nổi khối nhẹ
             if (!isPressed) {
                 drawRoundRect(
-                    color = hardShadow.copy(alpha = 0.35f),
+                    color = hardShadow.copy(alpha = 0.32f),
                     topLeft = Offset(1.2.dp.toPx(), 1.8.dp.toPx()),
                     size = size,
                     cornerRadius = cr
@@ -527,6 +542,15 @@ private fun LiquidStepperButton(
                 size = size,
                 cornerRadius = cr
             )
+            // Phản hồi nhấn tròn cực nhẹ ngay trong nút (tuyệt đối không có nền vuông xanh)
+            if (isPressed && enabled) {
+                drawRoundRect(
+                    color = inkBorder.copy(alpha = 0.08f),
+                    topLeft = Offset(0f, pressDy),
+                    size = size,
+                    cornerRadius = cr
+                )
+            }
             // Viền mực sắc nét
             val sw = 1.35.dp.toPx()
             drawRoundRect(
@@ -620,8 +644,6 @@ fun LiquidDropletSelectionContainer(
     content: @Composable LiquidDropletSelectionScope.() -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
-    val inkBorder = neoInkBorderColor()
-    val glassTint = Color(0xFFEAF0F8)
 
     val itemBounds = remember { androidx.compose.runtime.mutableStateMapOf<Any, Rect>() }
     val registry = remember {
@@ -669,12 +691,12 @@ fun LiquidDropletSelectionContainer(
             val moveSpec = if (isVertical) {
                 spring<Float>(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = 440f
+                    stiffness = 420f
                 )
             } else {
                 spring<Float>(
                     dampingRatio = 0.84f,
-                    stiffness = 440f
+                    stiffness = 430f
                 )
             }
             try {
@@ -701,23 +723,23 @@ fun LiquidDropletSelectionContainer(
     val normTravel = ((dxPx + dyPx) / refSpan).coerceIn(0f, 1.0f)
     val movingVertically = dyPx > dxPx * 1.15f
 
-    // Khi di chuyển dọc giữ nguyên tỷ lệ chuẩn để xê dịch êm thẳng lên/xuống; chỉ giãn nhẹ khi trượt ngang
+    // Khi di chuyển dọc giữ nguyên tỷ lệ chuẩn để xê dịch êm thẳng lên/xuống; chỉ giãn mềm tự nhiên khi trượt ngang
     val dropletStretchX by animateFloatAsState(
         targetValue = if (movingVertically || !isAnimatingSwitch) {
             1f
         } else {
-            (1f + normTravel * 0.09f).coerceAtMost(1.09f)
+            (1f + normTravel * 0.08f).coerceAtMost(1.08f)
         },
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
         label = "droplet_sel_stretch_x"
     )
     val dropletSquishY by animateFloatAsState(
         targetValue = if (movingVertically || !isAnimatingSwitch) {
             1f
         } else {
-            (1f - normTravel * 0.05f).coerceAtLeast(0.95f)
+            (1f - normTravel * 0.045f).coerceAtLeast(0.955f)
         },
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
         label = "droplet_sel_squish_y"
     )
 
@@ -739,31 +761,31 @@ fun LiquidDropletSelectionContainer(
                 val center = Offset(curX + curW / 2f, curY + curH / 2f)
                 val crPx = cornerRadius.toPx().coerceAtMost(minOf(curW, curH) / 2f).coerceAtLeast(1f)
                 val cr = CornerRadius(crPx, crPx)
-                val effectiveRimColor = if (isDark) {
-                    Color.White.copy(alpha = 0.44f)
+                val outerWaterEdge = if (isDark) {
+                    Color.White.copy(alpha = 0.34f)
                 } else {
-                    inkBorder.copy(alpha = 0.24f)
+                    Color(0x1E000000)
                 }
 
-                // LỚP DƯỚI: Viên giọt nước kính lỏng trắng sữa đục trong suốt (không vẽ bóng đen vuông phía dưới)
+                // LỚP DƯỚI: Giọt nước tinh khiết trong suốt mềm mại (tuyệt đối không ám nền xanh)
                 if (hasDroplet) {
                     withTransform({
                         scale(scaleX = dropletStretchX, scaleY = dropletSquishY, pivot = center)
                     }) {
-                        // 1. Nền kính lỏng trắng sữa đục trong suốt (milky frosted translucent glass)
+                        // 1. Thân giọt nước trong suốt trung tính (pure crystal water)
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = if (isDark) {
                                     listOf(
-                                        Color(0x52FFFFFF),
-                                        Color(0x34DCE5F2),
-                                        Color(0x46C7D4E8)
+                                        Color(0x3CFFFFFF),
+                                        Color(0x1AFFFFFF),
+                                        Color(0x28FFFFFF)
                                     )
                                 } else {
                                     listOf(
-                                        Color(0xC8FFFFFF),
-                                        Color(0x8CDFE7F2),
-                                        Color(0xAED0DCEB)
+                                        Color(0xBCFFFFFF),
+                                        Color(0x5AFFFFFF),
+                                        Color(0x82FFFFFF)
                                     )
                                 },
                                 startY = curY,
@@ -774,41 +796,41 @@ fun LiquidDropletSelectionContainer(
                             cornerRadius = cr
                         )
 
-                        // 2. Lớp tán xạ sương đục mát
+                        // 2. Độ phồng mềm khối 3D của mặt căng bề mặt nước (radial volume dome)
                         drawRoundRect(
-                            brush = Brush.verticalGradient(
+                            brush = Brush.radialGradient(
                                 colors = if (isDark) {
                                     listOf(
-                                        glassTint.copy(alpha = 0.22f),
-                                        glassTint.copy(alpha = 0.12f),
-                                        glassTint.copy(alpha = 0.20f)
+                                        Color.White.copy(alpha = 0.22f),
+                                        Color.White.copy(alpha = 0.05f),
+                                        Color.Transparent
                                     )
                                 } else {
                                     listOf(
-                                        glassTint.copy(alpha = 0.34f),
-                                        glassTint.copy(alpha = 0.18f),
-                                        glassTint.copy(alpha = 0.30f)
+                                        Color.White.copy(alpha = 0.56f),
+                                        Color.White.copy(alpha = 0.14f),
+                                        Color.Transparent
                                     )
                                 },
-                                startY = curY,
-                                endY = curY + curH
+                                center = Offset(curX + curW * 0.44f, curY + curH * 0.30f),
+                                radius = maxOf(curW, curH) * 0.78f
                             ),
                             topLeft = Offset(curX, curY),
                             size = Size(curW, curH),
                             cornerRadius = cr
                         )
 
-                        // 3. Ánh sáng bóng nước specular trên đỉnh giọt nước
-                        val glossInsetX = (curW * 0.05f).coerceAtMost(8.dp.toPx())
-                        val glossInsetY = 1.4.dp.toPx()
-                        val glossHeight = (curH * 0.46f).coerceAtLeast(4.dp.toPx())
+                        // 3. Ánh lóe bóng nước specular cong mềm phía đỉnh giọt nước
+                        val glossInsetX = (curW * 0.08f).coerceAtMost(12.dp.toPx())
+                        val glossInsetY = 1.6.dp.toPx()
+                        val glossHeight = (curH * 0.44f).coerceAtLeast(4.dp.toPx())
                         val glossWidth = (curW - glossInsetX * 2f).coerceAtLeast(1f)
                         val glossCr = minOf(glossHeight / 2f, (crPx - glossInsetY).coerceAtLeast(1f))
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.56f else 0.90f),
-                                    Color.White.copy(alpha = if (isDark) 0.16f else 0.34f),
+                                    Color.White.copy(alpha = if (isDark) 0.46f else 0.86f),
+                                    Color.White.copy(alpha = if (isDark) 0.10f else 0.24f),
                                     Color.Transparent
                                 ),
                                 startY = curY + glossInsetY,
@@ -819,14 +841,30 @@ fun LiquidDropletSelectionContainer(
                             cornerRadius = CornerRadius(glossCr, glossCr)
                         )
 
-                        // 4. Viền phản xạ kính lỏng mỏng bên trong
+                        // 4. Ánh sáng tụ đáy nhẹ (bottom caustic glow) giúp giọt nước mềm và có chiều sâu thật
+                        val causticHeight = (curH * 0.28f).coerceAtLeast(3.dp.toPx())
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = if (isDark) 0.18f else 0.44f)
+                                ),
+                                startY = curY + curH - causticHeight,
+                                endY = curY + curH
+                            ),
+                            topLeft = Offset(curX + glossInsetX, curY + curH - causticHeight),
+                            size = Size(glossWidth, causticHeight),
+                            cornerRadius = CornerRadius(causticHeight / 2f, causticHeight / 2f)
+                        )
+
+                        // 5. Viền khúc xạ nước sáng trắng bên trong
                         val rimStroke = 1.dp.toPx()
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.64f else 0.94f),
-                                    Color.White.copy(alpha = 0.16f),
-                                    Color.White.copy(alpha = if (isDark) 0.42f else 0.72f)
+                                    Color.White.copy(alpha = if (isDark) 0.62f else 0.94f),
+                                    Color.White.copy(alpha = 0.10f),
+                                    Color.White.copy(alpha = if (isDark) 0.40f else 0.72f)
                                 ),
                                 startY = curY,
                                 endY = curY + curH
@@ -837,10 +875,10 @@ fun LiquidDropletSelectionContainer(
                             style = Stroke(width = rimStroke)
                         )
 
-                        // 5. Viền ngoài mảnh tinh gọn
-                        val outerStroke = 1.1.dp.toPx()
+                        // 6. Viền mép nước siêu mảnh mềm (không cứng viền đen)
+                        val outerStroke = 0.85.dp.toPx()
                         drawRoundRect(
-                            color = effectiveRimColor,
+                            color = outerWaterEdge,
                             topLeft = Offset(curX + outerStroke / 2f, curY + outerStroke / 2f),
                             size = Size((curW - outerStroke).coerceAtLeast(1f), (curH - outerStroke).coerceAtLeast(1f)),
                             cornerRadius = cr,
@@ -851,39 +889,23 @@ fun LiquidDropletSelectionContainer(
 
                 drawContent()
 
-                // LỚP TRÊN: Thấu kính giọt nước trong suốt mỏng (để khi bọc các ô có màu/nền giấy/thẻ đục, giọt nước kính lỏng vẫn trượt mượt rõ nét phía trên)
+                // LỚP TRÊN: Màng thấu kính nước trong suốt siêu mỏng (hiển thị mềm mượt cả trên ô nền màu)
                 if (hasDroplet) {
                     withTransform({
                         scale(scaleX = dropletStretchX, scaleY = dropletSquishY, pivot = center)
                     }) {
-                        val glossInsetX = (curW * 0.05f).coerceAtMost(8.dp.toPx())
-                        val glossInsetY = 1.4.dp.toPx()
-                        val glossHeight = (curH * 0.44f).coerceAtLeast(4.dp.toPx())
+                        val glossInsetX = (curW * 0.08f).coerceAtMost(12.dp.toPx())
+                        val glossInsetY = 1.6.dp.toPx()
+                        val glossHeight = (curH * 0.40f).coerceAtLeast(4.dp.toPx())
                         val glossWidth = (curW - glossInsetX * 2f).coerceAtLeast(1f)
                         val glossCr = minOf(glossHeight / 2f, (crPx - glossInsetY).coerceAtLeast(1f))
 
-                        // Màng khúc xạ thủy tinh siêu trong
+                        // Ánh lóe cong mềm trên đỉnh giọt nước
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.14f else 0.24f),
-                                    glassTint.copy(alpha = if (isDark) 0.06f else 0.10f),
-                                    Color.White.copy(alpha = if (isDark) 0.10f else 0.16f)
-                                ),
-                                startY = curY,
-                                endY = curY + curH
-                            ),
-                            topLeft = Offset(curX, curY),
-                            size = Size(curW, curH),
-                            cornerRadius = cr
-                        )
-
-                        // Vệt lóe bóng nước cong phía trên
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.34f else 0.56f),
-                                    Color.White.copy(alpha = if (isDark) 0.08f else 0.16f),
+                                    Color.White.copy(alpha = if (isDark) 0.28f else 0.46f),
+                                    Color.White.copy(alpha = if (isDark) 0.05f else 0.10f),
                                     Color.Transparent
                                 ),
                                 startY = curY + glossInsetY,
@@ -894,14 +916,14 @@ fun LiquidDropletSelectionContainer(
                             cornerRadius = CornerRadius(glossCr, glossCr)
                         )
 
-                        // Viền phản xạ thủy tinh trắng bên trong + viền mảnh ngoài
-                        val innerStroke = 1.1.dp.toPx()
+                        // Viền khúc xạ thủy tinh trắng mềm bên trong
+                        val innerStroke = 1.dp.toPx()
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.70f else 0.94f),
-                                    Color.White.copy(alpha = 0.22f),
-                                    Color.White.copy(alpha = if (isDark) 0.48f else 0.78f)
+                                    Color.White.copy(alpha = if (isDark) 0.60f else 0.88f),
+                                    Color.White.copy(alpha = 0.12f),
+                                    Color.White.copy(alpha = if (isDark) 0.36f else 0.66f)
                                 ),
                                 startY = curY,
                                 endY = curY + curH
@@ -910,15 +932,6 @@ fun LiquidDropletSelectionContainer(
                             size = Size((curW - innerStroke * 2f).coerceAtLeast(1f), (curH - innerStroke * 2f).coerceAtLeast(1f)),
                             cornerRadius = CornerRadius((crPx - innerStroke).coerceAtLeast(1f), (crPx - innerStroke).coerceAtLeast(1f)),
                             style = Stroke(width = innerStroke)
-                        )
-
-                        val outerStroke = 1.15.dp.toPx()
-                        drawRoundRect(
-                            color = effectiveRimColor,
-                            topLeft = Offset(curX + outerStroke / 2f, curY + outerStroke / 2f),
-                            size = Size((curW - outerStroke).coerceAtLeast(1f), (curH - outerStroke).coerceAtLeast(1f)),
-                            cornerRadius = cr,
-                            style = Stroke(width = outerStroke)
                         )
                     }
                 }

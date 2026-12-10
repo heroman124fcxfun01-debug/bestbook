@@ -368,9 +368,9 @@ fun NeoLiquidGlassDropletPill(
     modifier: Modifier = Modifier,
     borderColor: Color = neoInkBorderColor(),
     shadowColor: Color = neoHardShadowColor(),
-    borderWidth: Dp = 1.15.dp,
-    shadowOffset: Dp = 1.2.dp,
-    tintColor: Color = Color(0xFFEAF0F8),
+    borderWidth: Dp = 0.9.dp,
+    shadowOffset: Dp = 0.dp,
+    tintColor: Color = Color.White,
     stretchX: Float = 1f,
     squishY: Float = 1f,
     contentAlignment: Alignment = Alignment.Center,
@@ -380,9 +380,9 @@ fun NeoLiquidGlassDropletPill(
     val pillShape = RoundedCornerShape(50)
 
     val effectiveRimColor = if (isDark) {
-        Color.White.copy(alpha = 0.44f)
+        Color.White.copy(alpha = 0.34f)
     } else {
-        borderColor.copy(alpha = 0.34f)
+        Color(0x1E000000)
     }
 
     Box(
@@ -399,7 +399,7 @@ fun NeoLiquidGlassDropletPill(
                             cornerRadius = 999.dp,
                             offsetX = shadowOffset,
                             offsetY = shadowOffset,
-                            shadowColor = if (isDark) Color(0x4A000000) else shadowColor.copy(alpha = 0.22f)
+                            shadowColor = if (isDark) Color(0x2E000000) else shadowColor.copy(alpha = 0.10f)
                         )
                 } else {
                     Modifier
@@ -415,56 +415,58 @@ fun NeoLiquidGlassDropletPill(
             if (w <= 0f || h <= 0f) return@Canvas
             val cr = h / 2f
 
-            // 1. Nền kính lỏng màu trắng sữa đục trong suốt (milky frosted translucent glass)
+            // 1. Thân giọt nước trong suốt trung tính (không ám xanh)
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(
-                            Color(0x52FFFFFF),
-                            Color(0x34DCE5F2),
-                            Color(0x46C7D4E8)
+                            Color(0x3CFFFFFF),
+                            Color(0x1AFFFFFF),
+                            Color(0x28FFFFFF)
                         )
                     } else {
                         listOf(
-                            Color(0xC8FFFFFF),
-                            Color(0x8CDFE7F2),
-                            Color(0xAED0DCEB)
+                            Color(0xBCFFFFFF),
+                            Color(0x5AFFFFFF),
+                            Color(0x82FFFFFF)
                         )
                     }
                 ),
                 cornerRadius = CornerRadius(cr, cr)
             )
 
-            // 2. Lớp tán xạ sương đục nhẹ (tạo chiều sâu giọt nước mờ trong suốt, không còn sắc vàng)
+            // 2. Độ phồng mềm khối 3D của giọt nước thật (radial volume dome)
             drawRoundRect(
-                brush = Brush.verticalGradient(
+                brush = Brush.radialGradient(
                     colors = if (isDark) {
                         listOf(
                             tintColor.copy(alpha = 0.22f),
-                            tintColor.copy(alpha = 0.12f),
-                            tintColor.copy(alpha = 0.20f)
+                            tintColor.copy(alpha = 0.05f),
+                            Color.Transparent
                         )
                     } else {
                         listOf(
-                            tintColor.copy(alpha = 0.34f),
-                            tintColor.copy(alpha = 0.18f),
-                            tintColor.copy(alpha = 0.30f)
+                            tintColor.copy(alpha = 0.56f),
+                            tintColor.copy(alpha = 0.14f),
+                            Color.Transparent
                         )
-                    }
+                    },
+                    center = Offset(w * 0.44f, h * 0.30f),
+                    radius = maxOf(w, h) * 0.78f
                 ),
                 cornerRadius = CornerRadius(cr, cr)
             )
 
-            // 3. Ánh sáng bóng nước specular trên đỉnh viên giọt nước
-            val glossInsetX = (w * 0.05f).coerceAtMost(8.dp.toPx())
-            val glossInsetY = 1.4.dp.toPx()
-            val glossHeight = (h * 0.46f).coerceAtLeast(4.dp.toPx())
+            // 3. Ánh sáng bóng nước specular cong mềm phía đỉnh
+            val glossInsetX = (w * 0.08f).coerceAtMost(12.dp.toPx())
+            val glossInsetY = 1.6.dp.toPx()
+            val glossHeight = (h * 0.44f).coerceAtLeast(4.dp.toPx())
             val glossWidth = (w - glossInsetX * 2f).coerceAtLeast(1f)
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.56f else 0.90f),
-                        Color.White.copy(alpha = if (isDark) 0.16f else 0.34f),
+                        Color.White.copy(alpha = if (isDark) 0.48f else 0.86f),
+                        Color.White.copy(alpha = if (isDark) 0.12f else 0.24f),
                         Color.Transparent
                     ),
                     startY = glossInsetY,
@@ -475,14 +477,30 @@ fun NeoLiquidGlassDropletPill(
                 cornerRadius = CornerRadius(glossHeight / 2f, glossHeight / 2f)
             )
 
-            // 4. Viền phản xạ kính lỏng mỏng bên trong + ánh sáng tụ đáy nhẹ
+            // 4. Ánh sáng tụ đáy nhẹ (bottom caustic glow)
+            val causticHeight = (h * 0.28f).coerceAtLeast(3.dp.toPx())
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color.White.copy(alpha = if (isDark) 0.18f else 0.44f)
+                    ),
+                    startY = h - causticHeight,
+                    endY = h
+                ),
+                topLeft = Offset(glossInsetX, h - causticHeight),
+                size = Size(glossWidth, causticHeight),
+                cornerRadius = CornerRadius(causticHeight / 2f, causticHeight / 2f)
+            )
+
+            // 5. Viền phản xạ nước mềm bên trong
             val rimStroke = 1.dp.toPx()
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.64f else 0.94f),
-                        Color.White.copy(alpha = 0.16f),
-                        Color.White.copy(alpha = if (isDark) 0.42f else 0.72f)
+                        Color.White.copy(alpha = if (isDark) 0.62f else 0.94f),
+                        Color.White.copy(alpha = 0.10f),
+                        Color.White.copy(alpha = if (isDark) 0.40f else 0.72f)
                     )
                 ),
                 topLeft = Offset(rimStroke, rimStroke),

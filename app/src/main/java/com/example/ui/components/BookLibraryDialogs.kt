@@ -1244,7 +1244,7 @@ fun PickCollectionForBookDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onCreateNewClick) {
-                    Text("+ Bộ sưu tập mới", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    Text("+ Tạo bộ sưu tập", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                 }
                 TextButton(onClick = onDismiss) {
                     Text("Đóng", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -439,7 +439,7 @@ object WdeLiveReaderEngine {
         lastAppContext?.let { ctx ->
             runCatching {
                 val lm = LibraryManager(ctx)
-                startAmbientIfEnabled(lm, lm.getReaderPreferences())
+                startAmbientIfEnabled(ctx, lm, lm.getReaderPreferences())
             }
         }
         _state.update {
@@ -615,7 +615,7 @@ object WdeLiveReaderEngine {
                 recordPageIfCollecting(appCtx, page1Captured)
 
                 // Chỉ bật nhạc nền (EQ vocal-scoop + Audio Ducking) sau khi giọng đọc đã sẵn sàng cất tiếng
-                startAmbientIfEnabled(libraryManager, prefs)
+                startAmbientIfEnabled(appCtx, libraryManager, prefs)
 
                 val readingSpeed = (if (prefs.advancedCustomEnabled) prefs.customSpeechRate else prefs.speechRate)
                     .coerceIn(0.70f, 1.80f)
@@ -1860,7 +1860,7 @@ object WdeLiveReaderEngine {
         }
     }
 
-    private fun startAmbientIfEnabled(libraryManager: LibraryManager, prefs: ReaderPreferences) {
+    private fun startAmbientIfEnabled(context: Context, libraryManager: LibraryManager, prefs: ReaderPreferences) {
         if (!prefs.autoPlayAmbientWithAudio || !prefs.isAnyAmbientActive) {
             ambientEngine.stop()
             return
@@ -1873,7 +1873,7 @@ object WdeLiveReaderEngine {
         }
         when {
             !customPath.isNullOrBlank() -> ambientEngine.startCustomFile(customPath, prefs.ambientVolume, voiceSpeaking = true)
-            prefs.ambientSound != AmbientSoundTrack.NONE -> ambientEngine.start(prefs.ambientSound, prefs.ambientVolume, voiceSpeaking = true)
+            prefs.ambientSound != AmbientSoundTrack.NONE -> ambientEngine.start(context, prefs.ambientSound, prefs.ambientVolume, voiceSpeaking = true)
             else -> ambientEngine.stop()
         }
     }

@@ -1697,31 +1697,12 @@ fun WdeBrowserScreen(
                         )
                     }
 
-                    // Row 2: Kết quả · Đọc web · Thanh web
+                    // Row 2: Đọc web · Đọc sách (Live Reader + OCR) · Thanh web
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.Top
                     ) {
-                        WdeAssistivePadActionItem(
-                            icon = Icons.Rounded.Menu,
-                            label = "Kết quả",
-                            contentDescription = "Mở cửa sổ kết quả quét",
-                            accentColor = if (showResultsPopup) IosBlue else null,
-                            badgeCount = wdeState.scrapedChapterCount,
-                            badgeColor = IosBlue,
-                            isDarkDroplet = isDarkDroplet,
-                            dropletInk = dropletInk,
-                            testTagName = "wde_results_menu_button",
-                            onClick = {
-                                focusManager.clearFocus()
-                                showWebReaderPopover = false
-                                isAssistiveMenuOpen = false
-                                showResultsPopup = !showResultsPopup
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-
                         WdeAssistivePadActionItem(
                             icon = Icons.Rounded.MenuBook,
                             label = if (readerActive) "Đọc web ✓" else "Đọc web",
@@ -1750,29 +1731,6 @@ fun WdeBrowserScreen(
                             modifier = Modifier.weight(1f)
                         )
 
-                        WdeAssistivePadActionItem(
-                            icon = Icons.Rounded.Language,
-                            label = if (isTopBarVisible) "Ẩn thanh" else "Thanh web",
-                            contentDescription = if (isTopBarVisible) "Ẩn thanh địa chỉ" else "Hiện thanh địa chỉ",
-                            accentColor = if (isTopBarVisible) IosBlue else null,
-                            isDarkDroplet = isDarkDroplet,
-                            dropletInk = dropletInk,
-                            testTagName = "wde_toggle_address_bar_button",
-                            onClick = {
-                                focusManager.clearFocus()
-                                isAssistiveMenuOpen = false
-                                isTopBarVisible = !isTopBarVisible
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    // Row 3: Đọc sách (Live Reader + OCR) · Quét HTML (Jsoup) · Thoát WDE (X)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.Top
-                    ) {
                         WdeAssistivePadActionItem(
                             icon = Icons.Rounded.AutoStories,
                             label = if (liveReaderActive) "Đọc sách ✓" else "Đọc sách",
@@ -1808,6 +1766,29 @@ fun WdeBrowserScreen(
                             modifier = Modifier.weight(1f)
                         )
 
+                        WdeAssistivePadActionItem(
+                            icon = Icons.Rounded.Language,
+                            label = if (isTopBarVisible) "Ẩn thanh" else "Thanh web",
+                            contentDescription = if (isTopBarVisible) "Ẩn thanh địa chỉ" else "Hiện thanh địa chỉ",
+                            accentColor = if (isTopBarVisible) IosBlue else null,
+                            isDarkDroplet = isDarkDroplet,
+                            dropletInk = dropletInk,
+                            testTagName = "wde_toggle_address_bar_button",
+                            onClick = {
+                                focusManager.clearFocus()
+                                isAssistiveMenuOpen = false
+                                isTopBarVisible = !isTopBarVisible
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Row 3: Quét HTML (Jsoup) · Thoát WDE (X)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.Top
+                    ) {
                         WdeAssistivePadActionItem(
                             icon = Icons.Rounded.Code,
                             label = if (pureHtmlState.isBusy) "HTML ${pureHtmlState.progressPercent}%" else "Quét HTML",

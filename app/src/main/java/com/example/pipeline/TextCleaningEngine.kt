@@ -97,16 +97,27 @@ figcaption {
     )
 
     private val standaloneJunkPatterns: List<Regex> = listOf(
-        Regex("""(?iu)^\s*(?:sưu tầm từ|nguồn truyện|nguồn sách|nguồn\s*:|thư viện sách|thư viện ebook)"""),
-        Regex("""(?iu)(?:chúc các bạn đọc truyện vui vẻ|chúc bạn đọc sách vui vẻ|chúc các bạn đọc sách vui vẻ)"""),
-        Regex("""(?iu)^\s*(?:đọc truyện tại|đọc truyện online|đọc sách miễn phí|tải ebook miễn phí|ebook được thực hiện bởi|thực hiện ebook|tạo ebook bởi|chia sẻ bởi|convert by|biên tập bởi website)"""),
+        Regex("""(?iu)^\s*(?:sưu tầm từ|nguồn truyện|nguồn sách|nguồn ebook|nguồn\s*[:：]|thư viện sách|thư viện ebook|nhà sách miễn phí|kho ebook|tủ sách online)"""),
+        Regex("""(?iu)(?:chúc các bạn đọc truyện vui vẻ|chúc bạn đọc sách vui vẻ|chúc các bạn đọc sách vui vẻ|chúc bạn đọc truyện vui vẻ)"""),
+        Regex("""(?iu)^\s*(?:đọc truyện tại|đọc truyện online|đọc truyện miễn phí|đọc truyện full|đọc truyện chữ|đọc sách tại|đọc sách online|đọc sách miễn phí|đọc sách hay|đọc ebook tại|đọc ebook online|tải ebook|tải sách miễn phí|ebook được thực hiện bởi|ebook miễn phí|thực hiện ebook|tạo ebook bởi|chia sẻ bởi|convert(?:ed)? by|created by|compiled by|shared by|biên tập bởi website)"""),
         Regex("""(?iu)^\s*(?:mời bạn đón đọc tại|theo dõi fanpage|truy cập website|bản quyền thuộc về website|hãy ủng hộ tác giả tại)"""),
-        Regex("""(?iu)^\s*(?:website|fanpage|group|email|liên hệ)\s*:""")
+        Regex("""(?iu)^\s*(?:website|fanpage|group|email|liên hệ)\s*[:：]"""),
+        Regex("""(?iu)(?:đọc\s+(?:sách|truyện|ebook)(?:\s+(?:online|miễn\s+phí|full|hay|nhanh\s+nhất|mới\s+nhất))*\s+tại\b)"""),
+        Regex("""(?iu)^\s*(?:from\s+)?(?:hh\s*[-_.]?\s*books?|dvt\s*[-_.]?\s*e?books?|dtv\s*[-_.]?\s*e?books?)(?:\.[a-z]{2,6})?\b"""),
+        Regex("""(?iu)^\s*from\s+[a-z0-9._\- ]{2,36}\s*books?(?:\.[a-z]{2,6})?\s*[!.\s]*$""")
     )
 
     private val knownPiracyDomainsRegex = Regex(
-        """(?i)\b(?:sachvui|truyenfull|webtruyen|dtv-ebook|tve-4u|nhasachmienphi|isach|tangthuvien|wattpad|truyenyy|metruyenchu)(?:\.[a-z]{2,6})?\b"""
+        """(?i)\b(?:dvt\s*[-_.]?\s*e?books?|dtv\s*[-_.]?\s*e?books?|hh\s*[-_.]?\s*books?|sachvui|truyenfull|truyencv|truyenyy|truyenvn|truyenhd|truyenwiki|webtruyen|sstruyen|dtruyen|metruyencv|metruyenchu|tve-?4u|nhasachmienphi|thuviensach|thuvienebook|ebookmienphi|ebookhay|sachhayonline|docsachonline|docsachhay|isach|tangthuvien|bachngocsach|wikidich|wikisach|sangtacviet|wattpad|vnsub|zingtruyen|thichtruyen|vnthuquan|gacsach|diendanlequydon|vnsach|tailieufree|tailieumienphi|khoebook|sachmoi|epub\.vn|ebook\.vn)(?:\.[a-z]{2,6})?\b"""
     )
+
+    private val chapterOrSectionHeadingRegex = Regex(
+        """(?iu)^(?:chương|hồi|quyển|phần|tập|mục|tiết|thứ|đệ|chapter|chap|ch\.?|part|book|volume|vol\.?|prologue|epilogue|mở\s+đầu|lời\s+mở\s+đầu|lời\s+nói\s+đầu|lời\s+tác\s+giả|dẫn\s+nhập|ngoại\s+truyện|phiên\s+ngoại|vĩ\s+thanh|kết\s+thúc)\b"""
+    )
+    private val chapterLeadingZeroRegex = Regex("""(?iu)\b(chương|hồi|quyển|phần|tập|chapter|chap|part|book|vol)\s*0+(\d+)\b""")
+    private val titleDedupNoiseRegex = Regex("""[^\p{L}\p{N}\s]+""")
+    private val dialogueStartChars = setOf('-', '–', '—', '"', '“', '”', '\'', '‘', '«')
+    private val headingTagNames = setOf("h1", "h2", "h3", "h4", "h5", "h6")
 
     private val invisibleIntraWordRegex = Regex("""[\u00AD\u200B\u200C\u200D\u2060\uFEFF]+""")
     private val whitespaceSpecialRegex = Regex("""[\u00A0\u2000-\u200A\u202F\u205F\u3000\t\r\n]+""")
@@ -117,7 +128,8 @@ figcaption {
     private val missingSpaceAfterPeriodRegex = Regex("""(?<!\.)\.(\p{L}{2,})""")
 
     /**
-     * Step 1: Strip URLs, bare domains, source signatures, and ebook library advertisements.
+     * Step 1: Strip URLs, bare domains, source signatures, ebook library advertisements,
+     * and consecutive duplicate chapter titles / repeated consecutive headings.
      */
     fun cleanJunkAndLinks(doc: Document): Step1Result {
         var removedCount = 0
@@ -143,13 +155,14 @@ figcaption {
         }
 
         // Scan block elements for junk signatures or embedded URLs
-        val blocks = doc.body().select("p, div, li, blockquote, span, h4, h5, h6")
+        val blocks = doc.body().select("p, div, li, blockquote, span, h1, h2, h3, h4, h5, h6").toList()
         for (el in blocks) {
+            if (el.parent() == null) continue
             if (el.select("img").isNotEmpty()) continue
             // Only process leaf-like text containers to avoid double-counting wrapper divs
-            if (el.tagName() == "div" && el.select("p, h1, h2, h3, div").size > 1) continue
+            if (el.tagName() == "div" && el.select("p, h1, h2, h3, div").isNotEmpty()) continue
 
-            val rawText = el.text().trim()
+            val rawText = el.text().replace('\u00A0', ' ').trim()
             if (rawText.isEmpty()) continue
 
             if (isJunkSignature(rawText)) {
@@ -177,16 +190,161 @@ figcaption {
             }
         }
 
+        // Sau khi xóa sạch link/địa chỉ rác: quét và xóa các tiêu đề chương / tiêu đề bị lặp lại ngay ở dòng kế tiếp
+        removedCount += removeConsecutiveDuplicateHeadings(doc)
+
         return Step1Result(junkRemovedCount = removedCount)
+    }
+
+    /**
+     * Phát hiện và xóa 1 dòng khi tiêu đề chương (ví dụ "Chương 3: Cổ Nguyệt...") hoặc bất kỳ tiêu đề nào
+     * bị lặp lại ngay ở dòng phía sau (kể cả khác hoa/thường, dấu câu `: - – …`, số 0 đầu hoặc thẻ h1..h6 với p/div).
+     * Đồng thời xử lý cả trường hợp 2 dòng lặp nằm trong cùng một đoạn ngăn bởi `<br>`.
+     */
+    internal fun removeConsecutiveDuplicateHeadings(doc: Document): Int {
+        val body = doc.body() ?: return 0
+        var removedCount = 0
+
+        // 1. Dọn dòng tiêu đề lặp ngay phía sau bên trong cùng một phần tử có thẻ <br>
+        val brContainers = body.select("h1, h2, h3, h4, h5, h6, p, div").toList()
+        for (el in brContainers) {
+            if (el.parent() == null) continue
+            if (el.select("img, svg, table").isNotEmpty()) continue
+            if (el.tagName() == "div" && el.select("p, h1, h2, h3, h4, h5, h6, div").isNotEmpty()) continue
+            if (el.select("br").isEmpty()) continue
+
+            val rawHtmlLines = el.html().split(Regex("""(?i)<br\s*/?>"""))
+            if (rawHtmlLines.size < 2) continue
+
+            val keptHtmlLines = mutableListOf<String>()
+            var prevNormKey: String? = null
+            var prevLineText = ""
+            var modified = false
+            val isHeadingEl = el.tagName().lowercase() in headingTagNames
+
+            for (partHtml in rawHtmlLines) {
+                val plainLine = org.jsoup.Jsoup.parseBodyFragment(partHtml).text().replace('\u00A0', ' ').trim()
+                if (plainLine.isEmpty()) continue
+                val normKey = normalizeTitleForDedup(plainLine)
+                val isDuplicateOfPrev = prevNormKey != null &&
+                    normKey.isNotEmpty() &&
+                    normKey == prevNormKey &&
+                    isEligibleRepeatedHeadingLine(plainLine, prevLineText, isHeadingEl, isHeadingEl)
+
+                if (isDuplicateOfPrev) {
+                    removedCount++
+                    modified = true
+                } else {
+                    keptHtmlLines.add(partHtml.trim())
+                    prevNormKey = normKey
+                    prevLineText = plainLine
+                }
+            }
+            if (modified) {
+                if (keptHtmlLines.isEmpty()) {
+                    el.remove()
+                } else {
+                    el.html(keptHtmlLines.joinToString("<br />"))
+                }
+            }
+        }
+
+        // 2. Dọn các khối liên tiếp (h1..h6, p, div, blockquote) có tiêu đề chương / tiêu đề lặp ngay phía sau
+        val orderedLeafBlocks = body.select("h1, h2, h3, h4, h5, h6, p, div, blockquote").filter { el ->
+            if (el.parent() == null) return@filter false
+            if (el.select("img, svg, table, video, audio").isNotEmpty()) return@filter false
+            val tag = el.tagName().lowercase()
+            if (tag == "div" && el.select("p, h1, h2, h3, h4, h5, h6, div, blockquote").isNotEmpty()) {
+                return@filter false
+            }
+            if (tag == "blockquote" && el.select("p, h1, h2, h3, h4, h5, h6, div").isNotEmpty()) {
+                return@filter false
+            }
+            el.text().replace('\u00A0', ' ').trim().isNotEmpty()
+        }
+
+        var prevEl: Element? = null
+        var prevText = ""
+        var prevNorm = ""
+
+        for (currEl in orderedLeafBlocks) {
+            if (currEl.parent() == null) continue
+            val currText = currEl.text().replace('\u00A0', ' ').trim()
+            if (currText.isEmpty()) continue
+            val currNorm = normalizeTitleForDedup(currText)
+
+            val previous = prevEl
+            if (previous != null && previous.parent() != null && prevNorm.isNotEmpty() && currNorm == prevNorm) {
+                val prevIsHeading = previous.tagName().lowercase() in headingTagNames
+                val currIsHeading = currEl.tagName().lowercase() in headingTagNames
+
+                if (isEligibleRepeatedHeadingLine(currText, prevText, prevIsHeading, currIsHeading)) {
+                    // Nếu phần tử sau là thẻ tiêu đề (h1..h6) còn phần tử trước chỉ là <p>/<div> -> giữ thẻ tiêu đề
+                    if (currIsHeading && !prevIsHeading) {
+                        previous.remove()
+                        prevEl = currEl
+                        prevText = currText
+                        prevNorm = currNorm
+                    } else {
+                        currEl.remove()
+                    }
+                    removedCount++
+                    continue
+                }
+            }
+
+            prevEl = currEl
+            prevText = currText
+            prevNorm = currNorm
+        }
+
+        return removedCount
+    }
+
+    internal fun normalizeTitleForDedup(raw: String): String {
+        val cleaned = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC)
+            .replace('\u00A0', ' ')
+            .trim()
+            .lowercase()
+        if (cleaned.isEmpty()) return ""
+        val normalizedNum = chapterLeadingZeroRegex.replace(cleaned) { m ->
+            "${m.groupValues[1]} ${m.groupValues[2]}"
+        }
+        return titleDedupNoiseRegex.replace(normalizedNum, " ")
+            .replace(multiSpaceRegex, " ")
+            .trim()
+    }
+
+    private fun isEligibleRepeatedHeadingLine(
+        currText: String,
+        prevText: String,
+        prevIsHeadingTag: Boolean,
+        currIsHeadingTag: Boolean
+    ): Boolean {
+        if (prevIsHeadingTag || currIsHeadingTag) return true
+        if (chapterOrSectionHeadingRegex.containsMatchIn(currText) ||
+            chapterOrSectionHeadingRegex.containsMatchIn(prevText)
+        ) {
+            return true
+        }
+        // Các tiêu đề thông thường (không phải lời thoại bắt đầu bằng gạch ngang/ngoặc kép) lặp lại ngay dòng sau
+        if (currText.length !in 2..160) return false
+        val firstChar = currText.first()
+        if (firstChar in dialogueStartChars) return false
+        return true
     }
 
     private fun isJunkSignature(text: String): Boolean {
         if (text.length > 260) return false
+        if (chapterOrSectionHeadingRegex.containsMatchIn(text)) return false
         if (standaloneJunkPatterns.any { it.containsMatchIn(text) }) return true
         // If text is short and contains a known ebook site watermark with almost no narrative text left
         if (knownPiracyDomainsRegex.containsMatchIn(text)) {
-            val remainder = knownPiracyDomainsRegex.replace(urlRegex.replace(text, ""), "").trim()
-            if (remainder.length < 18) return true
+            val remainder = knownPiracyDomainsRegex.replace(urlRegex.replace(text, ""), "")
+                .replace(Regex("""(?iu)\b(?:from|by|tại|nguồn|web|website|ebook|sách|truyện|online|miễn\s+phí|đọc|tải)\b"""), "")
+                .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+                .trim()
+            if (remainder.length < 22) return true
         }
         return false
     }

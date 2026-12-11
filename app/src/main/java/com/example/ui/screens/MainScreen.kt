@@ -207,10 +207,10 @@ fun MainScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "BookTiflo",
+                        text = "BOOK TIFLO",
                         fontSize = 22.sp,
                         lineHeight = 26.sp,
-                        letterSpacing = (-0.4).sp,
+                        letterSpacing = 0.4.sp,
                         color = MaterialTheme.colorScheme.onBackground,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
@@ -230,7 +230,7 @@ fun MainScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PriorityHigh,
-                            contentDescription = "Thông tin BookTiflo",
+                            contentDescription = "Thông tin BOOK TIFLO",
                             tint = if (showCleanbookInfoDialog) NeoInkLight else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(15.dp)
                         )
@@ -852,9 +852,10 @@ fun MainScreen(
                         )
                     }
                     Text(
-                        text = "BookTiflo",
+                        text = "BOOK TIFLO",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.4.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }

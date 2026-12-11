@@ -2286,11 +2286,11 @@ fun LibraryStackedCardDeckView(
 
     val deckFlingBehavior = PagerDefaults.flingBehavior(
         state = pagerState,
-        pagerSnapDistance = PagerSnapDistance.atMost(8),
-        snapPositionalThreshold = 0.22f,
+        pagerSnapDistance = PagerSnapDistance.atMost(2),
+        snapPositionalThreshold = 0.28f,
         snapAnimationSpec = spring(
-            dampingRatio = 0.85f,
-            stiffness = 300f
+            dampingRatio = 0.92f,
+            stiffness = 125f
         )
     )
 
@@ -2299,26 +2299,31 @@ fun LibraryStackedCardDeckView(
             .fillMaxSize()
             .testTag("library_card_deck_view")
     ) {
-        // Sắp xếp toàn màn hình: vùng xếp chồng sách 3D nổi bật ở trên + thông tin sách gọn ở dưới
-        // (giữ nguyên toàn bộ bìa sách tỉ lệ dọc 2:3 không bị vuông hay cắt mất hình bìa)
-        val metaReserveH = 196.dp
-        val stageH = (maxHeight - metaReserveH).coerceAtLeast(356.dp)
-        // Tỉ lệ bìa sách dọc chuẩn 2:3, chừa thoáng 2 bên cho cặp đèn dọc ánh sáng vàng ấm
-        val rawBookH = (stageH - 94.dp).coerceIn(256.dp, 368.dp)
-        val bookW = (rawBookH * (2f / 3f)).coerceIn(172.dp, (maxWidth - 96.dp).coerceAtLeast(172.dp))
+        // Sắp xếp toàn màn hình: vùng chồng sách 3D nghiêng ~45° nhìn từ trên xuống + thông tin sách gọn ở dưới
+        // Chừa khoảng không phía trên đủ rộng để cuốn sách vuốt lên bay vượt hẳn qua cuốn tiếp theo rồi mới vòng ra sau
+        val metaReserveH = 166.dp
+        val stageH = (maxHeight - metaReserveH).coerceAtLeast(372.dp)
+        // Tỉ lệ bìa sách dọc chuẩn 2:3, cân đối để nhìn thấy rõ chồng sách nghiêng 45° & chừa đủ khoảng không phía trên
+        val rawBookH = (stageH * 0.52f).coerceIn(216.dp, 276.dp)
+        val bookW = (rawBookH * (2f / 3f)).coerceIn(146.dp, (maxWidth - 104.dp).coerceAtLeast(146.dp))
         val bookH = bookW * 1.50f
 
-        val topStackPad = ((stageH - bookH) * 0.50f).coerceIn(48.dp, 74.dp)
-        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(38.dp)
-        val deckPageSpacing = (-bookH * 0.76f)
+        val topStackPad = ((stageH - bookH) * 0.62f).coerceIn(92.dp, 152.dp)
+        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(44.dp)
+        // Khoảng bước vuốt lớn (~84% chiều cao sách) giúp tốc độ lướt tay chậm rãi, đằm và chính xác
+        val deckPageSpacing = (-bookH * 0.16f)
         val slotPitchPx = with(density) { (bookH + deckPageSpacing).toPx().coerceAtLeast(1f) }
-        val upperStackStepPx = with(density) { 20.dp.toPx() }
-        val lowerStackStepPx = with(density) { 19.5.dp.toPx() }
-        val lowerStackCurvePx = with(density) { 1.4.dp.toPx() }
-        val swipeArcPx = with(density) { 42.dp.toPx() }
-        val camDistPx = 28f * density.density
+        val bookHPx = with(density) { bookH.toPx().coerceAtLeast(1f) }
+        // Khoảng lộ bậc của các cuốn sách phía sau trong chồng sách dọc nhìn nghiêng ~45° từ trên xuống
+        val upperStackFirstStepPx = with(density) { 30.dp.toPx() }
+        val upperStackNextStepPx = with(density) { 22.dp.toPx() }
+        val lowerStackStepPx = with(density) { 28.dp.toPx() }
+        val lowerStackCurvePx = with(density) { 1.6.dp.toPx() }
+        // Độ nâng vượt đỉnh khi vuốt qua: vượt trọn chiều cao chiếu nghiêng của cuốn kế tiếp mà vẫn nằm gọn trong khung hình
+        val clearPassApexPx = bookHPx * 0.70f
+        val camDistPx = 19f * density.density
 
-        // Tự động lướt dọc mượt qua chồng sách 3D đến cuốn sách khớp từ khóa tìm kiếm
+        // Tự động lướt dọc chậm mượt qua chồng sách 3D đến cuốn sách khớp từ khóa tìm kiếm
         LaunchedEffect(highlightedBookId, searchJumpNonce, books) {
             val targetId = highlightedBookId ?: return@LaunchedEffect
             val targetIndex = books.indexOfFirst { it.id == targetId }
@@ -2332,11 +2337,11 @@ fun LibraryStackedCardDeckView(
             val currentPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
             val rawDistance = abs(targetIndex - currentPos)
 
-            if (rawDistance > 10f) {
+            if (rawDistance > 8f) {
                 val stagingPage = if (targetIndex > pagerState.currentPage) {
-                    (targetIndex - 6).coerceAtLeast(0)
+                    (targetIndex - 5).coerceAtLeast(0)
                 } else {
-                    (targetIndex + 6).coerceAtMost(books.lastIndex)
+                    (targetIndex + 5).coerceAtMost(books.lastIndex)
                 }
                 pagerState.scrollToPage(stagingPage)
             }
@@ -2345,7 +2350,7 @@ fun LibraryStackedCardDeckView(
             val pageDelta = targetIndex - adjustedPos
             val glidePages = abs(pageDelta)
             if (glidePages > 0.01f) {
-                val durationMs = (380 + (glidePages * 85f).toInt()).coerceIn(380, 1020)
+                val durationMs = (560 + (glidePages * 150f).toInt()).coerceIn(560, 1450)
                 pagerState.animateScrollBy(
                     value = pageDelta * stepPx,
                     animationSpec = tween(
@@ -2358,8 +2363,8 @@ fun LibraryStackedCardDeckView(
                 pagerState.animateScrollToPage(
                     page = targetIndex,
                     animationSpec = spring(
-                        dampingRatio = 0.88f,
-                        stiffness = 340f
+                        dampingRatio = 0.92f,
+                        stiffness = 130f
                     )
                 )
             }
@@ -2394,73 +2399,115 @@ fun LibraryStackedCardDeckView(
                     beyondViewportPageCount = 4,
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer { clip = false }
                         .testTag("library_card_deck_pager")
                 ) { page ->
                     val book = books[page]
                     val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                     val rawPagerY = -pageOffset * slotPitchPx
 
-                    // Chiều vuốt tự nhiên:
-                    // Vuốt LÊN -> pageOffset tăng (0 -> +1): cuốn hiện tại lướt LÊN trên rồi thu gọn vào chồng tầng trên,
-                    // còn cuốn tiếp theo (pageOffset: -1 -> 0) di chuyển thẳng TỪ DƯỚI LÊN vào vị trí chính diện.
-                    // Vuốt XUỐNG -> cuốn ở tầng trên lướt xuống chính diện, cuốn hiện tại lùi xuống tầng dưới.
+                    // Chồng sách dọc nhìn nghiêng ~45° từ trên xuống + chuyển động vượt qua trọn vẹn 2 pha:
+                    // - Pha 1 (upDepth: 0 -> 0.58): Cuốn đang vuốt giữ ở TRƯỚC (zIndex cao nhất), trượt lên cao vượt qua
+                    //   trọn đỉnh cuốn sách kế tiếp (không bị nhảy hình / mất nửa cuốn).
+                    // - Pha 2 (upDepth: 0.58 -> 1.0): Sau khi đã vượt qua đỉnh, cuốn sách mới hạ zIndex ra phía SAU
+                    //   và trượt êm vào bậc trên cùng của chồng sách phía sau.
                     val isAboveSlot = pageOffset > 0f
                     val upDepth = pageOffset.coerceAtLeast(0f)
                     val downDepth = (-pageOffset).coerceAtLeast(0f)
+                    val passApex = 0.58f
 
                     val targetDeckY = if (isAboveSlot) {
-                        if (upDepth <= 1f) {
-                            val arc = sin(upDepth * PI).toFloat()
-                            -(arc * swipeArcPx + upDepth * upperStackStepPx)
-                        } else {
-                            val extra = (upDepth - 1f).coerceAtMost(2.5f)
-                            -(upperStackStepPx + extra * (upperStackStepPx * 0.86f))
+                        when {
+                            upDepth <= passApex -> {
+                                val t1 = (upDepth / passApex).coerceIn(0f, 1f)
+                                val easeOut = sin(t1 * PI * 0.5).toFloat()
+                                -(easeOut * clearPassApexPx)
+                            }
+                            upDepth <= 1f -> {
+                                val t2 = ((upDepth - passApex) / (1f - passApex)).coerceIn(0f, 1f)
+                                val smoothStep = (1f - kotlin.math.cos(t2 * PI).toFloat()) * 0.5f
+                                -(clearPassApexPx + (upperStackFirstStepPx - clearPassApexPx) * smoothStep)
+                            }
+                            else -> {
+                                val extra = (upDepth - 1f).coerceAtMost(3.2f)
+                                -(upperStackFirstStepPx + extra * upperStackNextStepPx)
+                            }
                         }
                     } else {
-                        val clampedDown = downDepth.coerceAtMost(3.2f)
+                        val clampedDown = downDepth.coerceAtMost(3.8f)
                         clampedDown * lowerStackStepPx - (clampedDown * clampedDown * lowerStackCurvePx)
                     }
 
                     val bookScale = if (isAboveSlot) {
-                        (1f - upDepth.coerceAtMost(3.2f) * 0.068f).coerceIn(0.76f, 1f)
+                        when {
+                            upDepth <= passApex -> {
+                                val t1 = (upDepth / passApex).coerceIn(0f, 1f)
+                                // Hơi nổi nhẹ lúc bắt đầu nhấc rồi thu gọn dần khi vượt đỉnh
+                                val liftBump = sin(t1 * PI).toFloat() * 0.03f
+                                (1f + liftBump - t1 * 0.09f).coerceIn(0.88f, 1.04f)
+                            }
+                            upDepth <= 1f -> {
+                                val t2 = ((upDepth - passApex) / (1f - passApex)).coerceIn(0f, 1f)
+                                (0.91f - t2 * 0.02f).coerceIn(0.86f, 0.94f)
+                            }
+                            else -> {
+                                val extra = (upDepth - 1f).coerceAtMost(3.2f)
+                                (0.89f - extra * 0.055f).coerceIn(0.70f, 0.90f)
+                            }
+                        }
                     } else {
-                        (1f - downDepth.coerceAtMost(3.2f) * 0.068f).coerceIn(0.76f, 1f)
+                        (1f - downDepth.coerceAtMost(3.8f) * 0.058f).coerceIn(0.74f, 1f)
                     }
 
                     val bookAlpha = if (isAboveSlot) {
-                        (1f - (upDepth - 2.35f).coerceAtLeast(0f) * 0.95f).coerceIn(0f, 1f)
+                        (1f - (upDepth - 2.85f).coerceAtLeast(0f) * 0.9f).coerceIn(0f, 1f)
                     } else {
-                        (1f - (downDepth - 2.35f).coerceAtLeast(0f) * 1.05f).coerceIn(0f, 1f)
+                        (1f - (downDepth - 2.95f).coerceAtLeast(0f) * 0.9f).coerceIn(0f, 1f)
                     }
 
+                    // Góc nghiêng ~45° nhìn từ trên xuống cho toàn bộ chồng sách (đầu sách ngả về sau, chân sách hướng về người đọc)
+                    val baseTiltDeg = 36f
                     val bookRotX = if (isAboveSlot) {
-                        if (upDepth <= 1f) {
-                            -(sin(upDepth * PI).toFloat() * 10f) - upDepth * 2.2f
-                        } else {
-                            -(upDepth.coerceAtMost(3f) * 2.2f)
+                        when {
+                            upDepth <= passApex -> {
+                                val t1 = (upDepth / passApex).coerceIn(0f, 1f)
+                                // Khi bay vượt lên trên, sách ngả thêm nhẹ tạo cảm giác lướt qua đỉnh mượt mà
+                                baseTiltDeg + sin(t1 * PI * 0.5).toFloat() * 12f
+                            }
+                            upDepth <= 1f -> {
+                                val t2 = ((upDepth - passApex) / (1f - passApex)).coerceIn(0f, 1f)
+                                val smoothStep = (1f - kotlin.math.cos(t2 * PI).toFloat()) * 0.5f
+                                (baseTiltDeg + 12f) - smoothStep * 9f
+                            }
+                            else -> {
+                                val extra = (upDepth - 1f).coerceAtMost(3.2f)
+                                (baseTiltDeg + 3f + extra * 2.4f).coerceAtMost(47f)
+                            }
                         }
                     } else {
-                        downDepth.coerceAtMost(3f) * 2.0f
+                        (baseTiltDeg + downDepth.coerceAtMost(3.8f) * 2.4f).coerceAtMost(46f)
                     }
 
-                    // Nghiêng nhẹ trục Y (-5.5°) để lộ rõ đồng thời gáy cong trái & độ dày khối trang giấy 3D bên phải
+                    // Nghiêng nhẹ trục Y (-6°) để lộ rõ đồng thời gáy cong trái & độ dày khối trang giấy 3D bên phải
                     val bookRotY = if (abs(pageOffset) < 1f) {
-                        -5.5f * (1f - abs(pageOffset) * 0.35f)
+                        -6.0f * (1f - abs(pageOffset) * 0.25f)
                     } else {
-                        -3.6f
+                        -4.5f
                     }
 
+                    // Z-index chỉ đổi ra phía sau ĐÚNG TẠI ĐỈNH (passApex = 0.58) sau khi đã bay vượt qua cuốn kế tiếp
                     val bookZIndex = when {
                         !isAboveSlot -> 50f - downDepth
-                        upDepth < 0.5f -> 52f - upDepth
-                        else -> 48.4f - upDepth
+                        upDepth < passApex -> 60f - upDepth
+                        else -> 46f - upDepth
                     }
 
                     val shadeAlpha = when {
-                        !isAboveSlot -> (downDepth * (if (isDark) 0.16f else 0.10f)).coerceIn(0f, 0.36f)
-                        upDepth < 0.5f -> 0f
-                        else -> ((((upDepth - 0.5f) * 2f).coerceIn(0f, 1f) + (upDepth - 1f).coerceAtLeast(0f) * 0.45f) *
-                            (if (isDark) 0.20f else 0.12f)).coerceIn(0f, 0.38f)
+                        !isAboveSlot -> (downDepth * (if (isDark) 0.14f else 0.085f)).coerceIn(0f, 0.34f)
+                        upDepth < passApex -> 0f
+                        else -> ((((upDepth - passApex) / (1f - passApex)).coerceIn(0f, 1f) * 0.7f +
+                            (upDepth - 1f).coerceAtLeast(0f) * 0.4f) *
+                            (if (isDark) 0.18f else 0.11f)).coerceIn(0f, 0.36f)
                     }
 
                     val isSelected = book.id in selectedBookIds
@@ -2520,7 +2567,7 @@ fun LibraryStackedCardDeckView(
                                 ink = ink,
                                 isDark = isDark,
                                 shadeAlpha = shadeAlpha,
-                                shadowIntensity = (1f - abs(pageOffset).coerceAtMost(2.5f) * 0.24f).coerceIn(0.22f, 1f),
+                                shadowIntensity = (1f - abs(pageOffset).coerceAtMost(2.5f) * 0.22f).coerceIn(0.24f, 1f),
                                 isSelected = isSelected,
                                 isMultiSelectMode = isMultiSelectMode,
                                 isActiveSearchMatch = isActiveSearchMatch && abs(pageOffset) < 0.45f,
@@ -2534,7 +2581,7 @@ fun LibraryStackedCardDeckView(
                                         rotationX = bookRotX
                                         rotationY = bookRotY
                                         cameraDistance = camDistPx
-                                        transformOrigin = TransformOrigin(0.5f, 0.45f)
+                                        transformOrigin = TransformOrigin(0.5f, 0.52f)
                                     }
                                     .combinedClickable(
                                         onClick = {
@@ -2546,8 +2593,8 @@ fun LibraryStackedCardDeckView(
                                                     pagerState.animateScrollToPage(
                                                         page = page,
                                                         animationSpec = spring(
-                                                            dampingRatio = 0.85f,
-                                                            stiffness = 320f
+                                                            dampingRatio = 0.92f,
+                                                            stiffness = 130f
                                                         )
                                                     )
                                                 }
@@ -2557,7 +2604,13 @@ fun LibraryStackedCardDeckView(
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             if (page != pagerState.currentPage) {
                                                 scope.launch {
-                                                    pagerState.animateScrollToPage(page)
+                                                    pagerState.animateScrollToPage(
+                                                        page = page,
+                                                        animationSpec = spring(
+                                                            dampingRatio = 0.92f,
+                                                            stiffness = 130f
+                                                        )
+                                                    )
                                                 }
                                             }
                                             menuTargetBook = book

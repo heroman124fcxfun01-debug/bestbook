@@ -17,26 +17,40 @@ data class AdCleanResult(
 object AdCleaner {
 
     private val promoLinePatterns: List<Regex> = listOf(
-        Regex("""tải\s+ebook\s+miễn\s+phí\s+tại.*""", setOf(RegexOption.IGNORE_CASE)),
-        Regex("""đọc\s+truyện\s+(?:nhanh\s+nhất|miễn\s+phí|online|full|mới\s+nhất)\s+tại.*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""tải\s+(?:ebook|sách|truyện)(?:\s+miễn\s+phí|\s+online|\s+full)?\s+tại.*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""đọc\s+(?:sách|truyện|ebook)(?:\s+(?:nhanh\s+nhất|miễn\s+phí|online|full|mới\s+nhất|hay(?:\s+nhất)?|chữ))*\s+tại.*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""đọc\s+(?:sách|truyện|ebook)\s+online\b.*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""chúc\s+(?:các\s+)?bạn\s+đọc\s+(?:truyện|sách)\s+vui\s+vẻ[!.\s]*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""nguồn\s*(?:sưu\s+tầm|ebook|sách|truyện)?\s*[:：\-–—].*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""nguồn\s+sưu\s+tầm.*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""bản\s+quyền\s+thuộc\s+về.*""", setOf(RegexOption.IGNORE_CASE)),
-        Regex("""theo\s+dõi\s+(?:fanpage|trang|kênh|facebook|group).*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""theo\s+dõi\s+(?:fanpage|trang|kênh|facebook|group|nhóm|zalo|telegram).*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""ủng\s+hộ\s+(?:nhóm\s+dịch|tác\s+giả|editor|converter|team).*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""mọi\s+chi\s+tiết\s+xin\s+liên\s+hệ.*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""truy\s+cập\s+(?:website|web|trang\s+chủ|link).*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""cảm\s+ơn\s+(?:các\s+)?bạn\s+đã\s+(?:tải|đọc|ủng\s+hộ).*""", setOf(RegexOption.IGNORE_CASE)),
-        Regex("""ebook\s+(?:được\s+)?(?:chia\s+sẻ|tổng\s+hợp|thực\s+hiện|làm)\s+(?:miễn\s+phí|bởi|tại).*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""ebook\s+(?:được\s+)?(?:chia\s+sẻ|tổng\s+hợp|thực\s+hiện|làm|tạo|miễn\s+phí)\s+(?:miễn\s+phí|bởi|tại|từ).*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""(?:like|share|đánh\s+giá|vote|bình\s+luận)\s+để\s+ủng\s+hộ.*""", setOf(RegexOption.IGNORE_CASE)),
-        Regex("""(?:nhóm\s+dịch|converter|editor|biên\s+tập)\s*[:：]\s*.*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""(?:nhóm\s+dịch|converter|editor|biên\s+tập|chia\s+sẻ\s+bởi|thực\s+hiện\s+ebook|tạo\s+ebook)\s*[:：]\s*.*""", setOf(RegexOption.IGNORE_CASE)),
         Regex("""được\s+tải\s+(?:về\s+)?từ\s+(?:website|trang|web).*""", setOf(RegexOption.IGNORE_CASE)),
-        Regex("""vui\s+lòng\s+không\s+reup.*""", setOf(RegexOption.IGNORE_CASE))
+        Regex("""vui\s+lòng\s+không\s+reup.*""", setOf(RegexOption.IGNORE_CASE)),
+        // Địa chỉ rác & chữ ký nguồn ebook phổ biến: DVT Book, DTV Ebook, From HH Books, Nhà Sách Miễn Phí...
+        Regex("""(?:from\s+)?(?:hh\s*[-_.]?\s*books?|dvt\s*[-_.]?\s*e?books?|dtv\s*[-_.]?\s*e?books?)(?:\.[a-z]{2,6})?.*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""(?:shared|created|converted|compiled|made|powered)\s+by\s+.*""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""from\s+[a-z0-9._\- ]{2,36}\s*books?(?:\.[a-z]{2,6})?\s*[!.\s]*$""", setOf(RegexOption.IGNORE_CASE)),
+        Regex("""(?:nhà\s+sách\s+miễn\s+phí|thư\s+viện\s+(?:sách|ebook)\s+miễn\s+phí|kho\s+ebook\s+miễn\s+phí|tủ\s+sách\s+online).*""", setOf(RegexOption.IGNORE_CASE))
     )
 
     // Inline spam tail or bracketed spam injected inside an otherwise real paragraph
     private val inlinePromoPatterns: List<Regex> = listOf(
-        Regex("""(?:\s*[\[(]?\s*(?:tải\s+ebook\s+miễn\s+phí\s+tại|đọc\s+truyện\s+(?:nhanh\s+nhất|online|miễn\s+phí)\s+tại|nguồn\s+sưu\s+tầm|theo\s+dõi\s+fanpage|ủng\s+hộ\s+nhóm\s+dịch|mọi\s+chi\s+tiết\s+xin\s+liên\s+hệ|bản\s+quyền\s+thuộc\s+về)[^\]\)\n]*[\]\)]?)""", setOf(RegexOption.IGNORE_CASE)),
+        Regex(
+            """(?:\s*[\[(【（]?\s*(?:tải\s+(?:ebook|sách|truyện)(?:\s+miễn\s+phí|\s+online)?\s+tại|đọc\s+(?:sách|truyện|ebook)(?:\s+(?:nhanh\s+nhất|online|miễn\s+phí|full|hay|chữ))*\s+tại|nguồn\s+sưu\s+tầm|theo\s+dõi\s+fanpage|ủng\s+hộ\s+nhóm\s+dịch|mọi\s+chi\s+tiết\s+xin\s+liên\s+hệ|bản\s+quyền\s+thuộc\s+về|from\s+hh\s*[-_.]?\s*books?|from\s+d[vt]{2}\s*[-_.]?\s*e?books?)[^\]\)】）\n]*[\]\)】）]?)""",
+            setOf(RegexOption.IGNORE_CASE)
+        ),
+        Regex(
+            """(?:\s*[-–—|•·/]*\s*[\[(【（]?\s*(?:from\s+)?(?:hh\s*[-_.]?\s*books?|dvt\s*[-_.]?\s*e?books?|dtv\s*[-_.]?\s*e?books?)(?:\.[a-z]{2,6})?\s*[\]\)】）]?)""",
+            setOf(RegexOption.IGNORE_CASE)
+        ),
         Regex("""\s*chúc\s+(?:các\s+)?bạn\s+đọc\s+(?:truyện|sách)\s+vui\s+vẻ[!.\s]*$""", setOf(RegexOption.IGNORE_CASE))
     )
 
@@ -53,7 +67,7 @@ object AdCleaner {
 
     // Ad / banner class, id, or image src/alt keywords
     private val adTokenRegex = Regex(
-        """(?i)(?:^|[-_\s/])(ad|ads|advert|advertisement|banner|promo|promotion|sponsor|sponsored|quangcao|quang-cao|qc|watermark|donate|fanpage|footer-ad|header-ad|truyenfull|dtv-ebook|nhasachmienphi|sstruyen|tangthuvien|wattpad-logo)(?:$|[-_\s/.0-9])"""
+        """(?i)(?:^|[-_\s/])(ad|ads|advert|advertisement|banner|promo|promotion|sponsor|sponsored|quangcao|quang-cao|qc|watermark|donate|fanpage|footer-ad|header-ad|truyenfull|dtv-ebook|dtvbook|dvt-ebook|dvtbook|hhbooks|hh-books|nhasachmienphi|sstruyen|tangthuvien|wattpad-logo|sachvui|isach|tve-4u)(?:$|[-_\s/.0-9])"""
     )
 
     fun cleanDocument(doc: Document): AdCleanResult {
@@ -82,7 +96,7 @@ object AdCleaner {
         }
 
         // 3. Scan text-bearing blocks for promotional spam lines and meaningless decorative separators
-        val textBlocks = body.select("p, div, span, li, blockquote, h4, h5, h6").toList()
+        val textBlocks = body.select("p, div, span, li, blockquote, h1, h2, h3, h4, h5, h6").toList()
         for (el in textBlocks) {
             if (el.parent() == null) continue
             // Only process leaf-level containers (avoid removing a whole chapter wrapper <div>)
@@ -104,7 +118,7 @@ object AdCleaner {
                 continue
             }
 
-            // Strip inline spam appended inside a valid story paragraph
+            // Strip inline spam appended inside a valid story paragraph or chapter heading
             val stripped = stripInlineSpam(text)
             if (stripped != text) {
                 if (stripped.isBlank()) {
@@ -149,9 +163,15 @@ object AdCleaner {
         return decorativeLineRegex.matches(text)
     }
 
+    private val chapterHeadingPrefixRegex = Regex(
+        """(?iu)^\s*(?:chương|hồi|quyển|phần|tập|chapter|chap|part|book)\s*[\dIVXLCDM]+"""
+    )
+
     internal fun isPureSpamParagraph(text: String): Boolean {
         // Real literary paragraphs are typically longer; spam notices are usually <= 240 chars
         if (text.length > 260) return false
+        // Không bao giờ xóa cả dòng tiêu đề chương nếu dính đuôi quảng cáo — để stripInlineSpam cắt phần đuôi rác
+        if (chapterHeadingPrefixRegex.containsMatchIn(text)) return false
         return promoLinePatterns.any { pattern ->
             val match = pattern.find(text) ?: return@any false
             // If matched spam occupies >= 55% of the paragraph, the whole paragraph is junk

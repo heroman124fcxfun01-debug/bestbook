@@ -224,6 +224,7 @@ import com.example.ui.components.PronunciationDictionarySheetContent
 import com.example.ui.components.ReaderAudioSettingsSheetContent
 import com.example.ui.components.ReaderGlassInnerButton
 import com.example.ui.components.ReaderInBookSearchOverlay
+import com.example.ui.components.ReaderLiquidPageScrubberPill
 import com.example.ui.components.ReaderQuickTranslatePopover
 import com.example.ui.components.ReaderTranslucentGlassPillContainer
 import com.example.ui.components.ReaderWaterDropletButton
@@ -446,6 +447,11 @@ fun BookReaderScreen(
     var showAudioSettingsSheet by remember { mutableStateOf(false) }
     var showPronunciationSheet by remember { mutableStateOf(false) }
     var showPillVoicePickerSheet by remember { mutableStateOf(false) }
+    var chapterScrubberTotalPages by remember(readerState.chapterLoadNonce) { mutableIntStateOf(1) }
+    var chapterScrubberCurrentPage by remember(readerState.chapterLoadNonce) { mutableIntStateOf(0) }
+    var chapterScrubberJumpAction by remember(readerState.chapterLoadNonce) {
+        mutableStateOf<((Int) -> Unit)?>(null)
+    }
 
     val allPronunciationRules by PronunciationDictionaryManager.rulesFlow.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
@@ -770,6 +776,45 @@ fun BookReaderScreen(
                     currentTrackedParagraphIndex = paraIdx
                     onSaveProgress(readerState.currentChapterIndex, paraIdx)
                 }
+            }
+    }
+
+    // Đồng bộ thanh viên thuốc tời nhanh nhiều trang trong 1 chương khi đọc ở chế độ cuộn dọc
+    LaunchedEffect(
+        listState,
+        readerState.paragraphs.size,
+        readerState.chapterLoadNonce,
+        readerPrefs.scrollDirection
+    ) {
+        if (readerPrefs.scrollDirection != ReaderScrollDirection.VERTICAL) return@LaunchedEffect
+        val totalParas = readerState.paragraphs.size
+        val parasPerVirtualPage = 4
+        val virtualPages = if (totalParas <= 1) {
+            1
+        } else {
+            ((totalParas + parasPerVirtualPage - 1) / parasPerVirtualPage).coerceAtLeast(1)
+        }
+        chapterScrubberTotalPages = virtualPages
+        chapterScrubberJumpAction = { targetVirtualPage ->
+            val maxVirtualIdx = (virtualPages - 1).coerceAtLeast(0)
+            val clampedPage = targetVirtualPage.coerceIn(0, maxVirtualIdx)
+            val targetPara = if (clampedPage >= maxVirtualIdx) {
+                (totalParas - 1).coerceAtLeast(0)
+            } else {
+                (clampedPage * parasPerVirtualPage).coerceIn(0, (totalParas - 1).coerceAtLeast(0))
+            }
+            currentTrackedParagraphIndex = targetPara
+            chapterScrubberCurrentPage = clampedPage
+            coroutineScope.launch {
+                runCatching { listState.scrollToItem(1 + targetPara) }
+            }
+        }
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { firstIdx ->
+                val paraIdx = (firstIdx - 1).coerceIn(0, (totalParas - 1).coerceAtLeast(0))
+                val vPage = (paraIdx / parasPerVirtualPage).coerceIn(0, (virtualPages - 1).coerceAtLeast(0))
+                chapterScrubberCurrentPage = vPage
             }
     }
 
@@ -1461,6 +1506,28 @@ fun BookReaderScreen(
                         val useRealBook3DEngine = readerPrefs.horizontalPageEffect == HorizontalPageEffect.PAGE_CURL
                         val book3DController = remember(readerState.chapterLoadNonce) {
                             RealBook3DPageTurnController()
+                        }
+
+                        // Đồng bộ thanh viên thuốc tời nhanh nhiều trang trong 1 chương (chế độ lật ngang & lật 3D)
+                        LaunchedEffect(pages, safePageIndex, readerState.chapterLoadNonce, useRealBook3DEngine) {
+                            val total = pages.size.coerceAtLeast(1)
+                            chapterScrubberTotalPages = total
+                            chapterScrubberCurrentPage = safePageIndex.coerceIn(0, total - 1)
+                            chapterScrubberJumpAction = { destPage ->
+                                val maxIdx = (pages.size - 1).coerceAtLeast(0)
+                                val clamped = destPage.coerceIn(0, maxIdx)
+                                if (targetPageIndex != clamped) {
+                                    targetPageIndex = clamped
+                                    updateReadingAnchorFromPage(clamped)
+                                    if (useRealBook3DEngine) {
+                                        coroutineScope.launch {
+                                            runCatching { pagerState.scrollToPage(clamped) }
+                                        }
+                                    } else {
+                                        animateToTargetPage(clamped, immediate = true)
+                                    }
+                                }
+                            }
                         }
 
                         // Giữ đúng vị trí đoạn/từ đang đọc khi đổi chương, cỡ chữ, lề, giãn dòng hoặc font chữ
@@ -2395,6 +2462,39 @@ fun BookReaderScreen(
                     )
                 }
             }
+        }
+
+        // 2b-center. Giữa phía dưới màn hình (ngang hàng & cao đúng bằng icon Cài đặt 48.dp):
+        // Thanh viên thuốc tời nhanh nhiều trang trong 1 chương với nút kéo giọt nước lỏng (ấn giữ mới kéo được)
+        AnimatedVisibility(
+            visible = (isControlsVisible || showAppearancePopover) && !readerState.isLoadingChapter,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
+            ) + fadeIn(tween(170)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(160)
+            ) + fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 68.dp, end = 68.dp, bottom = sideControlsBottomPadding)
+        ) {
+            ReaderLiquidPageScrubberPill(
+                currentPage = chapterScrubberCurrentPage,
+                totalPages = chapterScrubberTotalPages,
+                isDarkReaderPaper = isDarkReaderPaper,
+                height = compactDropletSize,
+                accentColor = IosOrange,
+                onScrubToPage = { targetPage ->
+                    chapterScrubberJumpAction?.invoke(targetPage)
+                },
+                onScrubFinished = {
+                    val paraToSave = currentVisibleParagraphIndex()
+                    onSaveProgress(readerState.currentChapterIndex, paraToSave)
+                }
+            )
         }
 
         // 2c-top. Góc trên bên trái: Icon Dịch sách (Liquid Glass giọt nước bẹt khi bấm)

@@ -446,6 +446,18 @@ object WdeScraperEngine {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            // Kích hoạt GPU Hardware Layer + ưu tiên tiến trình Renderer để cuộn web mượt 60–120fps
+            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+            overScrollMode = android.view.View.OVER_SCROLL_NEVER
+            isHorizontalScrollBarEnabled = false
+            isScrollbarFadingEnabled = true
+            setBackgroundColor(
+                if (_state.value.webReaderEnabled) android.graphics.Color.TRANSPARENT
+                else android.graphics.Color.WHITE
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -498,24 +510,34 @@ object WdeScraperEngine {
             cookieManager.setAcceptThirdPartyCookies(this, true)
 
             webChromeClient = object : WebChromeClient() {
+                private var lastEmittedProgress = -1
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     val clamped = newProgress.coerceIn(0, 100)
+                    val isTerminal = clamped == 0 || clamped == 100
+                    val shouldEmitActive = tabId == activeTabId &&
+                        (isTerminal || kotlin.math.abs(clamped - lastEmittedProgress) >= 10)
+                    if (!isTerminal && !shouldEmitActive) {
+                        return
+                    }
+                    lastEmittedProgress = clamped
+                    val wasLoading = tabMeta[tabId]?.isLoading
                     updateTabMetadata(tabId) { tab ->
                         tab.copy(
                             loadProgress = clamped,
                             isLoading = clamped < 100
                         )
                     }
-                    _state.update { state ->
-                        if (tabId == activeTabId) {
+                    val loadingFlipped = wasLoading != (clamped < 100)
+                    if (shouldEmitActive) {
+                        _state.update { state ->
                             state.copy(
                                 loadProgress = clamped,
                                 isPageLoading = clamped < 100,
-                                tabs = tabMeta.values.toList()
+                                tabs = if (loadingFlipped || isTerminal) tabMeta.values.toList() else state.tabs
                             )
-                        } else {
-                            state.copy(tabs = tabMeta.values.toList())
                         }
+                    } else if (loadingFlipped) {
+                        _state.update { state -> state.copy(tabs = tabMeta.values.toList()) }
                     }
                 }
 
@@ -945,17 +967,22 @@ object WdeScraperEngine {
     fun attachWebView(context: Context, container: FrameLayout) {
         val wv = obtainWebView(context)
         val currentParent = wv.parent as? ViewGroup
-        if (currentParent !== container || container.childCount != 1 || container.getChildAt(0) !== wv) {
-            currentParent?.removeView(wv)
-            container.removeAllViews()
-            container.addView(
-                wv,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
+        if (currentParent === container && container.childCount == 1 && container.getChildAt(0) === wv) {
+            return
         }
+        currentParent?.removeView(wv)
+        container.removeAllViews()
+        container.addView(
+            wv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        wv.setBackgroundColor(
+            if (_state.value.webReaderEnabled) android.graphics.Color.TRANSPARENT
+            else android.graphics.Color.WHITE
+        )
         wv.onResume()
         wv.resumeTimers()
     }
@@ -1078,6 +1105,13 @@ object WdeScraperEngine {
     /**
      * Bật hoặc tắt Chế độ Đọc Sách trực tiếp trên trang web đang mở trong WebView.
      */
+    fun isActiveWebReaderDarkPaper(): Boolean {
+        if (!_state.value.webReaderEnabled) return false
+        val cfg = activeWebReaderConfig
+        return cfg.paperTheme.isDarkPaper ||
+            (cfg.paperTheme == com.example.data.ReaderPaperTheme.CUSTOM_IMAGE && cfg.customPaperBgOverlayDark)
+    }
+
     fun setWebReaderEnabled(
         context: Context,
         enabled: Boolean,
@@ -1097,7 +1131,13 @@ object WdeScraperEngine {
         } else {
             WdeWebReaderStyleHelper.REMOVE_READER_MODE_JS
         }
-        wv.post { wv.evaluateJavascript(script, null) }
+        wv.post {
+            wv.setBackgroundColor(
+                if (enabled) android.graphics.Color.TRANSPARENT
+                else android.graphics.Color.WHITE
+            )
+            wv.evaluateJavascript(script, null)
+        }
     }
 
     /**
@@ -1118,7 +1158,10 @@ object WdeScraperEngine {
         if (!isEnabled) return
         val wv = webView ?: return
         val script = WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig)
-        wv.post { wv.evaluateJavascript(script, null) }
+        wv.post {
+            wv.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            wv.evaluateJavascript(script, null)
+        }
     }
 
     /**

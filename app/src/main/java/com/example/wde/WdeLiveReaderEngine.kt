@@ -1400,7 +1400,10 @@ object WdeLiveReaderEngine {
         runCatching {
             val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            canvas.drawColor(Color.WHITE)
+            canvas.drawColor(
+                if (WdeScraperEngine.isActiveWebReaderDarkPaper()) Color.rgb(20, 20, 22)
+                else Color.WHITE
+            )
             canvas.scale(scale, scale)
             canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat() - cropTop)
             webView.draw(canvas)

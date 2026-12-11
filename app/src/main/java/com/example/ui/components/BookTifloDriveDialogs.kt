@@ -119,7 +119,7 @@ fun BookTifloDriveCloudCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Cloud,
-                        contentDescription = "Google Drive BookTiflo",
+                        contentDescription = "Google Drive BOOK TIFLO",
                         tint = Color(0xFF1A73E8),
                         modifier = Modifier.size(22.dp)
                     )
@@ -127,7 +127,7 @@ fun BookTifloDriveCloudCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Đồng bộ Google Drive (BookTiflo)",
+                        text = "Đồng bộ Google Drive (BOOK TIFLO)",
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface

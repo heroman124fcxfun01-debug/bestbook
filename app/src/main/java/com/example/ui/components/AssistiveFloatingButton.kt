@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntOffsetAsState
@@ -10,6 +12,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,9 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -61,10 +64,10 @@ import kotlin.math.roundToInt
 /**
  * Nút nổi điều khiển kiểu AssistiveTouch (Liquid Glass — Kính lỏng mờ):
  * - Kích thước tròn `46.dp`, nằm trên lớp cao nhất (`zIndex = 100f`).
- * - Hỗ trợ kéo thả tự do (`detectDragGestures`) có giới hạn trong khung màn hình an toàn.
- * - Tự động hút nam châm (`animateIntOffsetAsState`) sát mép trái hoặc mép phải gần nhất (cách mép `12.dp`).
- * - Tự động làm mờ thông minh sau 2.5 giây không tương tác (`dimmedAlpha = 0.62f`), đủ đậm rõ trên mọi nền sáng/tối; chạm hoặc kéo lập tức sáng rõ (`alpha = 1.0f`).
- * - Bấm 1 lần (`onClick`) để bật/tắt toàn bộ các icon chức năng mà không xung đột với Auto Click.
+ * - Tối ưu đọc state trễ trong `.offset { }` và `.graphicsLayer { }` để kéo thả & bung menu
+ *   chạy hoàn toàn trên RenderThread (không recompose mỗi frame, đạt 60–120fps mượt mà).
+ * - Tự động hút nam châm sát mép trái hoặc mép phải gần nhất (cách mép `12.dp`).
+ * - Tự động làm mờ thông minh sau 2.5 giây không tương tác (`dimmedAlpha = 0.62f`).
  */
 @Composable
 fun AssistiveFloatingButton(
@@ -109,8 +112,10 @@ fun AssistiveFloatingButton(
         var initialized by remember { mutableStateOf(false) }
         var snappedToRight by remember { mutableStateOf(true) }
         var isDragging by remember { mutableStateOf(false) }
-        var dragX by remember { mutableFloatStateOf(rightSnapX) }
-        var dragY by remember { mutableFloatStateOf((containerHeightPx * initialVerticalFraction).coerceIn(minY, maxY)) }
+        val dragXState = remember { mutableFloatStateOf(rightSnapX) }
+        val dragYState = remember {
+            mutableFloatStateOf((containerHeightPx * initialVerticalFraction).coerceIn(minY, maxY))
+        }
         var settledX by remember { mutableFloatStateOf(rightSnapX) }
         var settledY by remember { mutableFloatStateOf((containerHeightPx * initialVerticalFraction).coerceIn(minY, maxY)) }
 
@@ -120,8 +125,8 @@ fun AssistiveFloatingButton(
                 val initY = (containerHeightPx * initialVerticalFraction).coerceIn(minY, maxY)
                 settledX = rightSnapX
                 settledY = initY
-                dragX = rightSnapX
-                dragY = initY
+                dragXState.floatValue = rightSnapX
+                dragYState.floatValue = initY
                 snappedToRight = true
                 initialized = true
             } else if (!isDragging) {
@@ -129,8 +134,8 @@ fun AssistiveFloatingButton(
                 val clampedY = settledY.coerceIn(minY, maxY)
                 settledX = targetX
                 settledY = clampedY
-                dragX = targetX
-                dragY = clampedY
+                dragXState.floatValue = targetX
+                dragYState.floatValue = clampedY
             }
         }
 
@@ -156,45 +161,42 @@ fun AssistiveFloatingButton(
             }
         }
 
-        val animatedAlpha by animateFloatAsState(
+        // Đọc State trễ bên trong graphicsLayer / offset để tránh recompose toàn bộ cây UI mỗi khung hình
+        val animatedAlphaState = animateFloatAsState(
             targetValue = if (isDimmed && !isControlsVisible && !isDragging && !isPressed) dimmedAlpha else 1.0f,
-            animationSpec = tween(durationMillis = if (isDimmed) 380 else 110),
+            animationSpec = tween(durationMillis = if (isDimmed) 340 else 100),
             label = "assistive_touch_alpha"
         )
 
-        val animatedScale by animateFloatAsState(
+        val animatedScaleState = animateFloatAsState(
             targetValue = when {
                 isDragging -> 1.08f
                 isPressed -> 0.93f
                 else -> 1.0f
             },
             animationSpec = spring(
-                dampingRatio = 0.68f,
+                dampingRatio = 0.72f,
                 stiffness = Spring.StiffnessMedium
             ),
             label = "assistive_touch_scale"
         )
 
-        val animatedSnappedOffset by animateIntOffsetAsState(
+        val animatedSnappedOffsetState = animateIntOffsetAsState(
             targetValue = IntOffset(settledX.roundToInt(), settledY.roundToInt()),
             animationSpec = spring(
-                dampingRatio = 0.76f,
-                stiffness = Spring.StiffnessMediumLow
+                dampingRatio = 0.80f,
+                stiffness = Spring.StiffnessMedium
             ),
             label = "assistive_touch_snap_offset"
         )
 
-        val displayOffset = if (isDragging) {
-            IntOffset(dragX.roundToInt(), dragY.roundToInt())
-        } else {
-            animatedSnappedOffset
-        }
-
+        // Neo vị trí menu theo settledY (cố định khi đã đậu mép) -> tuyệt đối không relayout menu trong lúc kéo/hút mép
         val topMenuSafePx = statusBarTopPx + with(density) { topMenuClearance.toPx() }
         val bottomMenuSafePx = containerHeightPx - navBarBottomPx - edgeMarginPx
         val menuGapPx = with(density) { 8.dp.toPx() }
-        val spaceAbovePx = (displayOffset.y - topMenuSafePx - menuGapPx).coerceAtLeast(0f)
-        val spaceBelowPx = (bottomMenuSafePx - (displayOffset.y + buttonSizePx) - menuGapPx).coerceAtLeast(0f)
+        val anchorY = settledY
+        val spaceAbovePx = (anchorY - topMenuSafePx - menuGapPx).coerceAtLeast(0f)
+        val spaceBelowPx = (bottomMenuSafePx - (anchorY + buttonSizePx) - menuGapPx).coerceAtLeast(0f)
         val expandUpward = spaceAbovePx >= spaceBelowPx
         val maxMenuHeightDp = with(density) {
             (if (expandUpward) spaceAbovePx else spaceBelowPx).coerceAtLeast(120f).toDp()
@@ -208,10 +210,10 @@ fun AssistiveFloatingButton(
                 else -> Alignment.TopStart
             }
             val bottomPadDp = with(density) {
-                (containerHeightPx - displayOffset.y + menuGapPx).coerceAtLeast(0f).toDp()
+                (containerHeightPx - anchorY + menuGapPx).coerceAtLeast(0f).toDp()
             }
             val topPadDp = with(density) {
-                (displayOffset.y + buttonSizePx + menuGapPx).coerceAtLeast(0f).toDp()
+                (anchorY + buttonSizePx + menuGapPx).coerceAtLeast(0f).toDp()
             }
             val menuModifier = Modifier
                 .align(menuAlign)
@@ -221,50 +223,72 @@ fun AssistiveFloatingButton(
                     top = if (!expandUpward) topPadDp else 0.dp,
                     bottom = if (expandUpward) bottomPadDp else 0.dp
                 )
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
 
             AnimatedVisibility(
                 visible = isControlsVisible && !isDragging,
-                enter = fadeIn(tween(150)) + scaleIn(
-                    initialScale = 0.72f,
-                    transformOrigin = TransformOrigin(
-                        pivotFractionX = if (snappedToRight) 0.90f else 0.10f,
-                        pivotFractionY = if (expandUpward) 1f else 0f
+                enter = fadeIn(tween(145, easing = FastOutSlowInEasing)) +
+                    slideInVertically(
+                        initialOffsetY = { if (expandUpward) (it * 0.14f).roundToInt() else -(it * 0.14f).roundToInt() },
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = 560f
+                        )
+                    ) +
+                    scaleIn(
+                        initialScale = 0.86f,
+                        transformOrigin = TransformOrigin(
+                            pivotFractionX = if (snappedToRight) 0.92f else 0.08f,
+                            pivotFractionY = if (expandUpward) 1f else 0f
+                        ),
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = 560f
+                        )
                     ),
-                    animationSpec = spring(
-                        dampingRatio = 0.74f,
-                        stiffness = Spring.StiffnessMedium
-                    )
-                ),
-                exit = fadeOut(tween(120)) + scaleOut(
-                    targetScale = 0.76f,
-                    transformOrigin = TransformOrigin(
-                        pivotFractionX = if (snappedToRight) 0.90f else 0.10f,
-                        pivotFractionY = if (expandUpward) 1f else 0f
+                exit = fadeOut(tween(115, easing = FastOutLinearInEasing)) +
+                    slideOutVertically(
+                        targetOffsetY = { if (expandUpward) (it * 0.10f).roundToInt() else -(it * 0.10f).roundToInt() },
+                        animationSpec = tween(115, easing = FastOutLinearInEasing)
+                    ) +
+                    scaleOut(
+                        targetScale = 0.88f,
+                        transformOrigin = TransformOrigin(
+                            pivotFractionX = if (snappedToRight) 0.92f else 0.08f,
+                            pivotFractionY = if (expandUpward) 1f else 0f
+                        ),
+                        animationSpec = tween(115, easing = FastOutLinearInEasing)
                     ),
-                    animationSpec = tween(120)
-                ),
                 modifier = menuModifier
             ) {
                 expandedMenuContent(snappedToRight, expandUpward, maxMenuHeightDp)
             }
         }
 
+        val restingElevationPx = with(density) { 8.dp.toPx() }
+        val draggingElevationPx = with(density) { 12.dp.toPx() }
+
         Box(
             modifier = Modifier
-                .offset { displayOffset }
+                .offset {
+                    if (isDragging) {
+                        IntOffset(dragXState.floatValue.roundToInt(), dragYState.floatValue.roundToInt())
+                    } else {
+                        animatedSnappedOffsetState.value
+                    }
+                }
                 .size(buttonSize)
                 .graphicsLayer {
-                    scaleX = animatedScale
-                    scaleY = animatedScale
+                    val s = animatedScaleState.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = animatedAlphaState.value
+                    shadowElevation = if (isDragging) draggingElevationPx else restingElevationPx
+                    shape = CircleShape
+                    clip = true
                 }
-                .alpha(animatedAlpha)
-                .shadow(
-                    elevation = if (isDragging) 14.dp else 9.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.34f),
-                    spotColor = Color.Black.copy(alpha = 0.40f)
-                )
-                .clip(CircleShape)
                 .semantics {
                     contentDescription = if (isControlsVisible) {
                         "Ẩn các nút điều khiển"
@@ -276,33 +300,33 @@ fun AssistiveFloatingButton(
                     detectDragGestures(
                         onDragStart = {
                             isDragging = true
-                            dragX = settledX
-                            dragY = settledY
+                            dragXState.floatValue = settledX
+                            dragYState.floatValue = settledY
                             wakeButton()
                             currentOnDragStart()
                         },
                         onDragEnd = {
-                            val centerX = dragX + buttonSizePx / 2f
+                            val centerX = dragXState.floatValue + buttonSizePx / 2f
                             val snapRight = centerX >= containerWidthPx / 2f
                             snappedToRight = snapRight
                             settledX = if (snapRight) rightSnapX else leftSnapX
-                            settledY = dragY.coerceIn(minY, maxY)
+                            settledY = dragYState.floatValue.coerceIn(minY, maxY)
                             isDragging = false
                             wakeButton()
                         },
                         onDragCancel = {
-                            val centerX = dragX + buttonSizePx / 2f
+                            val centerX = dragXState.floatValue + buttonSizePx / 2f
                             val snapRight = centerX >= containerWidthPx / 2f
                             snappedToRight = snapRight
                             settledX = if (snapRight) rightSnapX else leftSnapX
-                            settledY = dragY.coerceIn(minY, maxY)
+                            settledY = dragYState.floatValue.coerceIn(minY, maxY)
                             isDragging = false
                             wakeButton()
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            dragX = (dragX + dragAmount.x).coerceIn(0f, maxDragX)
-                            dragY = (dragY + dragAmount.y).coerceIn(minY, maxY)
+                            dragXState.floatValue = (dragXState.floatValue + dragAmount.x).coerceIn(0f, maxDragX)
+                            dragYState.floatValue = (dragYState.floatValue + dragAmount.y).coerceIn(minY, maxY)
                         }
                     )
                 }

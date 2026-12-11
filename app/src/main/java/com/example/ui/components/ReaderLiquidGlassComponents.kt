@@ -1,21 +1,44 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,12 +48,28 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Nút tròn trong suốt kiểu giọt nước nổi khối (Liquid Water-Droplet Button) dành riêng cho giao diện đọc sách:
@@ -556,3 +595,517 @@ fun ReaderGlassInnerButton(
         content()
     }
 }
+
+/**
+ * Thanh kéo tời nhanh nhiều trang trong 1 chương dạng viên thuốc nằm ngang trong suốt 3D:
+ * - Chiều cao mặc định khớp đúng icon cài đặt (`48.dp`), nằm ngang hàng giữa màn hình phía dưới.
+ * - Nút kéo dạng giọt nước lỏng 3D (Liquid Water Droplet) co giãn đàn hồi theo vận tốc kéo.
+ * - BẮT BUỘC ấn giữ (`~220ms`) rồi mới kéo tời trang; chạm nhanh bất kỳ điểm nào trên thanh sẽ
+ *   KHÔNG nhảy trang để tránh chạm nhầm khi đang đọc sách.
+ */
+@Composable
+fun ReaderLiquidPageScrubberPill(
+    currentPage: Int,
+    totalPages: Int,
+    isDarkReaderPaper: Boolean,
+    onScrubToPage: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 48.dp,
+    accentColor: Color = Color(0xFFFF8A2B),
+    onScrubFinished: (Int) -> Unit = {}
+) {
+    val safeTotal = totalPages.coerceAtLeast(1)
+    val safeCurrent = currentPage.coerceIn(0, safeTotal - 1)
+    val haptic = LocalHapticFeedback.current
+
+    var isTouchHeld by remember { mutableStateOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var scrubDisplayPage by remember { mutableIntStateOf(safeCurrent) }
+    var dragStretchSignal by remember { mutableFloatStateOf(0f) }
+    var holdHintNonce by remember { mutableIntStateOf(0) }
+    var showHoldHint by remember { mutableStateOf(false) }
+
+    val latestCurrentPage by rememberUpdatedState(safeCurrent)
+    val latestOnScrubToPage by rememberUpdatedState(onScrubToPage)
+    val latestOnScrubFinished by rememberUpdatedState(onScrubFinished)
+
+    LaunchedEffect(holdHintNonce) {
+        if (holdHintNonce > 0) {
+            showHoldHint = true
+            delay(1300L)
+            showHoldHint = false
+        }
+    }
+
+    val idleFraction = if (safeTotal <= 1) 0f else safeCurrent.toFloat() / (safeTotal - 1).toFloat()
+    val visualFraction by animateFloatAsState(
+        targetValue = if (isScrubbing) scrubFraction else idleFraction,
+        animationSpec = if (isScrubbing) {
+            spring(dampingRatio = 0.88f, stiffness = 1200f)
+        } else {
+            spring(dampingRatio = 0.78f, stiffness = 420f)
+        },
+        label = "scrubber_fraction"
+    )
+    val armedProgress by animateFloatAsState(
+        targetValue = if (isScrubbing) 1f else if (isTouchHeld) 0.30f else 0f,
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
+        label = "scrubber_armed_progress"
+    )
+    val liquidStretchX by animateFloatAsState(
+        targetValue = if (isScrubbing) {
+            1.14f + (abs(dragStretchSignal) * 0.18f).coerceAtMost(0.22f)
+        } else if (isTouchHeld) {
+            1.06f
+        } else {
+            1f
+        },
+        animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+        label = "scrubber_droplet_scale_x"
+    )
+    val liquidStretchY by animateFloatAsState(
+        targetValue = if (isScrubbing) {
+            1.08f - (abs(dragStretchSignal) * 0.14f).coerceAtMost(0.16f)
+        } else if (isTouchHeld) {
+            0.96f
+        } else {
+            1f
+        },
+        animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f),
+        label = "scrubber_droplet_scale_y"
+    )
+
+    val displayPage = if (isScrubbing) scrubDisplayPage else safeCurrent
+    val counterTint = if (isDarkReaderPaper) Color(0xFFE7E2D8) else Color(0xFF2B2118)
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+    ) {
+        // Bong bóng thông báo trang đang tời (hoặc nhắc giữ nhẹ khi chạm nhanh) nổi phía trên viên thuốc
+        AnimatedVisibility(
+            visible = isScrubbing || showHoldHint,
+            enter = fadeIn(tween(130)) + scaleIn(
+                initialScale = 0.86f,
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f)
+            ),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.90f, animationSpec = tween(140))
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                ReaderTranslucentGlassPillContainer(
+                    isDarkReaderPaper = isDarkReaderPaper,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = if (isScrubbing) {
+                            "Trang ${displayPage + 1} / $safeTotal"
+                        } else {
+                            "Giữ giọt nước để tời trang"
+                        },
+                        fontSize = if (isScrubbing) 12.5.sp else 11.sp,
+                        fontWeight = if (isScrubbing) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isScrubbing) {
+                            if (isDarkReaderPaper) Color(0xFFFFB26B) else Color(0xFF8C450A)
+                        } else {
+                            counterTint.copy(alpha = 0.88f)
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(7.dp))
+            }
+        }
+
+        // Thân viên thuốc ngang nổi khối 3D có chiều cao khớp đúng nút cài đặt (48.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(min = 148.dp, max = 252.dp)
+                .height(height)
+                .testTag("reader_chapter_page_scrubber")
+                .semantics {
+                    contentDescription = "Thanh tời nhanh trang trong chương, trang ${displayPage + 1} trên $safeTotal. Ấn giữ và kéo giọt nước để tời trang."
+                }
+                .pointerInput(safeTotal) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        if (safeTotal <= 1) {
+                            return@awaitEachGesture
+                        }
+
+                        val downPos = down.position
+                        val slop = viewConfiguration.touchSlop
+                        val holdThresholdMs = 220L
+                        isTouchHeld = true
+                        var releasedEarly = false
+                        var movedPastSlopBeforeArm = false
+
+                        // Bước 1: Chờ ấn giữ ổn định 220ms. Nếu chạm nhanh hoặc lướt ngang vội -> hủy (KHÔNG nhảy trang!)
+                        val earlyAbort = withTimeoutOrNull(holdThresholdMs) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    releasedEarly = true
+                                    break
+                                }
+                                val dist = hypot(
+                                    (change.position.x - downPos.x).toDouble(),
+                                    (change.position.y - downPos.y).toDouble()
+                                ).toFloat()
+                                if (dist > slop) {
+                                    movedPastSlopBeforeArm = true
+                                    break
+                                }
+                                change.consume()
+                            }
+                        }
+
+                        if (earlyAbort != null || releasedEarly || movedPastSlopBeforeArm) {
+                            isTouchHeld = false
+                            if (releasedEarly && !movedPastSlopBeforeArm) {
+                                holdHintNonce++
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        // Bước 2: Đã giữ đủ lâu -> Mở khóa tời trang tại đúng vị trí hiện tại (tuyệt đối không nhảy tới điểm chạm!)
+                        val maxIdx = (safeTotal - 1).coerceAtLeast(1)
+                        val thumbPadPx = 22.dp.toPx()
+                        val trackTravelPx = (size.width - thumbPadPx * 2f).coerceAtLeast(1f)
+                        var liveFraction = latestCurrentPage.coerceIn(0, maxIdx).toFloat() / maxIdx.toFloat()
+                        var lastDispatchedPage = latestCurrentPage.coerceIn(0, maxIdx)
+                        var lastHapticTimeMs = 0L
+
+                        showHoldHint = false
+                        isScrubbing = true
+                        scrubFraction = liveFraction
+                        scrubDisplayPage = lastDispatchedPage
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                        // Bước 3: Kéo ngang tương đối mượt mà để tời nhanh nhiều trang trong chương
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    break
+                                }
+                                val dx = change.positionChange().x
+                                change.consume()
+                                if (dx != 0f) {
+                                    liveFraction = (liveFraction + dx / trackTravelPx).coerceIn(0f, 1f)
+                                    scrubFraction = liveFraction
+                                    dragStretchSignal = (dx / 16f).coerceIn(-1f, 1f)
+                                    val targetPage = (liveFraction * maxIdx).roundToInt().coerceIn(0, maxIdx)
+                                    if (targetPage != lastDispatchedPage) {
+                                        lastDispatchedPage = targetPage
+                                        scrubDisplayPage = targetPage
+                                        latestOnScrubToPage(targetPage)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastHapticTimeMs >= 26L) {
+                                            lastHapticTimeMs = now
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                } else {
+                                    dragStretchSignal *= 0.68f
+                                }
+                            }
+                        } finally {
+                            isScrubbing = false
+                            isTouchHeld = false
+                            dragStretchSignal = 0f
+                            latestOnScrubFinished(lastDispatchedPage)
+                        }
+                    }
+                }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val pillRadius = size.height / 2f
+                val pillCorner = CornerRadius(pillRadius, pillRadius)
+
+                // 1. Bóng đổ nổi khối 3D phía dưới viên thuốc (đồng bộ phong cách ReaderWaterDropletButton)
+                drawRoundRect(
+                    color = if (isDarkReaderPaper) Color(0x66000000) else Color(0x341C1917),
+                    topLeft = Offset(1.5.dp.toPx(), 4.dp.toPx()),
+                    size = size,
+                    cornerRadius = pillCorner
+                )
+                drawRoundRect(
+                    color = if (isDarkReaderPaper) Color(0x38000000) else Color(0x20332415),
+                    topLeft = Offset(0f, 2.dp.toPx()),
+                    size = size,
+                    cornerRadius = pillCorner
+                )
+
+                // 2. Thân kính trong suốt hình viên thuốc (nhìn xuyên qua thấy nền giấy)
+                val pillGlassBrush = if (isDarkReaderPaper) {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color(0x3EFFFFFF),
+                            0.20f to Color(0x461B1D26),
+                            0.74f to Color(0x3812141B),
+                            1.0f to Color(0x46292D38)
+                        )
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color(0x66FFFFFF),
+                            0.24f to Color(0x2CFFFDF8),
+                            0.74f to Color(0x20FAF6EE),
+                            1.0f to Color(0x4AFFFFFF)
+                        )
+                    )
+                }
+                drawRoundRect(
+                    brush = pillGlassBrush,
+                    size = size,
+                    cornerRadius = pillCorner
+                )
+
+                // 3. Dải bóng thủy tinh mỏng ở mép trên viên thuốc
+                val sheenInset = 2.dp.toPx()
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (isDarkReaderPaper) 0.24f else 0.56f),
+                            Color.Transparent
+                        ),
+                        startY = sheenInset,
+                        endY = size.height * 0.45f
+                    ),
+                    topLeft = Offset(sheenInset, sheenInset),
+                    size = Size(
+                        (size.width - sheenInset * 2f).coerceAtLeast(1f),
+                        size.height * 0.43f
+                    ),
+                    cornerRadius = CornerRadius(
+                        (pillRadius - sheenInset).coerceAtLeast(1f),
+                        (pillRadius - sheenInset).coerceAtLeast(1f)
+                    )
+                )
+
+                // 4. Rãnh trượt thủy tinh thanh mảnh nằm chính giữa chiều dọc viên thuốc
+                val trackPadPx = 22.dp.toPx()
+                val trackStartX = trackPadPx
+                val trackEndX = (size.width - trackPadPx).coerceAtLeast(trackStartX + 1f)
+                val trackCenterY = size.height / 2f
+                val trackStrokeWidth = 5.dp.toPx()
+
+                // Rãnh nền chìm nhẹ
+                drawLine(
+                    color = if (isDarkReaderPaper) Color(0x46FFFFFF) else Color(0x2623190F),
+                    start = Offset(trackStartX, trackCenterY),
+                    end = Offset(trackEndX, trackCenterY),
+                    strokeWidth = trackStrokeWidth,
+                    cap = StrokeCap.Round
+                )
+
+                val thumbX = trackStartX + (trackEndX - trackStartX) * visualFraction.coerceIn(0f, 1f)
+
+                // Dòng chảy tiến trình lỏng từ đầu rãnh tới tâm giọt nước
+                if (thumbX > trackStartX + 1f) {
+                    val activeTrackBrush = Brush.horizontalGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = if (isDarkReaderPaper) 0.52f else 0.44f),
+                            accentColor.copy(alpha = if (isScrubbing) 0.94f else 0.72f)
+                        ),
+                        startX = trackStartX,
+                        endX = thumbX
+                    )
+                    drawLine(
+                        brush = activeTrackBrush,
+                        start = Offset(trackStartX, trackCenterY),
+                        end = Offset(thumbX, trackCenterY),
+                        strokeWidth = trackStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // 5. Viền kính vát sáng bên trong & viền mực đậm bao ngoài viên thuốc
+                val innerStroke = 1.4.dp.toPx()
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = if (isDarkReaderPaper) 0.54f else 0.92f),
+                            0.52f to Color.White.copy(alpha = if (isDarkReaderPaper) 0.20f else 0.30f),
+                            1.0f to if (isDarkReaderPaper) Color(0x56000000) else Color(0x3C382716)
+                        )
+                    ),
+                    topLeft = Offset(innerStroke / 2f, innerStroke / 2f),
+                    size = Size(size.width - innerStroke, size.height - innerStroke),
+                    cornerRadius = CornerRadius(pillRadius - innerStroke / 2f, pillRadius - innerStroke / 2f),
+                    style = Stroke(width = innerStroke)
+                )
+                val outerStroke = 1.65.dp.toPx()
+                drawRoundRect(
+                    color = when {
+                        isScrubbing -> accentColor.copy(alpha = 0.92f)
+                        isDarkReaderPaper -> Color(0xCCE2E8F0)
+                        else -> Color(0xE01C1917)
+                    },
+                    topLeft = Offset(outerStroke / 2f, outerStroke / 2f),
+                    size = Size(size.width - outerStroke, size.height - outerStroke),
+                    cornerRadius = CornerRadius(pillRadius - outerStroke / 2f, pillRadius - outerStroke / 2f),
+                    style = Stroke(width = outerStroke)
+                )
+
+                // 6. NÚT KÉO GIỌT NƯỚC LỎNG 3D (Liquid Water Droplet Thumb) co giãn đàn hồi
+                val baseDropletRadius = 15.5.dp.toPx()
+                val dropletCenter = Offset(thumbX, trackCenterY)
+
+                // Vầng hào quang tụ sáng mềm khi đã ấn giữ kích hoạt tời trang
+                if (armedProgress > 0.02f) {
+                    val haloRadius = baseDropletRadius * (1.42f + armedProgress * 0.28f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.34f * armedProgress),
+                                accentColor.copy(alpha = 0.12f * armedProgress),
+                                Color.Transparent
+                            ),
+                            center = dropletCenter,
+                            radius = haloRadius
+                        ),
+                        radius = haloRadius,
+                        center = dropletCenter
+                    )
+                }
+
+                scale(
+                    scaleX = liquidStretchX,
+                    scaleY = liquidStretchY,
+                    pivot = dropletCenter
+                ) {
+                    val r = baseDropletRadius
+
+                    // 6a. Bóng đổ nổi khối của giọt nước trên nền rãnh kính
+                    drawCircle(
+                        color = if (isDarkReaderPaper) Color(0x66000000) else Color(0x361C1917),
+                        radius = r,
+                        center = Offset(dropletCenter.x + 1.2.dp.toPx(), dropletCenter.y + 2.4.dp.toPx())
+                    )
+
+                    // 6b. Điểm tụ sáng caustic khúc xạ phía dưới-phải giọt nước
+                    val causticCenter = Offset(dropletCenter.x + r * 0.20f, dropletCenter.y + r * 0.42f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                (if (isScrubbing) accentColor else Color.White).copy(
+                                    alpha = if (isDarkReaderPaper) 0.40f else 0.72f
+                                ),
+                                Color.Transparent
+                            ),
+                            center = causticCenter,
+                            radius = r * 0.62f
+                        ),
+                        radius = r * 0.62f,
+                        center = causticCenter
+                    )
+
+                    // 6c. Thân giọt nước trong suốt (tâm cực trong, tụ khối ánh sáng ở viền cầu)
+                    val dropBodyBrush = if (isDarkReaderPaper) {
+                        Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0x16FFFFFF),
+                                0.56f to Color(0x361E2433),
+                                0.84f to (if (isScrubbing) accentColor else Color(0xFFC8E3FF)).copy(alpha = 0.46f),
+                                1.0f to Color.White.copy(alpha = 0.64f)
+                            ),
+                            center = Offset(dropletCenter.x - r * 0.14f, dropletCenter.y - r * 0.16f),
+                            radius = r * 1.12f
+                        )
+                    } else {
+                        Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0x28FFFFFF),
+                                0.52f to Color(0x38FFFDF7),
+                                0.82f to (if (isScrubbing) accentColor else Color(0xFF9CD4FF)).copy(alpha = 0.36f),
+                                1.0f to Color.White.copy(alpha = 0.86f)
+                            ),
+                            center = Offset(dropletCenter.x - r * 0.16f, dropletCenter.y - r * 0.18f),
+                            radius = r * 1.12f
+                        )
+                    }
+                    drawCircle(
+                        brush = dropBodyBrush,
+                        radius = r,
+                        center = dropletCenter
+                    )
+
+                    // 6d. Đốm lóe sáng specular đặc trưng phía trên-trái của giọt nước lỏng
+                    val glossCenter = Offset(dropletCenter.x - r * 0.30f, dropletCenter.y - r * 0.34f)
+                    rotate(degrees = -26f, pivot = glossCenter) {
+                        val ovalW = r * 0.62f
+                        val ovalH = r * 0.30f
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = if (isDarkReaderPaper) 0.86f else 0.98f),
+                                    Color.White.copy(alpha = if (isDarkReaderPaper) 0.28f else 0.42f),
+                                    Color.Transparent
+                                ),
+                                center = glossCenter,
+                                radius = ovalW * 0.62f
+                            ),
+                            topLeft = Offset(glossCenter.x - ovalW / 2f, glossCenter.y - ovalH / 2f),
+                            size = Size(ovalW, ovalH)
+                        )
+                    }
+
+                    // 6e. Chấm lóe phụ bên mép trái tạo độ bóng lỏng tự nhiên
+                    drawCircle(
+                        color = Color.White.copy(alpha = if (isDarkReaderPaper) 0.72f else 0.94f),
+                        radius = r * 0.085f,
+                        center = Offset(dropletCenter.x - r * 0.48f, dropletCenter.y - r * 0.06f)
+                    )
+
+                    // 6f. Viền sáng Fresnel bên trong & viền ngoài sắc nét
+                    val dropRimStroke = 1.4.dp.toPx()
+                    drawCircle(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isDarkReaderPaper) 0.82f else 0.98f),
+                                (if (isScrubbing) accentColor else Color(0xFF1C1917)).copy(
+                                    alpha = if (isScrubbing) 0.92f else if (isDarkReaderPaper) 0.56f else 0.82f
+                                )
+                            ),
+                            startY = dropletCenter.y - r,
+                            endY = dropletCenter.y + r
+                        ),
+                        radius = (r - dropRimStroke / 2f).coerceAtLeast(1f),
+                        center = dropletCenter,
+                        style = Stroke(width = dropRimStroke)
+                    )
+                }
+            }
+
+            // Nhãn trang gọn gàng nằm lệch về phía còn trống trong viên thuốc (không bị giọt nước che)
+            if (!isScrubbing) {
+                val showOnLeft = visualFraction > 0.52f
+                Box(
+                    contentAlignment = if (showOnLeft) Alignment.CenterStart else Alignment.CenterEnd,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp)
+                ) {
+                    Text(
+                        text = "${displayPage + 1}/$safeTotal",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = counterTint.copy(alpha = 0.68f),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+

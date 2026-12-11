@@ -1,12 +1,15 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -14,6 +17,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,12 +26,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import com.example.ui.components.LiquidDropletSelectionContainer
 import com.example.ui.components.LiquidDropletSlider
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
@@ -106,13 +109,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -127,6 +133,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.R
 import com.example.data.CustomImportedFont
 import com.example.data.HorizontalPageEffect
@@ -139,6 +148,8 @@ import com.example.data.ReaderScrollDirection
 import com.example.ui.components.AssistiveFloatingButton
 import com.example.ui.components.Neo3DDropdownMenu
 import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.ReaderPaperBackgroundLayer
+import com.example.ui.components.ReaderPaperTextureCache
 import com.example.ui.components.ReaderWaterDropletButton
 import com.example.ui.components.rememberTwoTapDeleteArmed
 import com.example.ui.components.neoHardOffsetShadow
@@ -396,204 +407,112 @@ fun WdeBrowserScreen(
         showResultsPopup = false
     })
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(paperBg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .testTag("wde_browser_screen")
-    ) {
-        // =====================================================================
-        // 1. TOP BROWSER BAR (Back | URL Pill | Reload | Close)
-        //    Toàn bộ icon công cụ WDE (Quét, Quét tiếp, Lưu, Kết quả, Đọc web...) nằm gọn trong nút Home ảo
-        // =====================================================================
-        AnimatedVisibility(
-            visible = isTopBarVisible,
-            enter = slideInVertically(
-                initialOffsetY = { -it },
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium)
-            ) + expandVertically() + fadeIn(tween(170)),
-            exit = slideOutVertically(
-                targetOffsetY = { -it },
-                animationSpec = tween(150)
-            ) + shrinkVertically() + fadeOut(tween(140))
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(paperBg)
-                        .padding(start = 8.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    // Back button
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(trayBg)
-                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), CircleShape)
-                            .clickable {
-                                if (!WdeScraperEngine.goBack(context)) {
-                                    requestExitWdeBrowser()
-                                }
-                            }
-                            .testTag("wde_browser_back_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowBackIosNew,
-                            contentDescription = "Quay lại",
-                            tint = primaryInk,
-                            modifier = Modifier.size(11.dp)
-                        )
-                    }
+    val localView = LocalView.current
+    val isImmersiveWebReader = wdeState.webReaderEnabled
 
-                    // URL Pill Address Bar (wide & easy to tap)
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(trayBg)
-                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        BasicTextField(
-                            value = urlDraft,
-                            onValueChange = { urlDraft = it },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                fontSize = 11.sp,
-                                color = primaryInk,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            cursorBrush = SolidColor(IosBlue),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                imeAction = ImeAction.Go
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onGo = {
-                                    focusManager.clearFocus()
-                                    isAssistiveMenuOpen = false
-                                    WdeScraperEngine.loadUrlOrSearch(context, urlDraft)
-                                }
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("wde_browser_url_input")
-                        )
-                        if (urlDraft.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Xóa địa chỉ",
-                                tint = secondaryInk,
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clickable { urlDraft = "" }
-                            )
-                        }
-                    }
-
-                    // Reload button
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(trayBg)
-                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), CircleShape)
-                            .clickable { WdeScraperEngine.reload(context) }
-                            .testTag("wde_browser_reload_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Tải lại",
-                            tint = primaryInk,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-
-                    // Chrome-style Tab Counter Square Button [N]
-                    val openTabCount = wdeState.tabs.size.coerceAtLeast(1)
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (openTabCount > 1) IosBlue.copy(alpha = 0.14f) else trayBg)
-                            .border(
-                                width = 1.4.dp,
-                                color = if (openTabCount > 1) IosBlue else borderCol.copy(alpha = 0.8f),
-                                shape = RoundedCornerShape(7.dp)
-                            )
-                            .clickable {
-                                focusManager.clearFocus()
-                                showTabSwitcherDialog = true
-                            }
-                            .testTag("wde_browser_tabs_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (openTabCount > 99) "99+" else "$openTabCount",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (openTabCount > 1) IosBlue else primaryInk,
-                            maxLines = 1
-                        )
-                    }
-
-                    // Close / Return to WDE Hub
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = ::requestExitWdeBrowser)
-                            .testTag("wde_browser_close_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Đóng trình duyệt",
-                            tint = secondaryInk,
-                            modifier = Modifier.size(13.dp)
-                        )
+    // Chế độ Đọc web toàn màn hình tràn viền (ẩn thanh trạng thái đồng hồ/pin & thanh điều hướng đáy,
+    // phủ nền giấy tràn cả vùng tai thỏ/camera như giao diện đọc sách trong thư viện sách)
+    DisposableEffect(isImmersiveWebReader, localView) {
+        val window = context.findHostActivity()?.window
+        val controller = if (window != null) {
+            WindowCompat.getInsetsController(window, localView)
+        } else {
+            null
+        }
+        val previousCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else {
+            0
+        }
+        if (window != null && controller != null) {
+            if (isImmersiveWebReader) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
                 }
-
-                // Thin loading progress indicator
-                if (wdeState.isPageLoading && wdeState.loadProgress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { wdeState.loadProgress / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp),
-                        color = IosBlue,
-                        trackColor = Color.Transparent
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(borderCol.copy(alpha = 0.2f))
-                    )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isNavigationBarContrastEnforced = false
+                    window.isStatusBarContrastEnforced = false
+                }
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (window != null && controller != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isNavigationBarContrastEnforced = true
+                    window.isStatusBarContrastEnforced = true
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode = previousCutoutMode
+                    }
                 }
             }
         }
+    }
+
+    val webReaderFallbackBg = when (readerPrefs.paperTheme) {
+        ReaderPaperTheme.CLASSIC_SAMPLE -> ReaderPaperTextureCache.DepthPaperCenter
+        ReaderPaperTheme.CUSTOM_IMAGE -> if (readerPrefs.customPaperBgOverlayDark) ReaderDarkPaper else ReaderPaperTextureCache.DepthPaperCenter
+        ReaderPaperTheme.BOOK_BROWN -> ReaderBrownPaper
+        ReaderPaperTheme.WARM_CREAM -> ReaderCreamPaper
+        ReaderPaperTheme.PURE_WHITE -> ReaderWhitePaper
+        ReaderPaperTheme.EINK_WHITE -> Color(0xFFFFFFFF)
+        ReaderPaperTheme.DARK_NIGHT -> ReaderDarkPaper
+        ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFFDFD2B8)
+        ReaderPaperTheme.OLD_BOOK_PAPER -> Color(0xFFE2D3B8)
+        ReaderPaperTheme.YELLOWED_BOOK_PAPER -> Color(0xFFECE3CE)
+        ReaderPaperTheme.AGED_BOOK_PAPER -> Color(0xFFD9BE8C)
+        ReaderPaperTheme.MULBERRY_BOOK_PAPER -> Color(0xFFF2EBDC)
+        ReaderPaperTheme.ANTIQUE_PARCHMENT -> Color(0xFFDDC397)
+        ReaderPaperTheme.MATCHA_CELADON -> Color(0xFFDFE7DC)
+        ReaderPaperTheme.SAKURA_SILK -> Color(0xFFF2E6E2)
+        ReaderPaperTheme.MIST_SLATE_BLUE -> Color(0xFFDFE6EC)
+        ReaderPaperTheme.MIDNIGHT_INDIGO -> Color(0xFF151C28)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isImmersiveWebReader) webReaderFallbackBg else paperBg)
+            .testTag("wde_browser_screen")
+    ) {
+        // Khi bật Đọc web: vẽ trực tiếp nền giấy tràn viền 100% toàn màn hình (không còn thanh trạng thái trên & dải trắng dưới)
+        if (isImmersiveWebReader) {
+            ReaderPaperBackgroundLayer(
+                theme = readerPrefs.paperTheme,
+                customImagePath = readerPrefs.customPaperBgPath,
+                customImageUpdatedAt = readerPrefs.customPaperBgUpdatedAt,
+                customOverlayAlpha = readerPrefs.customPaperBgOverlayAlpha,
+                customOverlayDark = readerPrefs.customPaperBgOverlayDark,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // =====================================================================
-        // 2. EMBEDDED NATIVE WEBVIEW + FLOATING OVERLAYS
+        // 1. EMBEDDED NATIVE WEBVIEW + FLOATING OVERLAYS
+        //    (WebView KHÔNG bị thu phóng kích thước khi thanh web trượt ra/vào -> 60–120fps mượt mà!)
         // =====================================================================
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
+                .fillMaxSize()
+                .then(
+                    if (isImmersiveWebReader) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    }
+                )
         ) {
             AndroidView(
                 factory = { ctx ->
@@ -607,8 +526,9 @@ fun WdeBrowserScreen(
                 update = { frame ->
                     frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
                     frame.onOutsideTap = { currentOnOutsideTap() }
-                    hostContainer = frame
-                    WdeScraperEngine.attachWebView(frame.context, frame)
+                    if (hostContainer !== frame) {
+                        hostContainer = frame
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -1650,7 +1570,7 @@ fun WdeBrowserScreen(
 
             // =====================================================================
             // 2h. LỚP PHỦ CHẠM NGOÀI ĐỂ ĐÓNG MENU DỌC & ẨN THANH WEB
-            //     (Nằm dưới thanh địa chỉ nên người dùng vẫn gõ URL / bấm Back trực tiếp được)
+            //     (Nằm dưới thanh địa chỉ nổi nên người dùng vẫn gõ URL / bấm Back trực tiếp được)
             // =====================================================================
             if (isAssistiveMenuOpen) {
                 Box(
@@ -1668,7 +1588,204 @@ fun WdeBrowserScreen(
                 )
             }
         }
-    }
+
+        // =====================================================================
+        // 2i. THANH WEB NỔI PHÍA TRÊN (GPU OVERLAY — KHÔNG LÀM CO GIÃN WEBVIEW!)
+        //     Khi bấm sáng nút Home ảo -> trượt mượt xuống; khi ẩn -> trượt mượt lên
+        // =====================================================================
+        AnimatedVisibility(
+            visible = isTopBarVisible,
+            enter = slideInVertically(
+                initialOffsetY = { -it },
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 560f)
+            ) + fadeIn(tween(140, easing = FastOutSlowInEasing)),
+            exit = slideOutVertically(
+                targetOffsetY = { -it },
+                animationSpec = tween(125, easing = FastOutLinearInEasing)
+            ) + fadeOut(tween(110, easing = FastOutLinearInEasing)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(paperBg.copy(alpha = 0.97f))
+                    .then(
+                        if (isImmersiveWebReader) {
+                            Modifier.padding(top = 6.dp)
+                        } else {
+                            Modifier.statusBarsPadding()
+                        }
+                    )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    // Back button
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(trayBg)
+                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), CircleShape)
+                            .clickable {
+                                if (!WdeScraperEngine.goBack(context)) {
+                                    requestExitWdeBrowser()
+                                }
+                            }
+                            .testTag("wde_browser_back_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowBackIosNew,
+                            contentDescription = "Quay lại",
+                            tint = primaryInk,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+
+                    // URL Pill Address Bar (wide & easy to tap)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(trayBg)
+                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        BasicTextField(
+                            value = urlDraft,
+                            onValueChange = { urlDraft = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontSize = 11.sp,
+                                color = primaryInk,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            cursorBrush = SolidColor(IosBlue),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Go
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onGo = {
+                                    focusManager.clearFocus()
+                                    isAssistiveMenuOpen = false
+                                    WdeScraperEngine.loadUrlOrSearch(context, urlDraft)
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("wde_browser_url_input")
+                        )
+                        if (urlDraft.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Xóa địa chỉ",
+                                tint = secondaryInk,
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clickable { urlDraft = "" }
+                            )
+                        }
+                    }
+
+                    // Reload button
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(trayBg)
+                            .border(1.1.dp, borderCol.copy(alpha = 0.7f), CircleShape)
+                            .clickable { WdeScraperEngine.reload(context) }
+                            .testTag("wde_browser_reload_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Tải lại",
+                            tint = primaryInk,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+
+                    // Chrome-style Tab Counter Square Button [N]
+                    val openTabCount = wdeState.tabs.size.coerceAtLeast(1)
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (openTabCount > 1) IosBlue.copy(alpha = 0.14f) else trayBg)
+                            .border(
+                                width = 1.4.dp,
+                                color = if (openTabCount > 1) IosBlue else borderCol.copy(alpha = 0.8f),
+                                shape = RoundedCornerShape(7.dp)
+                            )
+                            .clickable {
+                                focusManager.clearFocus()
+                                showTabSwitcherDialog = true
+                            }
+                            .testTag("wde_browser_tabs_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (openTabCount > 99) "99+" else "$openTabCount",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (openTabCount > 1) IosBlue else primaryInk,
+                            maxLines = 1
+                        )
+                    }
+
+                    // Close / Return to WDE Hub
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = ::requestExitWdeBrowser)
+                            .testTag("wde_browser_close_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Đóng trình duyệt",
+                            tint = secondaryInk,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+
+                // Thin loading progress indicator
+                if (wdeState.isPageLoading && wdeState.loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { wdeState.loadProgress / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = IosBlue,
+                        trackColor = Color.Transparent
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.2.dp)
+                            .background(borderCol.copy(alpha = 0.25f))
+                    )
+                }
+            }
+        }
 
     // Nút Home ảo AssistiveTouch kính lỏng mờ + 1 dọc icon nhỏ xổ trực tiếp từ nút Home ảo
     val isDarkAssistive = if (wdeState.webReaderEnabled) {
@@ -2514,23 +2631,33 @@ private fun WdeAssistiveVerticalIconItem(
         accentColor != null -> accentColor
         else -> dropletInk
     }
-    val pillBg = if (isDarkDroplet) Color(0xE81C1E26) else Color(0xF2FBF8F1)
+    val pillBg = if (isDarkDroplet) Color(0xEB1C1F28) else Color(0xF5FBF8F1)
     val pillBorder = if (isDarkDroplet) {
-        Color.White.copy(alpha = 0.28f)
+        Color.White.copy(alpha = 0.30f)
     } else {
         NeoInkLight.copy(alpha = 0.72f)
     }
     val pillTextTint = if (enabled) dropletInk else dropletInk.copy(alpha = 0.45f)
+    val orbBorderColor = when {
+        enabled && accentColor != null -> accentColor.copy(alpha = 0.90f)
+        isDarkDroplet -> Color(0xCCE2E8F0)
+        else -> Color(0xDE1C1917)
+    }
+    val orbBrush = remember(isDarkDroplet) {
+        if (isDarkDroplet) {
+            Brush.verticalGradient(
+                colors = listOf(Color(0xDD2A303E), Color(0xE8161922))
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(Color(0xF5FFFFFF), Color(0xEBF3ECDF))
+            )
+        }
+    }
 
     val labelPill: @Composable () -> Unit = {
         Box(
             modifier = Modifier
-                .neoHardOffsetShadow(
-                    cornerRadius = 50.dp,
-                    offsetX = 1.5.dp,
-                    offsetY = 2.dp,
-                    shadowColor = if (isDarkDroplet) Color(0x66000000) else Color(0x331C1917)
-                )
                 .clip(RoundedCornerShape(50))
                 .background(pillBg)
                 .border(1.1.dp, pillBorder, RoundedCornerShape(50))
@@ -2552,17 +2679,20 @@ private fun WdeAssistiveVerticalIconItem(
     }
 
     val iconOrb: @Composable () -> Unit = {
-        // Căn giữa đúng trục dọc 46.dp của nút Home ảo với icon giọt nước nhỏ gọn 42.dp
+        // Icon giọt nước nhỏ gọn tối ưu GPU (không vẽ 9 lớp gradient/shadow nặng mỗi lần xổ menu)
         Box(
             modifier = Modifier.width(46.dp),
             contentAlignment = Alignment.Center
         ) {
-            ReaderWaterDropletButton(
-                onClick = { if (enabled) onClick() },
-                isDarkReaderPaper = isDarkDroplet,
-                size = 42.dp,
-                accentColor = if (enabled) accentColor else null,
-                modifier = Modifier.testTag(testTagName)
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(orbBrush)
+                    .border(1.4.dp, orbBorderColor, CircleShape)
+                    .clickable(enabled = enabled, onClick = onClick)
+                    .testTag(testTagName),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
@@ -2607,6 +2737,12 @@ private fun WdeAssistiveVerticalIconItem(
             labelPill()
         }
     }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }
 
 @Composable

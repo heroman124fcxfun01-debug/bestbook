@@ -599,71 +599,10 @@ object WdeWebReaderStyleHelper {
         val bottomMarginPx = config.bottomMarginDp.toInt()
         val paragraphSpacingPx = config.paragraphSpacingDp.toInt()
 
-        val grainSvg = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27140%27 height=%27140%27%3E%3Cfilter id=%27n%27%3E%3CfeTurbulence type=%27fractalNoise%27 baseFrequency=%270.82%27 numOctaves=%273%27 stitchTiles=%27stitch%27/%3E%3C/filter%3E%3Crect width=%27100%25%27 height=%27100%25%27 filter=%27url(%23n)%27 opacity=%270.075%27/%3E%3C/svg%3E"
-
-        val hasCustomBg = config.paperTheme == ReaderPaperTheme.CUSTOM_IMAGE &&
-            !config.customPaperBgPath.isNullOrBlank()
-        val isTexturedSolidPaper = config.paperTheme in setOf(
-            ReaderPaperTheme.BOOK_BROWN,
-            ReaderPaperTheme.WARM_CREAM,
-            ReaderPaperTheme.PURE_WHITE,
-            ReaderPaperTheme.EINK_WHITE,
-            ReaderPaperTheme.MATCHA_CELADON,
-            ReaderPaperTheme.SAKURA_SILK,
-            ReaderPaperTheme.MIST_SLATE_BLUE,
-            ReaderPaperTheme.MIDNIGHT_INDIGO
-        )
-
-        val paperBgCss = when {
-            hasCustomBg -> {
-                val customUrl = "${CUSTOM_PAPER_PATH_PREFIX}bg.jpg?v=${config.customPaperBgUpdatedAt}_$rev"
-                """
-                    background-color: ${palette.bgHex} !important;
-                    background-image: linear-gradient(${palette.veilRgba}, ${palette.veilRgba}), url('$customUrl') !important;
-                    background-size: cover !important;
-                    background-position: center center !important;
-                    background-repeat: no-repeat !important;
-                """.trimIndent()
-            }
-            config.paperTheme == ReaderPaperTheme.CLASSIC_SAMPLE -> {
-                """
-                    background-color: #E5DAC2 !important;
-                    background-image: url("$grainSvg"), radial-gradient(circle at center, #F3ECDC 0%, #DDD0B8 64%, #C7B693 100%) !important;
-                    background-repeat: repeat, no-repeat !important;
-                    background-size: 140px 140px, cover !important;
-                    box-shadow: inset 0 0 46px rgba(59, 44, 24, 0.14) !important;
-                """.trimIndent()
-            }
-            palette.drawableRes != null -> {
-                val ext = if (palette.mimeType == "image/png") "png" else "jpg"
-                val paperUrl = "${PAPER_PATH_PREFIX}${config.paperTheme.storageKey}.$ext?v=$rev"
-                val scaleRule = if (palette.zoomPercent > 100) {
-                    "transform: scale(${palette.zoomPercent / 100f});"
-                } else {
-                    ""
-                }
-                """
-                    background-color: ${palette.bgHex} !important;
-                    background-image: linear-gradient(${palette.veilRgba}, ${palette.veilRgba}), url('$paperUrl') !important;
-                    background-size: cover !important;
-                    background-position: center center !important;
-                    background-repeat: no-repeat !important;
-                    box-shadow: inset 0 0 42px rgba(45, 32, 16, 0.14) !important;
-                    $scaleRule
-                """.trimIndent()
-            }
-            isTexturedSolidPaper -> {
-                """
-                    background-color: ${palette.bgHex} !important;
-                    background-image: url("$grainSvg") !important;
-                    background-repeat: repeat !important;
-                    box-shadow: inset 0 0 48px ${palette.veilRgba}, inset 0 0 18px ${palette.veilRgba} !important;
-                """.trimIndent()
-            }
-            else -> {
-                "background-color: ${palette.bgHex} !important; background-image: none !important;"
-            }
-        }
+        // Nền giấy cổ điển / hoa văn / giấy cũ / ảnh tùy chỉnh được vẽ trực tiếp bằng
+        // ReaderPaperBackgroundLayer tràn viền 100% ở lớp Compose phía dưới WebView trong suốt,
+        // loại bỏ hoàn toàn SVG feTurbulence & position:fixed box-shadow gây giật lag khi cuộn WebView!
+        val paperBgCss = "background: transparent !important; display: none !important;"
 
         // Chế độ Đọc web luôn cuộn dọc tự nhiên (đã gỡ chức năng hiệu ứng lật trang trong WDE)
         val isHorizontalMode = false
@@ -706,15 +645,11 @@ object WdeWebReaderStyleHelper {
               font-display: swap;
             }
             html {
-              background-color: ${palette.bgHex} !important;
+              background: transparent !important;
+              background-color: transparent !important;
               background-image: none !important;
               -webkit-text-size-adjust: 100% !important;
-            }
-            html, body, body * {
-              text-shadow: none !important;
-              -webkit-text-stroke: 0 transparent !important;
-              -webkit-font-smoothing: antialiased !important;
-              $fontSynthesisRule
+              scroll-behavior: auto !important;
             }
             body {
               background: transparent !important;
@@ -725,6 +660,10 @@ object WdeWebReaderStyleHelper {
               font-weight: ${fontSpec.cssWeight} !important;
               font-variation-settings: ${fontSpec.variationSettingsCss} !important;
               letter-spacing: $letterSpacingStr !important;
+              text-shadow: none !important;
+              -webkit-text-stroke: 0 transparent !important;
+              -webkit-font-smoothing: antialiased !important;
+              $fontSynthesisRule
               position: relative !important;
               z-index: 1 !important;
               padding-left: ${pageMarginPx}px !important;
@@ -732,14 +671,9 @@ object WdeWebReaderStyleHelper {
               padding-top: ${topMarginPx}px !important;
               padding-bottom: ${bottomMarginPx}px !important;
               box-sizing: border-box !important;
+              -webkit-overflow-scrolling: touch !important;
             }
             #wde-paper-backdrop {
-              position: fixed !important;
-              inset: 0 !important;
-              width: 100vw !important;
-              height: 100vh !important;
-              z-index: -1 !important;
-              pointer-events: none !important;
               $paperBgCss
             }
             body main, body article, body section, body div:not(#wde-paper-backdrop):not(#wde-paged-overlay):not(#wde-paged-overlay *),
@@ -749,8 +683,9 @@ object WdeWebReaderStyleHelper {
               background-image: none !important;
               color: ${palette.inkHex} !important;
               border-color: ${palette.borderRgba} !important;
+              box-shadow: none !important;
             }
-            body :not(i):not(svg):not(path):not(code):not(pre):not(.fa):not(.fas):not(.far):not(.fab):not(.glyphicon):not(.material-icons):not([class*="icon-"]):not([class*="fa-"]) {
+            body p, body div, body span, body article, body section, body main, body li, body blockquote, body td, body th, body a {
               font-family: $fallbackStack !important;
               font-weight: ${fontSpec.cssWeight} !important;
               font-variation-settings: ${fontSpec.variationSettingsCss} !important;
@@ -760,6 +695,7 @@ object WdeWebReaderStyleHelper {
               -webkit-text-fill-color: unset !important;
             }
             body h1, body h2, body h3, body h4, body h5, body h6, body b, body strong, body th {
+              font-family: $fallbackStack !important;
               font-weight: ${fontSpec.cssWeight} !important;
               font-variation-settings: ${fontSpec.variationSettingsCss} !important;
               $fontSynthesisRule

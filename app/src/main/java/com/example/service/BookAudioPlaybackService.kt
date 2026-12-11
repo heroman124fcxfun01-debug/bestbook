@@ -461,7 +461,10 @@ class BookAudioPlaybackService : Service() {
                 runCatching { com.example.wde.WdeLiveReaderEngine.stopSpeaking() }
             }
 
-                ACTION_STOP -> stopPlaybackAndService()
+                ACTION_STOP -> {
+                    val keepWdeLiveReader = intent.getBooleanExtra(EXTRA_KEEP_WDE_LIVE_READER, false)
+                    stopPlaybackAndService(stopWdeLiveReader = !keepWdeLiveReader)
+                }
             }
         } catch (t: Throwable) {
             android.util.Log.e("BookAudioService", "onStartCommand error", t)
@@ -2636,7 +2639,7 @@ class BookAudioPlaybackService : Service() {
         }
     }
 
-    private fun stopPlaybackAndService() {
+    private fun stopPlaybackAndService(stopWdeLiveReader: Boolean = true) {
         mainHandler.removeCallbacksAndMessages(null)
         systemWordTickerJob?.cancel()
         stopVoicePreviewInternal(publish = false)
@@ -2662,7 +2665,9 @@ class BookAudioPlaybackService : Service() {
         }
         isSynthesizingAi = false
         ambientEngine.stop()
-        runCatching { com.example.wde.WdeLiveReaderEngine.stopSpeaking() }
+        if (stopWdeLiveReader) {
+            runCatching { com.example.wde.WdeLiveReaderEngine.stopSpeaking() }
+        }
         runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
         persistProgressAsync(activeBookId, activeChapterIndex, speakingParagraphIndex.coerceAtLeast(0))
         activeBookId = null
@@ -3063,6 +3068,7 @@ class BookAudioPlaybackService : Service() {
         private const val EXTRA_EXT_AUDIO_AUTHOR = "extra_ext_audio_author"
         private const val EXTRA_EXT_AUDIO_PLAYING = "extra_ext_audio_playing"
         private const val EXTRA_EXT_AUDIO_ACTIVE = "extra_ext_audio_active"
+        internal const val EXTRA_KEEP_WDE_LIVE_READER = "extra_keep_wde_live_reader"
 
         fun playAt(
             context: Context,
@@ -3259,6 +3265,18 @@ class BookAudioPlaybackService : Service() {
         fun stopTtsOnlyForExternalAudiobook(context: Context) {
             val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
                 action = ACTION_STOP_TTS_FOR_AUDIOBOOK
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+
+        fun stopForWdeLiveReader(context: Context) {
+            val st = AudioPlaybackStateHolder.state.value
+            if (!st.hasActiveSession && !st.isPlaying && !st.isPaused && !st.isPreviewingVoice) {
+                return
+            }
+            val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
+                action = ACTION_STOP
+                putExtra(EXTRA_KEEP_WDE_LIVE_READER, true)
             }
             runCatching { context.applicationContext.startService(intent) }
         }

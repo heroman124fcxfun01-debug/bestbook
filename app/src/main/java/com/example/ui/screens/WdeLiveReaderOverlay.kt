@@ -111,6 +111,7 @@ fun WdeLiveReaderOverlay(
     onExitLiveReader: () -> Unit,
     onToggleOcrDialogVisible: () -> Unit = {},
     onRescanCurrentPageOcr: () -> Unit = {},
+    isImmersiveTopEdge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (!liveState.isLiveReaderActive && !liveState.isPickingNextButton) return
@@ -140,6 +141,7 @@ fun WdeLiveReaderOverlay(
             exit = slideOutVertically { -it } + fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .then(if (isImmersiveTopEdge) Modifier.statusBarsPadding() else Modifier)
                 .padding(horizontal = 10.dp, vertical = 8.dp)
                 .widthIn(max = 520.dp)
         ) {
@@ -601,6 +603,7 @@ fun WdeLiveReaderOverlay(
             exit = slideOutVertically { -it } + fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .then(if (isImmersiveTopEdge) Modifier.statusBarsPadding() else Modifier)
                 .padding(top = 6.dp, start = 12.dp, end = 12.dp)
                 .widthIn(max = 420.dp)
         ) {
@@ -728,6 +731,7 @@ fun WdeLiveReaderOverlay(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopEnd)
+                .then(if (isImmersiveTopEdge) Modifier.statusBarsPadding() else Modifier)
                 .padding(top = 10.dp, end = 10.dp)
         ) {
             val pillShadow = if (isDarkSurface) Color(0x88000000) else Color(0x301A1B1E)

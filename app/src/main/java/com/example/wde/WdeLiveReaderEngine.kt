@@ -68,6 +68,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.lang.ref.WeakReference
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -419,6 +420,8 @@ object WdeLiveReaderEngine {
 
     @Volatile
     private var lastAppContext: Context? = null
+    @Volatile
+    private var hostActivityRef: WeakReference<Activity>? = null
 
     private fun requestSpeechAudioFocus(context: Context) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
@@ -532,14 +535,16 @@ object WdeLiveReaderEngine {
     fun startSpeaking(context: Context) {
         val appCtx = context.applicationContext
         lastAppContext = appCtx
+        unwrapActivity(context)?.let { hostActivityRef = WeakReference(it) }
         val wv = WdeScraperEngine.getActiveWebView()
         if (wv == null) {
             _state.update { it.copy(statusMessage = "Chưa có trang web để đọc.") }
             return
         }
 
-        // Dừng trình đọc EPUB cũ nếu đang phát để tránh 2 giọng chồng lên nhau
-        runCatching { BookAudioPlaybackService.stop(appCtx) }
+        // Dừng trình đọc EPUB / sách nói cũ nếu đang phát (KHÔNG gọi ngược WdeLiveReaderEngine.stopSpeaking!)
+        runCatching { BookAudioPlaybackService.stopForWdeLiveReader(appCtx) }
+        runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
 
         stopFlag.set(false)
         pauseFlag.set(false)
@@ -1596,7 +1601,7 @@ object WdeLiveReaderEngine {
     private suspend fun captureViaPixelCopy(webView: WebView): Bitmap? = withContext(Dispatchers.Main) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@withContext null
         if (!webView.isAttachedToWindow || webView.width < 64 || webView.height < 64) return@withContext null
-        val activity = unwrapActivity(webView.context) ?: return@withContext null
+        val activity = resolveHostActivityForWebView(webView) ?: return@withContext null
         val window = activity.window ?: return@withContext null
         val decor = window.decorView
         val decorW = decor.width
@@ -1691,8 +1696,25 @@ object WdeLiveReaderEngine {
         return scaled
     }
 
-    private fun unwrapActivity(context: Context): Activity? {
-        var cur: Context? = context
+    /**
+     * Tìm đúng `Activity` chủ quản của `WebView` để `PixelCopy` chụp trực tiếp bề mặt GPU.
+     * `WdeScraperEngine` tạo `WebView` bằng `applicationContext`, nên phải ưu tiên leo lên `parent` / `rootView`
+     * và fallback về `hostActivityRef` đã lưu lúc người dùng bấm nút nghe.
+     */
+    internal fun resolveHostActivityForWebView(webView: WebView): Activity? {
+        unwrapActivity(webView.context)?.let { return it }
+        var parentView = webView.parent as? android.view.View
+        var guard = 0
+        while (parentView != null && guard++ < 16) {
+            unwrapActivity(parentView.context)?.let { return it }
+            parentView = parentView.parent as? android.view.View
+        }
+        unwrapActivity(webView.rootView?.context)?.let { return it }
+        return hostActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+    }
+
+    private fun unwrapActivity(context: Context?): Activity? {
+        var cur: Context? = context ?: return null
         var guard = 0
         while (cur is ContextWrapper && guard++ < 12) {
             if (cur is Activity) return cur

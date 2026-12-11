@@ -1568,7 +1568,8 @@ fun WdeBrowserScreen(
                     }
                 },
                 onToggleOcrDialogVisible = { WdeLiveReaderEngine.toggleOcrDialogVisible() },
-                onRescanCurrentPageOcr = { WdeLiveReaderEngine.rescanCurrentPageOcr(context) }
+                onRescanCurrentPageOcr = { WdeLiveReaderEngine.rescanCurrentPageOcr(context) },
+                isImmersiveTopEdge = isImmersiveWebReader
             )
 
             // =====================================================================

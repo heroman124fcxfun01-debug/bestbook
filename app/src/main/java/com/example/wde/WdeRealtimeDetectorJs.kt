@@ -76,7 +76,7 @@ object WdeRealtimeDetectorJs {
                   if (m.addedNodes && m.addedNodes.length > 0) {
                     for (var j = 0; j < m.addedNodes.length; j++) {
                       var nd = m.addedNodes[j];
-                      if (nd && nd.nodeType === 1 && nd.id !== 'wde-paper-backdrop' && nd.id !== 'wde-web-reader-style') {
+                      if (nd && nd.nodeType === 1 && nd.id !== 'wde-paper-backdrop' && nd.id !== 'wde-web-reader-style' && nd.id !== 'wde-normal-browse-scale') {
                         significant = true;
                         break;
                       }
@@ -187,7 +187,7 @@ object WdeRealtimeDetectorJs {
 
             function isVisible(el) {
               if (!el) return false;
-              if (el.id === 'wde-paper-backdrop' || el.id === 'wde-web-reader-style') return false;
+              if (el.id === 'wde-paper-backdrop' || el.id === 'wde-web-reader-style' || el.id === 'wde-normal-browse-scale') return false;
               try {
                 var st = window.getComputedStyle(el);
                 if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.08) return false;

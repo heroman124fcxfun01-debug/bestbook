@@ -2787,14 +2787,39 @@ private fun WdeBrowserTabSwitcherDialog(
                 ) {
                     Text(
                         text = "Tab đang mở (${tabs.size.coerceAtLeast(1)})",
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = primaryInk
+                        color = primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(end = 6.dp)
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (tabs.size > 5) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(IosRed.copy(alpha = 0.14f))
+                                    .border(1.dp, IosRed.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    .testTag("wde_tab_switcher_too_many_tabs_badge")
+                            ) {
+                                Text(
+                                    text = "Xóa bớt tab",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = IosRed,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
                         NeoBrutalistPressBox(
                             onClick = onCreateNewTab,
                             isPill = true,
@@ -2809,7 +2834,7 @@ private fun WdeBrowserTabSwitcherDialog(
                                 .testTag("wde_tab_switcher_new_tab")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
@@ -2823,7 +2848,9 @@ private fun WdeBrowserTabSwitcherDialog(
                                     text = "Tab mới",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }

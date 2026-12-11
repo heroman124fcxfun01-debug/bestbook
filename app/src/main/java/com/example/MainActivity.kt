@@ -17,7 +17,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -312,6 +315,7 @@ private fun EpubCleanNavHost(
     var activeMainTab by rememberSaveable { mutableStateOf(AppMainTab.CLEAN_EPUB) }
     var bookLaunchOrigin by remember { mutableStateOf(TransformOrigin.Center) }
     var openReaderDirectlyToAudio by remember { mutableStateOf(false) }
+    var isLaunchingFromAudioVinyl by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showLibraryReaderSettingsSheet by remember { mutableStateOf(false) }
     var showReviewMetadataDialog by remember { mutableStateOf(false) }
@@ -729,6 +733,8 @@ private fun EpubCleanNavHost(
                     }
                 }
                 is WdeNavigationEvent.OpenBook -> {
+                    isLaunchingFromAudioVinyl = false
+                    openReaderDirectlyToAudio = false
                     libraryViewModel.openBookById(event.bookId) {
                         navController.navigate(ROUTE_BOOK_READER) {
                             launchSingleTop = true
@@ -814,10 +820,18 @@ private fun EpubCleanNavHost(
             route = ROUTE_HOME,
             exitTransition = {
                 if (targetState.destination.route == ROUTE_BOOK_READER) {
-                    scaleOut(
-                        targetScale = 0.94f,
-                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 340f)
-                    ) + fadeOut(animationSpec = tween(durationMillis = 210))
+                    if (isLaunchingFromAudioVinyl) {
+                        val smoothVinylEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                        scaleOut(
+                            targetScale = 0.96f,
+                            animationSpec = tween(durationMillis = 260, easing = smoothVinylEasing)
+                        ) + fadeOut(animationSpec = tween(durationMillis = 190, easing = LinearOutSlowInEasing))
+                    } else {
+                        scaleOut(
+                            targetScale = 0.94f,
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 340f)
+                        ) + fadeOut(animationSpec = tween(durationMillis = 210))
+                    }
                 } else {
                     slideOutHorizontally(
                         targetOffsetX = { fullWidth -> -(fullWidth * 0.10f).toInt() },
@@ -827,10 +841,18 @@ private fun EpubCleanNavHost(
             },
             popEnterTransition = {
                 if (initialState.destination.route == ROUTE_BOOK_READER) {
-                    scaleIn(
-                        initialScale = 0.94f,
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
-                    ) + fadeIn(animationSpec = tween(durationMillis = 210))
+                    if (isLaunchingFromAudioVinyl) {
+                        val smoothVinylEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                        scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = tween(durationMillis = 240, easing = smoothVinylEasing)
+                        ) + fadeIn(animationSpec = tween(durationMillis = 190, easing = LinearOutSlowInEasing))
+                    } else {
+                        scaleIn(
+                            initialScale = 0.94f,
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
+                        ) + fadeIn(animationSpec = tween(durationMillis = 210))
+                    }
                 } else {
                     slideInHorizontally(
                         initialOffsetX = { fullWidth -> -(fullWidth * 0.10f).toInt() },
@@ -1019,6 +1041,8 @@ private fun EpubCleanNavHost(
                                 libraryViewModel.dismissImportFlow()
                             },
                             onOpenBook = { book ->
+                                isLaunchingFromAudioVinyl = false
+                                openReaderDirectlyToAudio = false
                                 libraryViewModel.openBookForReading(book) {
                                     navController.navigate(ROUTE_BOOK_READER) {
                                         launchSingleTop = true
@@ -1253,6 +1277,8 @@ private fun EpubCleanNavHost(
                                 WdeScraperEngine.cancelAndExitScraping(context)
                             },
                             onOpenScrapedBook = { bookId ->
+                                isLaunchingFromAudioVinyl = false
+                                openReaderDirectlyToAudio = false
                                 bookLaunchOrigin = TransformOrigin.Center
                                 libraryViewModel.openBookById(bookId) {
                                     navController.navigate(ROUTE_BOOK_READER) {
@@ -1327,22 +1353,52 @@ private fun EpubCleanNavHost(
         composable(
             route = ROUTE_BOOK_READER,
             enterTransition = {
-                scaleIn(
-                    initialScale = 0.16f,
-                    transformOrigin = bookLaunchOrigin,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f)
-                ) + fadeIn(
-                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-                )
+                if (isLaunchingFromAudioVinyl) {
+                    // Chuyển mượt từ đĩa than đang phát vào giao diện đọc & thanh nghe:
+                    // tránh thu phóng gắt 0.16f toàn màn hình (gây khựng khung hình khi đang phát giọng đọc).
+                    val smoothVinylEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                    slideInVertically(
+                        initialOffsetY = { fullHeight -> (fullHeight * 0.07f).toInt() },
+                        animationSpec = tween(durationMillis = 280, easing = smoothVinylEasing)
+                    ) + scaleIn(
+                        initialScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.88f, 0.94f),
+                        animationSpec = tween(durationMillis = 280, easing = smoothVinylEasing)
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = 190, easing = LinearOutSlowInEasing)
+                    )
+                } else {
+                    scaleIn(
+                        initialScale = 0.16f,
+                        transformOrigin = bookLaunchOrigin,
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f)
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                    )
+                }
             },
             popExitTransition = {
-                scaleOut(
-                    targetScale = 0.16f,
-                    transformOrigin = bookLaunchOrigin,
-                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
-                ) + fadeOut(
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-                )
+                if (isLaunchingFromAudioVinyl) {
+                    val smoothExitEasing = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)
+                    slideOutVertically(
+                        targetOffsetY = { fullHeight -> (fullHeight * 0.07f).toInt() },
+                        animationSpec = tween(durationMillis = 230, easing = smoothExitEasing)
+                    ) + scaleOut(
+                        targetScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.88f, 0.94f),
+                        animationSpec = tween(durationMillis = 230, easing = smoothExitEasing)
+                    ) + fadeOut(
+                        animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing)
+                    )
+                } else {
+                    scaleOut(
+                        targetScale = 0.16f,
+                        transformOrigin = bookLaunchOrigin,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
+                    ) + fadeOut(
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    )
+                }
             }
         ) {
             BookReaderScreen(
@@ -1673,13 +1729,26 @@ private fun EpubCleanNavHost(
                 },
                 onSyncGoogleDriveBooksAndData = {
                     if (cloudSyncState.googleDriveConnected) {
-                        cloudSyncViewModel.syncGoogleDriveBooksAndData(
-                            onLibraryChanged = { libraryViewModel.refreshLibrary() }
-                        )
+                        cloudSyncViewModel.prepareGoogleDriveBooksAndDataSync()
                     } else {
                         pendingGoogleDriveAction = PendingGoogleDriveAction.SYNC_BOOKS_AND_DATA
                         googleDriveSignInLauncher.launch(cloudSyncViewModel.buildGoogleSignInIntent())
                     }
+                },
+                onConfirmGoogleDriveSyncPlan = { selectedIds ->
+                    cloudSyncViewModel.startSelectedGoogleDriveBooksAndDataSync(
+                        selectedIds = selectedIds,
+                        onLibraryChanged = { libraryViewModel.refreshLibrary() }
+                    )
+                },
+                onDismissGoogleDriveSyncPlan = {
+                    cloudSyncViewModel.dismissGoogleDriveSyncPlan()
+                },
+                onCancelGoogleDriveBooksSync = {
+                    cloudSyncViewModel.cancelGoogleDriveBooksAndDataSync()
+                },
+                onDismissGoogleDriveJsonReport = {
+                    cloudSyncViewModel.dismissGoogleDriveJsonReport()
                 },
                 onBackupJsonToGoogleDrive = {
                     if (cloudSyncState.googleDriveConnected) {
@@ -1889,12 +1958,26 @@ private fun EpubCleanNavHost(
         }
         val showBottomDock = currentRoute == ROUTE_HOME
 
-        if (showBottomDock || hasAudioVinylVisible) {
+        AnimatedVisibility(
+            visible = showBottomDock || hasAudioVinylVisible,
+            enter = fadeIn(tween(durationMillis = 200, easing = LinearOutSlowInEasing)) +
+                slideInVertically(
+                    initialOffsetY = { it / 3 },
+                    animationSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f))
+                ),
+            exit = fadeOut(tween(durationMillis = 140, easing = FastOutLinearInEasing)) +
+                scaleOut(
+                    targetScale = 0.94f,
+                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                ),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .widthIn(max = 532.dp)
+                .fillMaxWidth()
+        ) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .widthIn(max = 532.dp)
                     .fillMaxWidth()
                     .padding(
                         horizontal = if (showBottomDock && hasAudioVinylVisible) 12.dp else 16.dp,
@@ -1926,11 +2009,11 @@ private fun EpubCleanNavHost(
                     ) + fadeIn(tween(180)),
                     exit = shrinkHorizontally(
                         shrinkTowards = Alignment.End,
-                        animationSpec = tween(170)
-                    ) + scaleOut(
-                        targetScale = 0.72f,
                         animationSpec = tween(160)
-                    ) + fadeOut(tween(140))
+                    ) + scaleOut(
+                        targetScale = 0.78f,
+                        animationSpec = tween(150)
+                    ) + fadeOut(tween(130))
                 ) {
                     FloatingVinylAudioDisc(
                         isPlaying = vinylIsPlaying,
@@ -1941,7 +2024,8 @@ private fun EpubCleanNavHost(
                             if (hasExternalAudiobookActive) {
                                 showExternalAudiobookVinylSheet = true
                             } else {
-                                bookLaunchOrigin = TransformOrigin(0.92f, 0.94f)
+                                bookLaunchOrigin = TransformOrigin(0.88f, 0.94f)
+                                isLaunchingFromAudioVinyl = true
                                 openReaderDirectlyToAudio = true
                                 libraryViewModel.openCurrentlyPlayingBook {
                                     navController.navigate(ROUTE_BOOK_READER) {

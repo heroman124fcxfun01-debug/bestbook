@@ -59,6 +59,13 @@ object WdeWebReaderStyleHelper {
     private const val PAPER_PATH_PREFIX = "/__wde_local_asset__/paper/"
     private const val CUSTOM_PAPER_PATH_PREFIX = "/__wde_local_asset__/custom_paper/"
 
+    /**
+     * Tỉ lệ hiển thị chuẩn khi duyệt web thường trong WDE (95% mức bình thường để chữ & icon gọn gàng,
+     * không bị cảm giác phóng to hơn bình thường; tự động gỡ bỏ khi vào Chế độ Đọc web).
+     */
+    const val NORMAL_BROWSE_SCALE_CSS = "0.95"
+    private const val NORMAL_BROWSE_STYLE_ID = "wde-normal-browse-scale"
+
     private val styleRevision = AtomicInteger(1)
 
     @Volatile
@@ -648,7 +655,9 @@ object WdeWebReaderStyleHelper {
               background: transparent !important;
               background-color: transparent !important;
               background-image: none !important;
+              zoom: 1 !important;
               -webkit-text-size-adjust: 100% !important;
+              text-size-adjust: 100% !important;
               scroll-behavior: auto !important;
             }
             body {
@@ -953,6 +962,19 @@ object WdeWebReaderStyleHelper {
                     if (document.body) document.body.classList.remove('wde-paged-lock');
                   } catch (eT) {}
                 };
+
+                var normStyles = document.querySelectorAll('#$NORMAL_BROWSE_STYLE_ID');
+                for (var ns = 0; ns < normStyles.length; ns++) {
+                  if (normStyles[ns] && normStyles[ns].parentNode) {
+                    normStyles[ns].parentNode.removeChild(normStyles[ns]);
+                  }
+                }
+                try {
+                  var vpMetaSnap = document.querySelector('meta[name="viewport"]');
+                  if (vpMetaSnap && !vpMetaSnap.getAttribute('data-wde-orig-viewport')) {
+                    vpMetaSnap.setAttribute('data-wde-orig-viewport', vpMetaSnap.getAttribute('content') || '');
+                  }
+                } catch (eSnap) {}
 
                 var styleEl = document.getElementById('wde-web-reader-style');
                 if (!styleEl) {
@@ -1402,24 +1424,125 @@ object WdeWebReaderStyleHelper {
         """.trimIndent()
     }
 
+    /**
+     * Áp dụng tỉ lệ duyệt web thường 95% (thu gọn đều chữ, icon & bố cục) và chặn tự động phóng to chữ
+     * trên trình duyệt WDE khi KHÔNG bật Chế độ Đọc web.
+     */
+    val APPLY_NORMAL_BROWSE_SCALE_JS: String = """
+        (function() {
+          try {
+            var head = document.head || document.documentElement;
+            if (!head) return 'NO_HEAD';
+            if (document.getElementById('wde-web-reader-style')) return 'READER_ACTIVE';
+            var styleEl = document.getElementById('$NORMAL_BROWSE_STYLE_ID');
+            if (!styleEl) {
+              styleEl = document.createElement('style');
+              styleEl.id = '$NORMAL_BROWSE_STYLE_ID';
+              head.appendChild(styleEl);
+            }
+            styleEl.textContent =
+              'html { zoom: $NORMAL_BROWSE_SCALE_CSS !important; -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }';
+            return 'APPLIED_NORMAL_95';
+          } catch (e) {
+            return 'ERR';
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Gỡ bỏ hoàn toàn mọi CSS/font/nền của Chế độ Đọc web trên tài liệu chính & iframe cùng nguồn,
+     * đặt lại tỉ lệ zoom viewport nếu bị trình duyệt tự phóng to theo cỡ chữ đọc, và khôi phục ngay
+     * giao diện duyệt web gốc ở mức chuẩn 95%.
+     */
     val REMOVE_READER_MODE_JS: String = """
         (function() {
           try {
+            var cleanDoc = function(doc) {
+              if (!doc) return;
+              var removeAll = function(sel) {
+                var nodes = doc.querySelectorAll(sel);
+                for (var i = 0; i < nodes.length; i++) {
+                  if (nodes[i] && nodes[i].parentNode) {
+                    nodes[i].parentNode.removeChild(nodes[i]);
+                  }
+                }
+              };
+              removeAll('#wde-paged-overlay');
+              removeAll('#wde-web-reader-style');
+              removeAll('#wde-paper-backdrop');
+              removeAll('#wde-canvas-paper-overlay');
+              if (doc.documentElement) {
+                doc.documentElement.classList.remove('wde-paged-lock');
+                doc.documentElement.style.removeProperty('zoom');
+                doc.documentElement.style.removeProperty('font-size');
+              }
+              if (doc.body) {
+                doc.body.classList.remove('wde-paged-lock');
+                doc.body.style.removeProperty('zoom');
+                doc.body.style.removeProperty('font-size');
+              }
+            };
+
             if (window.__wdePagedCleanup) {
               window.__wdePagedCleanup();
               window.__wdePagedCleanup = null;
             }
-            var pagedOverlay = document.getElementById('wde-paged-overlay');
-            if (pagedOverlay && pagedOverlay.parentNode) pagedOverlay.parentNode.removeChild(pagedOverlay);
-            document.documentElement.classList.remove('wde-paged-lock');
-            if (document.body) document.body.classList.remove('wde-paged-lock');
-            var styleEl = document.getElementById('wde-web-reader-style');
-            if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
-            var backdrop = document.getElementById('wde-paper-backdrop');
-            if (backdrop && backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
-            var canvasOverlay = document.getElementById('wde-canvas-paper-overlay');
-            if (canvasOverlay && canvasOverlay.parentNode) canvasOverlay.parentNode.removeChild(canvasOverlay);
-            return 'REMOVED';
+            cleanDoc(document);
+
+            try {
+              var frames = document.querySelectorAll('iframe');
+              for (var f = 0; f < frames.length; f++) {
+                try {
+                  if (frames[f].contentDocument) cleanDoc(frames[f].contentDocument);
+                } catch (eF) {}
+              }
+            } catch (eFrames) {}
+
+            // Áp dụng lại ngay tỉ lệ duyệt web chuẩn 95% và chặn Text Autosizer phóng to sót lại từ chế độ đọc
+            var head = document.head || document.documentElement;
+            if (head) {
+              var normStyle = document.getElementById('$NORMAL_BROWSE_STYLE_ID');
+              if (!normStyle) {
+                normStyle = document.createElement('style');
+                normStyle.id = '$NORMAL_BROWSE_STYLE_ID';
+                head.appendChild(normStyle);
+              }
+              normStyle.textContent =
+                'html { zoom: $NORMAL_BROWSE_SCALE_CSS !important; -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }';
+            }
+
+            // Nếu WebView bị phóng to visualViewport do đổi cỡ chữ lớn trong Chế độ Đọc web -> ép đặt lại scale 1.0 rồi trả viewport gốc
+            try {
+              var vv = window.visualViewport;
+              var vpMeta = document.querySelector('meta[name="viewport"]');
+              if (vpMeta) {
+                var origContent = vpMeta.getAttribute('data-wde-orig-viewport');
+                if (origContent === null) {
+                  origContent = vpMeta.getAttribute('content') || '';
+                }
+                if (vv && vv.scale && vv.scale > 1.01) {
+                  var stripped = origContent
+                    .replace(/,?\s*(initial-scale|maximum-scale|minimum-scale)\s*=\s*[^,]+/gi, '')
+                    .replace(/^[\s,]+|[\s,]+$/g, '');
+                  var resetContent = (stripped ? stripped + ', ' : 'width=device-width, ') + 'initial-scale=1.0, maximum-scale=1.0';
+                  vpMeta.setAttribute('content', resetContent);
+                  requestAnimationFrame(function() {
+                    requestAnimationFrame(function() {
+                      if (vpMeta && vpMeta.parentNode) {
+                        vpMeta.setAttribute('content', origContent);
+                      }
+                    });
+                  });
+                } else if (vpMeta.getAttribute('data-wde-orig-viewport') !== null) {
+                  vpMeta.setAttribute('content', origContent);
+                }
+              }
+            } catch (eVp) {}
+
+            if (document.documentElement) {
+              void document.documentElement.offsetHeight;
+            }
+            return 'REMOVED_AND_RESET_95';
           } catch (e) {
             return 'ERR';
           }

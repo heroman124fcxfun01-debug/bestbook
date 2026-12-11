@@ -160,9 +160,13 @@ class VieNeuNanoUnitTest {
     fun testFinalCodaSeparationAndRoundedUWithNfcAndNfd() {
         val tokenizer = loadTurboTokenizer()
 
-        // 1. Final -ch (after a, ê, i) -> palatal /c/, never /k/
-        assertEquals("kˈɛɜc", VieNeuPhonemizer.phonemizeWord("cách"))
-        assertEquals("sˈɛ6c", VieNeuPhonemizer.phonemizeWord("sạch"))
+        // 1. Final -ch (after a, ê, i) -> palatal /c/, never /k/, with short /a/ (never /ɛ/ -> "cec"/"séc")
+        assertEquals("kˈaɜc", VieNeuPhonemizer.phonemizeWord("cách"))
+        assertEquals("sˈaɜc", VieNeuPhonemizer.phonemizeWord("sách"))
+        assertEquals("xˈaɜc", VieNeuPhonemizer.phonemizeWord("khách"))
+        assertEquals("sˈa6c", VieNeuPhonemizer.phonemizeWord("sạch"))
+        assertEquals("bˈa6c", VieNeuPhonemizer.phonemizeWord("bạch"))
+        assertEquals("hwˈa6c", VieNeuPhonemizer.phonemizeWord("hoạch"))
         assertEquals("tˈiɜc", VieNeuPhonemizer.phonemizeWord("thích"))
         assertEquals("ˈeɜc", VieNeuPhonemizer.phonemizeWord("ếch"))
         assertEquals("lˈe6c", VieNeuPhonemizer.phonemizeWord("lệch"))
@@ -170,7 +174,7 @@ class VieNeuNanoUnitTest {
         // 2. Final -t -> exact sea-g2p dental /t̪/, strictly separated from /k/
         assertEquals("hˈaɜt̪", VieNeuPhonemizer.phonemizeWord("hắt"))
         assertEquals("hˈaɜk", VieNeuPhonemizer.phonemizeWord("hắc"))
-        assertEquals("hˈɛɜc", VieNeuPhonemizer.phonemizeWord("hách"))
+        assertEquals("hˈaɜc", VieNeuPhonemizer.phonemizeWord("hách"))
         assertEquals("tˈə6t̪", VieNeuPhonemizer.phonemizeWord("thật"))
         assertEquals("mˈəɜt̪", VieNeuPhonemizer.phonemizeWord("mất"))
         assertEquals("hˈeɜt̪", VieNeuPhonemizer.phonemizeWord("hết"))
@@ -190,8 +194,17 @@ class VieNeuNanoUnitTest {
         val nfcIpa = VieNeuPhonemizer.phonemize(VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT, emotionTags = emptyMap())
         val nfdIpa = VieNeuPhonemizer.phonemize(nfdSample, emotionTags = emptyMap())
         assertEquals("NFC and NFD inputs must produce identical IPA", nfcIpa, nfdIpa)
-        assertEquals("kˈɛɜc sˈɛ6c tˈə6t̪ zˌaː lˈuɜk ˈəm tˈɛɲ", nfcIpa)
+        assertEquals("kˈaɜc sˈa6c tˈə6t̪ zˌaː lˈuɜk ˈəm tˈaɲ", nfcIpa)
         assertCleanTurboEncoding("diagnostic sample", nfcIpa, tokenizer)
+
+        // 5. Long sentence containing "cách" and "sách" must never emit /ɛ/ + /c/ ("cec"/"séc")
+        val longAchSentence =
+            "Trong phòng đọc yên tĩnh, anh ấy cẩn thận mở từng trang sách cũ và tìm ra một cách giải thích thật mạch lạc cho khách nghe."
+        val longAchIpa = VieNeuPhonemizer.phonemize(longAchSentence, emotionTags = emptyMap())
+        assertTrue("Expected 'sách' as sˈaɜc in long sentence, got: $longAchIpa", longAchIpa.contains("sˈaɜc"))
+        assertTrue("Expected 'cách' as kˈaɜc in long sentence, got: $longAchIpa", longAchIpa.contains("kˈaɜc"))
+        assertTrue("Must never emit ɛɜc/ɛ6c in Vietnamese sentence, got: $longAchIpa", !longAchIpa.contains("ɛɜc") && !longAchIpa.contains("ɛ6c"))
+        assertCleanTurboEncoding("long -ach sentence", longAchIpa, tokenizer)
     }
 
     @Test
@@ -560,17 +573,17 @@ class VieNeuNanoUnitTest {
 
         // 1. Regression for "âm thanh rì rào" / "âm thanh rò rào" ('r' -> 'z', zero untrained 'ʐ')
         val riRaoIpa = VieNeuPhonemizer.phonemize("âm thanh rì rào", emotionTags = emptyMap())
-        assertEquals("ˈəm tˈɛɲ zˈi2 zˈaː2w", riRaoIpa)
+        assertEquals("ˈəm tˈaɲ zˈi2 zˈaː2w", riRaoIpa)
         assertTrue("Must not emit untrained ʐ in Turbo IPA: $riRaoIpa", !riRaoIpa.contains('ʐ'))
         assertCleanTurboEncoding("âm thanh rì rào", riRaoIpa, tokenizer)
 
         val roRaoIpa = VieNeuPhonemizer.phonemize("âm thanh rò rào", emotionTags = emptyMap())
-        assertEquals("ˈəm tˈɛɲ zˈɔ2 zˈaː2w", roRaoIpa)
+        assertEquals("ˈəm tˈaɲ zˈɔ2 zˈaː2w", roRaoIpa)
         assertCleanTurboEncoding("âm thanh rò rào", roRaoIpa, tokenizer)
 
         // 2. Regression for "tí tách tí tách"
         val tiTachIpa = VieNeuPhonemizer.phonemize("tí tách tí tách", emotionTags = emptyMap())
-        assertEquals("t̪ˈiɜ t̪ˈɛɜc t̪ˈiɜ t̪ˈɛɜc", tiTachIpa)
+        assertEquals("t̪ˈiɜ t̪ˈaɜc t̪ˈiɜ t̪ˈaɜc", tiTachIpa)
         assertCleanTurboEncoding("tí tách tí tách", tiTachIpa, tokenizer)
 
         // 3. Full sweep across every Vietnamese onset, rhyme, coda, and all 6 tones -> zero UNK/raw bytes
@@ -649,7 +662,7 @@ class VieNeuNanoUnitTest {
 
         // 1. "Ngoài đồi gió đang trở lạnh." -> ngắt tự nhiên sau "đồi" ("Ngoài đồi, gió đang trở lạnh.")
         val ipa1 = VieNeuPhonemizer.phonemize("Ngoài đồi gió đang trở lạnh.", emotionTags = emptyMap())
-        assertEquals("ŋwˌaː2j ɗˈo2j, zˈɔɜ ɗˌaːŋ tʃˈəː4 lˈɛ6ɲ.", ipa1)
+        assertEquals("ŋwˌaː2j ɗˈo2j, zˈɔɜ ɗˌaːŋ tʃˈəː4 lˈa6ɲ.", ipa1)
         assertCleanTurboEncoding("fronted adjunct 1", ipa1, tokenizer)
 
         // 2. Danh từ địa điểm 2 tiếng ("bờ sông") được giữ trọn trước khi ngắt sang Chủ ngữ "gió đang..."

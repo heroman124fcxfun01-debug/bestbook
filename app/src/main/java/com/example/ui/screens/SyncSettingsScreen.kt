@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.rounded.Close
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.sync.CloudProviderType
 import com.example.sync.CloudSyncConstants
@@ -66,12 +67,15 @@ import com.example.sync.ConflictResolutionChoice
 import com.example.sync.RemoteCollectionPreview
 import com.example.ui.CloudSyncUiState
 import com.example.ui.GoogleDriveJsonAction
+import com.example.ui.components.GoogleDriveJsonReportDialog
+import com.example.ui.components.GoogleDriveSelectiveSyncDialog
 import com.example.ui.components.Ios3DCircleIconButton
 import com.example.ui.components.Ios3DSurfacePillButton
 import com.example.ui.components.IosFloatingDialog
 import com.example.ui.components.IosPrimaryButton
 import com.example.ui.components.NeoBrutalistPressBox
 import com.example.ui.components.ReadingPositionConflictDialog
+import com.example.ui.components.formatDriveBytesShort
 import com.example.ui.components.neoHardOffsetShadow
 import com.example.ui.components.neoInkBorderColor
 import com.example.ui.components.neoPaperSurfaceColor
@@ -113,6 +117,10 @@ fun SyncSettingsScreen(
     onExportBackupToCloud: (includeStudioData: Boolean) -> Unit = {},
     onImportBackupFromDevice: () -> Unit = {},
     onSyncGoogleDriveBooksAndData: () -> Unit = {},
+    onConfirmGoogleDriveSyncPlan: (Set<String>) -> Unit = {},
+    onDismissGoogleDriveSyncPlan: () -> Unit = {},
+    onCancelGoogleDriveBooksSync: () -> Unit = {},
+    onDismissGoogleDriveJsonReport: () -> Unit = {},
     onBackupJsonToGoogleDrive: () -> Unit = {},
     onRestoreJsonFromGoogleDrive: () -> Unit = {},
     onSyncBookTifloPositions: () -> Unit = {},
@@ -130,6 +138,8 @@ fun SyncSettingsScreen(
 
     BackHandler {
         when {
+            uiState.googleDriveJsonReport != null -> onDismissGoogleDriveJsonReport()
+            uiState.pendingGoogleDriveSyncPlan != null -> onDismissGoogleDriveSyncPlan()
             uiState.pendingPositionConflicts.isNotEmpty() -> onDismissPositionConflicts()
             pendingBackupExportTarget != null -> pendingBackupExportTarget = null
             else -> onBack()
@@ -233,6 +243,7 @@ fun SyncSettingsScreen(
                     onSignInGoogle = onSignInGoogleDrive,
                     onLogoutGoogle = onDisconnectGoogleDrive,
                     onSyncBooksAndData = onSyncGoogleDriveBooksAndData,
+                    onCancelSyncBooksAndData = onCancelGoogleDriveBooksSync,
                     onSaveJsonToDrive = onBackupJsonToGoogleDrive,
                     onLoadJsonFromDrive = onRestoreJsonFromGoogleDrive
                 )
@@ -248,6 +259,25 @@ fun SyncSettingsScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    // Hộp thoại báo cáo chi tiết sau khi Lưu JSON lên Drive / Tải JSON từ Drive
+    val jsonReport = uiState.googleDriveJsonReport
+    if (jsonReport != null) {
+        GoogleDriveJsonReportDialog(
+            report = jsonReport,
+            onDismiss = onDismissGoogleDriveJsonReport
+        )
+    }
+
+    // Hộp thoại tích chọn tệp sách & dữ liệu cần đồng bộ kèm dung lượng (MB)
+    val syncPlan = uiState.pendingGoogleDriveSyncPlan
+    if (syncPlan != null) {
+        GoogleDriveSelectiveSyncDialog(
+            plan = syncPlan,
+            onConfirmSync = onConfirmGoogleDriveSyncPlan,
+            onDismiss = onDismissGoogleDriveSyncPlan
+        )
     }
 
     // Hộp thoại hỏi người dùng khi có xung đột vị trí đọc giữa máy và Google Drive
@@ -297,6 +327,7 @@ private fun UnifiedGoogleDriveSyncCard(
     onSignInGoogle: () -> Unit,
     onLogoutGoogle: () -> Unit,
     onSyncBooksAndData: () -> Unit,
+    onCancelSyncBooksAndData: () -> Unit,
     onSaveJsonToDrive: () -> Unit,
     onLoadJsonFromDrive: () -> Unit
 ) {
@@ -304,10 +335,11 @@ private fun UnifiedGoogleDriveSyncCard(
     val ink = neoInkBorderColor()
     val deepBlue = if (isDark) Color(0xFF1A56DB) else Color(0xFF1246A3)
     val isTestingGoogle = uiState.isTestingProvider == CloudProviderType.GOOGLE_DRIVE
+    val isPreparingPlan = uiState.isPreparingGoogleDrivePlan
     val isSyncingFiles = uiState.isBusy
     val isSavingJson = uiState.isGoogleDriveJsonBusy && uiState.googleDriveJsonAction == GoogleDriveJsonAction.SAVING
     val isLoadingJson = uiState.isGoogleDriveJsonBusy && uiState.googleDriveJsonAction == GoogleDriveJsonAction.LOADING
-    val isAnyDriveBusy = isTestingGoogle || isSyncingFiles || uiState.isGoogleDriveJsonBusy || uiState.isPositionSyncBusy
+    val isAnyDriveBusy = isTestingGoogle || isPreparingPlan || isSyncingFiles || uiState.isGoogleDriveJsonBusy || uiState.isPositionSyncBusy
 
     val lastSyncLabel = remember(uiState.lastSyncAtMillis) {
         if (uiState.lastSyncAtMillis <= 0L) {
@@ -519,52 +551,170 @@ private fun UnifiedGoogleDriveSyncCard(
                 color = ink.copy(alpha = 0.16f)
             )
 
-            // PHẦN DƯỚI: 1 nút đồng bộ file (xanh đậm) & hàng 2 nút JSON viền nổi
-            // 1. Nút chính màu xanh đậm: "Đồng bộ file sách & dữ liệu"
-            NeoBrutalistPressBox(
-                onClick = onSyncBooksAndData,
-                enabled = !isAnyDriveBusy,
-                isPill = true,
-                shadowOffset = 3.dp,
-                pressDepth = 2.dp,
-                borderWidth = 1.5.dp,
-                containerColor = deepBlue,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("google_drive_sync_books_data_button")
+            // PHẦN DƯỚI: 1 nút đồng bộ file (xanh đậm) + nút Huỷ bên cạnh khi đang kiểm tra/đồng bộ
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp)
+                NeoBrutalistPressBox(
+                    onClick = onSyncBooksAndData,
+                    enabled = !isAnyDriveBusy,
+                    isPill = true,
+                    shadowOffset = 3.dp,
+                    pressDepth = 2.dp,
+                    borderWidth = 1.5.dp,
+                    containerColor = deepBlue,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("google_drive_sync_books_data_button")
                 ) {
-                    if (isSyncingFiles) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(17.dp),
-                            strokeWidth = 2.2.dp,
-                            color = Color.White
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Sync,
-                            contentDescription = "Đồng bộ file sách & dữ liệu",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    ) {
+                        if (isSyncingFiles || isPreparingPlan) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(17.dp),
+                                strokeWidth = 2.2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Sync,
+                                contentDescription = "Đồng bộ file sách & dữ liệu",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Text(
+                            text = when {
+                                isPreparingPlan -> "Đang quét file & dung lượng..."
+                                isSyncingFiles -> "Đang đồng bộ file sách..."
+                                else -> "Đồng bộ file sách & dữ liệu"
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = if (isSyncingFiles) {
-                            "Đang đồng bộ file sách & dữ liệu..."
-                        } else {
-                            "Đồng bộ file sách & dữ liệu"
-                        },
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                }
+
+                // Nút Huỷ đặt ngay bên cạnh khi đang quét danh sách hoặc đang đồng bộ mục lớn
+                if (isSyncingFiles || isPreparingPlan) {
+                    NeoBrutalistPressBox(
+                        onClick = onCancelSyncBooksAndData,
+                        enabled = true,
+                        isPill = true,
+                        shadowOffset = 2.5.dp,
+                        pressDepth = 1.8.dp,
+                        borderWidth = 1.5.dp,
+                        containerColor = IosRed,
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("google_drive_cancel_sync_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Huỷ đồng bộ",
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = "Huỷ",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Giải thích rõ đồng bộ file sách & dữ liệu đồng bộ cái gì
+            if (!isSyncingFiles && !isPreparingPlan) {
+                Text(
+                    text = "Gồm tệp sách (.epub, .pdf) thiếu giữa máy & Drive + dữ liệu tiến độ, dấu trang, cài đặt. Khi nhấn sẽ hiện bảng tích chọn từng mục kèm dung lượng (MB).",
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+            }
+
+            // Thanh tiến trình chi tiết theo từng tệp & dung lượng (MB) khi đang đồng bộ
+            val activeSyncProgress = uiState.googleDriveSyncProgress
+            AnimatedVisibility(visible = isSyncingFiles && activeSyncProgress != null) {
+                if (activeSyncProgress != null) {
+                    val progressFraction = if (activeSyncProgress.totalBytes > 0L) {
+                        (activeSyncProgress.completedBytes.toFloat() / activeSyncProgress.totalBytes.toFloat())
+                            .coerceIn(0.03f, 1f)
+                    } else if (activeSyncProgress.totalItems > 0) {
+                        (activeSyncProgress.currentIndex.toFloat() / activeSyncProgress.totalItems.toFloat())
+                            .coerceIn(0.05f, 1f)
+                    } else {
+                        0.05f
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(neoSecondaryPaperColor())
+                            .border(1.2.dp, ink.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(10.dp)
+                            .testTag("google_drive_active_sync_progress"),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${activeSyncProgress.directionLabel} (${activeSyncProgress.currentIndex}/${activeSyncProgress.totalItems})",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = deepBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${formatDriveBytesShort(activeSyncProgress.completedBytes)} / ${formatDriveBytesShort(activeSyncProgress.totalBytes)}",
+                                fontSize = 10.5.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "${activeSyncProgress.currentItemTitle} (${formatDriveBytesShort(activeSyncProgress.currentItemSizeBytes)})",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LinearProgressIndicator(
+                            progress = { progressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = deepBlue,
+                            trackColor = ink.copy(alpha = 0.14f)
+                        )
+                    }
                 }
             }
 

@@ -98,6 +98,7 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -121,6 +122,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -225,6 +227,7 @@ import com.example.ui.components.ReaderAudioSettingsSheetContent
 import com.example.ui.components.ReaderGlassInnerButton
 import com.example.ui.components.ReaderInBookSearchOverlay
 import com.example.ui.components.ReaderLiquidPageScrubberPill
+import com.example.ui.components.ReaderReturnToReadingBeanPill
 import com.example.ui.components.ReaderQuickTranslatePopover
 import com.example.ui.components.ReaderTranslucentGlassPillContainer
 import com.example.ui.components.ReaderWaterDropletButton
@@ -441,6 +444,9 @@ fun BookReaderScreen(
             showAudioBar = true
             isTtsReadingModeActive = true
             isControlsVisible = true
+            // Đợi hiệu ứng chuyển từ đĩa than sang giao diện đọc hoàn tất trước khi xóa cờ,
+            // tránh kích hoạt recompose lại MainActivity/NavHost ngay giữa khung hình đầu tiên.
+            kotlinx.coroutines.delay(320L)
             onConsumeOpenAudioInterface()
         }
     }
@@ -451,6 +457,15 @@ fun BookReaderScreen(
     var chapterScrubberCurrentPage by remember(readerState.chapterLoadNonce) { mutableIntStateOf(0) }
     var chapterScrubberJumpAction by remember(readerState.chapterLoadNonce) {
         mutableStateOf<((Int) -> Unit)?>(null)
+    }
+    // Khi đang bật nghe sách mà người dùng tự lướt/kéo sang trang khác:
+    // KHÔNG tự động giật về chỗ đang đọc, đồng thời hiện popup nhỏ "Về chỗ đọc" phía trên thanh kéo tời trang
+    var isUserBrowsingAwayFromAudio by remember(activeBook?.id) { mutableStateOf(false) }
+    var isProgrammaticVerticalAudioScroll by remember { mutableStateOf(false) }
+    var activeSpokenHorizontalPageIndex by remember(readerState.chapterLoadNonce) { mutableIntStateOf(-1) }
+    var currentVisibleHorizontalPageIndex by remember(readerState.chapterLoadNonce) { mutableIntStateOf(0) }
+    var jumpToActiveAudioInChapterAction by remember(readerState.chapterLoadNonce) {
+        mutableStateOf<(() -> Unit)?>(null)
     }
 
     val allPronunciationRules by PronunciationDictionaryManager.rulesFlow.collectAsStateWithLifecycle()
@@ -550,6 +565,7 @@ fun BookReaderScreen(
 
     val latestState by rememberUpdatedState(readerState)
     val latestSpeakingIdx by rememberUpdatedState(speakingParagraphIndex)
+    val latestSpeakingWordStart by rememberUpdatedState(speakingWordStart)
     val latestTrackedPara by rememberUpdatedState(currentTrackedParagraphIndex)
 
     // Nền "Giấy cổ chiều sâu" 3D / Ảnh nền tùy chỉnh + màu chữ mực đen nâu sâu in nổi #1A140E
@@ -631,6 +647,7 @@ fun BookReaderScreen(
 
     fun playFromParagraph(paraIdx: Int, charOffset: Int = 0) {
         val bookId = readerState.book?.id ?: return
+        isUserBrowsingAwayFromAudio = false
         requestNotifPermissionIfNeeded()
         BookAudioPlaybackService.playAt(
             context = context,
@@ -644,6 +661,8 @@ fun BookReaderScreen(
     LaunchedEffect(isPlayingAudio) {
         if (isPlayingAudio) {
             isTtsReadingModeActive = true
+        } else {
+            isUserBrowsingAwayFromAudio = false
         }
     }
 
@@ -711,16 +730,19 @@ fun BookReaderScreen(
     }
 
     // Auto-sync visual reader chapter whenever background service advances to another chapter
+    // (KHÔNG tự giật chương khi người dùng đang tự lướt đi xem nơi khác trong lúc nghe)
     LaunchedEffect(
         audioPlaybackState.bookId,
         audioPlaybackState.chapterIndex,
         audioPlaybackState.isPlaying,
-        readerState.book?.id
+        readerState.book?.id,
+        isUserBrowsingAwayFromAudio
     ) {
         val openBookId = readerState.book?.id
         if (openBookId != null &&
             audioPlaybackState.bookId == openBookId &&
             audioPlaybackState.isPlaying &&
+            !isUserBrowsingAwayFromAudio &&
             audioPlaybackState.chapterIndex != readerState.currentChapterIndex &&
             !readerState.isLoadingChapter
         ) {
@@ -747,18 +769,43 @@ fun BookReaderScreen(
         }
     }
 
+    // Phát hiện người dùng tự cuộn tay trong chế độ cuộn dọc khi đang nghe -> dừng tự kéo về chỗ đang đọc
+    LaunchedEffect(listState, isPlayingAudio, readerPrefs.scrollDirection) {
+        if (readerPrefs.scrollDirection != ReaderScrollDirection.VERTICAL || !isPlayingAudio) return@LaunchedEffect
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (scrolling && !isProgrammaticVerticalAudioScroll) {
+                    isUserBrowsingAwayFromAudio = true
+                }
+            }
+    }
+
     // Smoothly scroll to the active spoken paragraph when background TTS advances (Vertical mode)
-    LaunchedEffect(speakingParagraphIndex, isPlayingAudio, readerPrefs.scrollDirection) {
+    // Tuyệt đối không tự giật về chỗ đang đọc nếu người dùng đã tự lướt đi trang/đoạn khác
+    LaunchedEffect(
+        speakingParagraphIndex,
+        isPlayingAudio,
+        readerPrefs.scrollDirection,
+        isUserBrowsingAwayFromAudio
+    ) {
         if (isPlayingAudio &&
             speakingParagraphIndex >= 0 &&
             speakingParagraphIndex < readerState.paragraphs.size
         ) {
-            currentTrackedParagraphIndex = speakingParagraphIndex
-            if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
-                val targetItemIndex = speakingParagraphIndex + 1
-                val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
-                if (targetItemIndex !in visibleIndices) {
-                    runCatching { listState.animateScrollToItem(targetItemIndex) }
+            if (!isUserBrowsingAwayFromAudio) {
+                currentTrackedParagraphIndex = speakingParagraphIndex
+                if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
+                    val targetItemIndex = speakingParagraphIndex + 1
+                    val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+                    if (targetItemIndex !in visibleIndices) {
+                        isProgrammaticVerticalAudioScroll = true
+                        try {
+                            runCatching { listState.animateScrollToItem(targetItemIndex) }
+                        } finally {
+                            isProgrammaticVerticalAudioScroll = false
+                        }
+                    }
                 }
             }
         }
@@ -795,7 +842,24 @@ fun BookReaderScreen(
             ((totalParas + parasPerVirtualPage - 1) / parasPerVirtualPage).coerceAtLeast(1)
         }
         chapterScrubberTotalPages = virtualPages
+        jumpToActiveAudioInChapterAction = {
+            val spokenIdx = latestSpeakingIdx
+            if (spokenIdx in 0 until totalParas) {
+                currentTrackedParagraphIndex = spokenIdx
+                coroutineScope.launch {
+                    isProgrammaticVerticalAudioScroll = true
+                    try {
+                        runCatching { listState.animateScrollToItem(1 + spokenIdx) }
+                    } finally {
+                        isProgrammaticVerticalAudioScroll = false
+                    }
+                }
+            }
+        }
         chapterScrubberJumpAction = { targetVirtualPage ->
+            if (isPlayingAudio) {
+                isUserBrowsingAwayFromAudio = true
+            }
             val maxVirtualIdx = (virtualPages - 1).coerceAtLeast(0)
             val clampedPage = targetVirtualPage.coerceIn(0, maxVirtualIdx)
             val targetPara = if (clampedPage >= maxVirtualIdx) {
@@ -950,7 +1014,12 @@ fun BookReaderScreen(
                         if (target in 0 until readerState.toc.size) {
                             lastSwipedChapterNonce = nonce
                             pendingLandOnLastPageOfChapter = landOnLastPage
-                            latestOnSelectChapterSwipe(target, 0, latestIsPlayingForSwipe)
+                            if (latestIsPlayingForSwipe) {
+                                // Khi đang nghe mà người dùng lướt sang chương khác -> giữ giọng đọc tiếp tục ở chương đang nghe,
+                                // không tự giật về và không ngắt giọng đọc hiện tại
+                                isUserBrowsingAwayFromAudio = true
+                            }
+                            latestOnSelectChapterSwipe(target, 0, false)
                         }
                     }
 
@@ -972,6 +1041,9 @@ fun BookReaderScreen(
                             if (hideControlsIfOpen()) {
                                 return
                             }
+                            if (isPlayingAudio) {
+                                isUserBrowsingAwayFromAudio = true
+                            }
                             if (listState.canScrollBackward) {
                                 coroutineScope.launch {
                                     listState.animateScrollBy(
@@ -987,6 +1059,9 @@ fun BookReaderScreen(
                         fun turnVerticalNextPage() {
                             if (hideControlsIfOpen()) {
                                 return
+                            }
+                            if (isPlayingAudio) {
+                                isUserBrowsingAwayFromAudio = true
                             }
                             if (listState.canScrollForward) {
                                 coroutineScope.launch {
@@ -1390,7 +1465,30 @@ fun BookReaderScreen(
                             } else {
                                 imageBlockHeightPx
                             }
-                            ReaderLinePaginator.paginate(
+                            val firstParaHash = readerState.paragraphs.firstOrNull()?.hashCode() ?: 0
+                            val lastParaHash = readerState.paragraphs.lastOrNull()?.hashCode() ?: 0
+                            val paginationCacheKey = buildString(128) {
+                                append(activeBook?.id ?: "")
+                                append('|').append(readerState.currentChapterIndex)
+                                append('|').append(readerState.paragraphs.size)
+                                append('|').append(firstParaHash)
+                                append('|').append(lastParaHash)
+                                append('|').append(readerPrefs.translationMode.name)
+                                append('|').append(readerState.translatedParagraphs.size)
+                                append('|').append(contentWidthPx)
+                                append('|').append(availableContentHeightPx)
+                                append('|').append(firstPageHeaderHeightPx)
+                                append('|').append(paragraphGapPx)
+                                append('|').append(imageBlockHeightPx)
+                                append('|').append(coverHeroHeightPx)
+                                append('|').append(readerPrefs.fontId)
+                                append('|').append(fontSize)
+                                append('|').append(activeBodyFontWeight.weight)
+                                append('|').append(readerPrefs.lineHeightMultiplier)
+                                append('|').append(readerPrefs.letterSpacingSp)
+                            }
+                            ReaderLinePaginator.paginateCached(
+                                cacheKey = paginationCacheKey,
                                 paragraphs = readerState.paragraphs,
                                 measurer = lineMeasurer,
                                 availableHeightPx = availableContentHeightPx,
@@ -1493,9 +1591,15 @@ fun BookReaderScreen(
                             snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
                                 .distinctUntilChanged()
                                 .collect { (scrolling, settled) ->
+                                    if (scrolling && activeProgrammaticTurnToken == 0L && latestIsPlayingForSwipe) {
+                                        isUserBrowsingAwayFromAudio = true
+                                    }
                                     if (!scrolling && activeProgrammaticTurnToken == 0L) {
                                         val clamped = settled.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                                         if (targetPageIndex != clamped) {
+                                            if (latestIsPlayingForSwipe) {
+                                                isUserBrowsingAwayFromAudio = true
+                                            }
                                             targetPageIndex = clamped
                                             updateReadingAnchorFromPage(clamped)
                                         }
@@ -1507,13 +1611,38 @@ fun BookReaderScreen(
                         val book3DController = remember(readerState.chapterLoadNonce) {
                             RealBook3DPageTurnController()
                         }
+                        var isProgrammatic3DAudioTurn by remember(readerState.chapterLoadNonce) {
+                            mutableStateOf(false)
+                        }
 
                         // Đồng bộ thanh viên thuốc tời nhanh nhiều trang trong 1 chương (chế độ lật ngang & lật 3D)
                         LaunchedEffect(pages, safePageIndex, readerState.chapterLoadNonce, useRealBook3DEngine) {
                             val total = pages.size.coerceAtLeast(1)
                             chapterScrubberTotalPages = total
                             chapterScrubberCurrentPage = safePageIndex.coerceIn(0, total - 1)
+                            currentVisibleHorizontalPageIndex = safePageIndex.coerceIn(0, total - 1)
+                            jumpToActiveAudioInChapterAction = {
+                                if (pages.isNotEmpty() && latestSpeakingIdx >= 0) {
+                                    val spokenPage = ReaderLinePaginator.findPageIndexForSpokenWord(
+                                        pages = pages,
+                                        paragraphIndex = latestSpeakingIdx,
+                                        wordStartCharInParagraph = latestSpeakingWordStart
+                                    ).coerceIn(0, pages.lastIndex)
+                                    targetPageIndex = spokenPage
+                                    updateReadingAnchorFromPage(spokenPage)
+                                    if (useRealBook3DEngine) {
+                                        coroutineScope.launch {
+                                            runCatching { pagerState.scrollToPage(spokenPage) }
+                                        }
+                                    } else {
+                                        animateToTargetPage(spokenPage, immediate = false)
+                                    }
+                                }
+                            }
                             chapterScrubberJumpAction = { destPage ->
+                                if (latestIsPlayingForSwipe) {
+                                    isUserBrowsingAwayFromAudio = true
+                                }
                                 val maxIdx = (pages.size - 1).coerceAtLeast(0)
                                 val clamped = destPage.coerceIn(0, maxIdx)
                                 if (targetPageIndex != clamped) {
@@ -1537,7 +1666,7 @@ fun BookReaderScreen(
                             val targetPage = if (pendingLandOnLastPageOfChapter) {
                                 pendingLandOnLastPageOfChapter = false
                                 pages.lastIndex
-                            } else if (isPlayingAudio && speakingParagraphIndex >= 0) {
+                            } else if (isPlayingAudio && speakingParagraphIndex >= 0 && !isUserBrowsingAwayFromAudio) {
                                 ReaderLinePaginator.findPageIndexForSpokenWord(
                                     pages = pages,
                                     paragraphIndex = speakingParagraphIndex,
@@ -1567,22 +1696,34 @@ fun BookReaderScreen(
                         }
 
                         // Tự động lật trang mượt mà khi TTS đọc hết từ cuối của trang hiện tại và chuyển sang trang mới
+                        // (CHỈ tự lật khi người dùng KHÔNG tự lướt đi nơi khác — tuyệt đối không tự giật về chỗ đang đọc!)
                         var lastAutoSyncedSpokenPage by remember(readerState.chapterLoadNonce, pages.size) {
                             mutableIntStateOf(-1)
                         }
-                        LaunchedEffect(speakingParagraphIndex, speakingWordStart, isPlayingAudio, pages) {
+                        LaunchedEffect(
+                            speakingParagraphIndex,
+                            speakingWordStart,
+                            isPlayingAudio,
+                            pages,
+                            isUserBrowsingAwayFromAudio
+                        ) {
                             if (isPlayingAudio && speakingParagraphIndex >= 0 && pages.isNotEmpty()) {
-                                anchorParagraphIndex = speakingParagraphIndex
-                                anchorCharInParagraph = speakingWordStart.coerceAtLeast(0)
                                 val targetPage = ReaderLinePaginator.findPageIndexForSpokenWord(
                                     pages = pages,
                                     paragraphIndex = speakingParagraphIndex,
                                     wordStartCharInParagraph = speakingWordStart
                                 ).coerceIn(0, pages.lastIndex)
+                                activeSpokenHorizontalPageIndex = targetPage
+                                if (isUserBrowsingAwayFromAudio) {
+                                    return@LaunchedEffect
+                                }
+                                anchorParagraphIndex = speakingParagraphIndex
+                                anchorCharInParagraph = speakingWordStart.coerceAtLeast(0)
                                 if (targetPage != lastAutoSyncedSpokenPage) {
                                     lastAutoSyncedSpokenPage = targetPage
                                     if (targetPageIndex != targetPage) {
                                         if (useRealBook3DEngine && targetPage == targetPageIndex + 1) {
+                                            isProgrammatic3DAudioTurn = true
                                             book3DController.turnNext()
                                         } else {
                                             targetPageIndex = targetPage
@@ -1592,6 +1733,7 @@ fun BookReaderScreen(
                                 }
                             } else if (!isPlayingAudio) {
                                 lastAutoSyncedSpokenPage = -1
+                                activeSpokenHorizontalPageIndex = -1
                             }
                         }
 
@@ -1634,6 +1776,9 @@ fun BookReaderScreen(
                             if (hideControlsIfOpen()) {
                                 return
                             }
+                            if (latestIsPlayingForSwipe) {
+                                isUserBrowsingAwayFromAudio = true
+                            }
                             if (useRealBook3DEngine) {
                                 book3DController.turnPrev()
                                 return
@@ -1654,6 +1799,9 @@ fun BookReaderScreen(
                         fun turnToNextPage() {
                             if (hideControlsIfOpen()) {
                                 return
+                            }
+                            if (latestIsPlayingForSwipe) {
+                                isUserBrowsingAwayFromAudio = true
                             }
                             if (useRealBook3DEngine) {
                                 book3DController.turnNext()
@@ -1908,6 +2056,11 @@ fun BookReaderScreen(
                                     controller = book3DController,
                                     onPageCommitted = { newPage ->
                                         val clamped = newPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                                        if (isProgrammatic3DAudioTurn) {
+                                            isProgrammatic3DAudioTurn = false
+                                        } else if (latestIsPlayingForSwipe) {
+                                            isUserBrowsingAwayFromAudio = true
+                                        }
                                         targetPageIndex = clamped
                                         updateReadingAnchorFromPage(clamped)
                                     },
@@ -2391,7 +2544,7 @@ fun BookReaderScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // + Tùy chỉnh chữ, nền giấy, lề, dịch và kiểu lật trang
+                        // 👁 Tùy chỉnh chữ, nền giấy, lề, dịch và kiểu lật trang
                         ReaderWaterDropletButton(
                             onClick = { showAppearancePopover = !showAppearancePopover },
                             isDarkReaderPaper = isDarkReaderPaper,
@@ -2400,10 +2553,10 @@ fun BookReaderScreen(
                             modifier = Modifier.testTag("reader_appearance_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Tùy chỉnh chữ, lề và kiểu lật trang",
+                                imageVector = Icons.Rounded.Visibility,
+                                contentDescription = "Tùy chỉnh hiển thị đọc sách",
                                 tint = if (showAppearancePopover) IosBlue else dropletIconTint,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
 
@@ -2464,10 +2617,79 @@ fun BookReaderScreen(
             }
         }
 
+        // 2b-center-top. Popup nhỏ "Về chỗ đọc" kèm icon hạt đậu nhỏ phía trên thanh kéo tời trang
+        // Hiện khi đang bật nghe sách và người dùng đã lướt sang trang/đoạn khác so với vị trí đang đọc
+        val isVerticalSpokenVisible by remember(listState, speakingParagraphIndex, readerPrefs.scrollDirection) {
+            derivedStateOf {
+                if (readerPrefs.scrollDirection != ReaderScrollDirection.VERTICAL || speakingParagraphIndex < 0) {
+                    false
+                } else {
+                    val targetItem = speakingParagraphIndex + 1
+                    listState.layoutInfo.visibleItemsInfo.any { it.index == targetItem }
+                }
+            }
+        }
+        val isAwayFromActiveReadingPosition = isPlayingAudio &&
+            isUserBrowsingAwayFromAudio &&
+            !readerState.isLoadingChapter && (
+                audioPlaybackState.chapterIndex != readerState.currentChapterIndex ||
+                if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
+                    !isVerticalSpokenVisible
+                } else {
+                    activeSpokenHorizontalPageIndex >= 0 &&
+                        currentVisibleHorizontalPageIndex != activeSpokenHorizontalPageIndex
+                }
+            )
+        val isScrubberPillVisible = (isControlsVisible || showAppearancePopover) && !readerState.isLoadingChapter
+        val returnToReadingBottomPadding by animateDpAsState(
+            targetValue = if (isScrubberPillVisible) {
+                sideControlsBottomPadding + compactDropletSize + 4.dp
+            } else {
+                if (showAudioBar) 82.dp else 30.dp
+            },
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "return_to_reading_bean_bottom_padding"
+        )
+        AnimatedVisibility(
+            visible = isAwayFromActiveReadingPosition,
+            enter = fadeIn(tween(170)) + scaleIn(
+                initialScale = 0.88f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f)
+            ) + slideInVertically(
+                initialOffsetY = { it / 2 },
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f)
+            ),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.90f, animationSpec = tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = returnToReadingBottomPadding)
+        ) {
+            ReaderReturnToReadingBeanPill(
+                isDarkReaderPaper = isDarkReaderPaper,
+                accentColor = IosOrange,
+                onClick = {
+                    isUserBrowsingAwayFromAudio = false
+                    if (audioPlaybackState.chapterIndex != readerState.currentChapterIndex) {
+                        onSelectChapter(
+                            audioPlaybackState.chapterIndex,
+                            audioPlaybackState.paragraphIndex.coerceAtLeast(0),
+                            false
+                        )
+                    } else {
+                        jumpToActiveAudioInChapterAction?.invoke()
+                    }
+                }
+            )
+        }
+
         // 2b-center. Giữa phía dưới màn hình (ngang hàng & cao đúng bằng icon Cài đặt 48.dp):
         // Thanh viên thuốc tời nhanh nhiều trang trong 1 chương với nút kéo giọt nước lỏng (ấn giữ mới kéo được)
         AnimatedVisibility(
-            visible = (isControlsVisible || showAppearancePopover) && !readerState.isLoadingChapter,
+            visible = isScrubberPillVisible,
             enter = slideInVertically(
                 initialOffsetY = { it },
                 animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
@@ -2485,7 +2707,7 @@ fun BookReaderScreen(
                 currentPage = chapterScrubberCurrentPage,
                 totalPages = chapterScrubberTotalPages,
                 isDarkReaderPaper = isDarkReaderPaper,
-                height = compactDropletSize,
+                height = compactDropletSize * (2f / 3f),
                 accentColor = IosOrange,
                 onScrubToPage = { targetPage ->
                     chapterScrubberJumpAction?.invoke(targetPage)

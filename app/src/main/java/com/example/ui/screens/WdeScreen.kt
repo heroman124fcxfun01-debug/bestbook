@@ -595,31 +595,57 @@ fun WdeScreen(
                                         color = primaryInk
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(IosBlue.copy(alpha = 0.14f))
-                                        .border(1.dp, IosBlue.copy(alpha = 0.55f), RoundedCornerShape(50))
-                                        .clickable(onClick = onCreateNewTabAndOpen)
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                                        .testTag("wde_hub_new_tab_button")
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    if (wdeState.tabs.size > 5) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(IosRed.copy(alpha = 0.14f))
+                                                .border(1.dp, IosRed.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                                .testTag("wde_hub_too_many_tabs_badge")
+                                        ) {
+                                            Text(
+                                                text = "Xóa bớt tab",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = IosRed,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(IosBlue.copy(alpha = 0.14f))
+                                            .border(1.dp, IosBlue.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                            .clickable(onClick = onCreateNewTabAndOpen)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                            .testTag("wde_hub_new_tab_button")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = "Mở tab mới",
-                                            tint = IosBlue,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = "Tab mới",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = IosBlue
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "Mở tab mới",
+                                                tint = IosBlue,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "Tab mới",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = IosBlue,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }

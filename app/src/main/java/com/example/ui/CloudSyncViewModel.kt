@@ -14,10 +14,14 @@ import com.example.sync.CloudProviderType
 import com.example.sync.CollectionTransferProgress
 import com.example.sync.ConflictResolutionChoice
 import com.example.sync.DropboxProvider
+import com.example.sync.GoogleDriveJsonReport
+import com.example.sync.GoogleDriveSyncPlan
+import com.example.sync.GoogleDriveSyncTransferProgress
 import com.example.sync.ProviderNotice
 import com.example.sync.ReadingPositionConflict
 import com.example.sync.RemoteCollectionPreview
 import com.example.sync.SyncManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -78,7 +82,11 @@ data class CloudSyncUiState(
     val remoteCollections: List<RemoteCollectionPreview> = emptyList(),
     val isLoadingRemoteCollections: Boolean = false,
     val collectionTransferProgress: CollectionTransferProgress? = null,
-    val bookTifloNotice: ProviderNotice? = null
+    val bookTifloNotice: ProviderNotice? = null,
+    val googleDriveJsonReport: GoogleDriveJsonReport? = null,
+    val isPreparingGoogleDrivePlan: Boolean = false,
+    val pendingGoogleDriveSyncPlan: GoogleDriveSyncPlan? = null,
+    val googleDriveSyncProgress: GoogleDriveSyncTransferProgress? = null
 )
 
 class CloudSyncViewModel(application: Application) : AndroidViewModel(application) {
@@ -90,6 +98,7 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var autoSyncDebounceJob: Job? = null
     private var collectionTransferJob: Job? = null
+    private var googleDriveBooksSyncJob: Job? = null
 
     init {
         refreshConnectionStates()
@@ -205,6 +214,8 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
     fun disconnectGoogleDrive() {
         autoSyncDebounceJob?.cancel()
         collectionTransferJob?.cancel()
+        googleDriveBooksSyncJob?.cancel()
+        googleDriveBooksSyncJob = null
         syncManager.clearPendingBookTifloPositionConflicts()
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingProvider = CloudProviderType.GOOGLE_DRIVE) }
@@ -213,6 +224,11 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update {
                 it.copy(
                     isTestingProvider = null,
+                    isBusy = false,
+                    isPreparingGoogleDrivePlan = false,
+                    pendingGoogleDriveSyncPlan = null,
+                    googleDriveSyncProgress = null,
+                    googleDriveJsonReport = null,
                     googleDriveConnected = false,
                     googleDriveEmail = null,
                     googleDriveNotice = ProviderNotice(
@@ -492,15 +508,20 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun dismissGoogleDriveJsonReport() {
+        _uiState.update { it.copy(googleDriveJsonReport = null) }
+    }
+
     fun backupAppDataJsonToGoogleDrive() {
-        if (_uiState.value.isGoogleDriveJsonBusy || _uiState.value.isBusy) return
+        if (_uiState.value.isGoogleDriveJsonBusy || _uiState.value.isBusy || _uiState.value.isPreparingGoogleDrivePlan) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isGoogleDriveJsonBusy = true,
                     googleDriveJsonAction = GoogleDriveJsonAction.SAVING,
+                    googleDriveJsonReport = null,
                     googleDriveNotice = ProviderNotice(
-                        message = "Đang lưu tiến độ đọc, ghi chú & cài đặt lên reading_progress.json...",
+                        message = "Đang lưu tiến độ đọc, dấu trang, cài đặt & từ điển lên reading_progress.json...",
                         isError = false
                     ),
                     syncStatusMessage = "Đang lưu reading_progress.json lên Google Drive...",
@@ -513,6 +534,7 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
                     isGoogleDriveJsonBusy = false,
                     googleDriveJsonAction = null,
                     lastSyncAtMillis = syncManager.credentialStore.lastSyncAtMillis,
+                    googleDriveJsonReport = result.report,
                     googleDriveNotice = ProviderNotice(
                         message = result.message,
                         isError = !result.success
@@ -528,14 +550,15 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun restoreLatestAppDataJsonFromGoogleDrive(onDataRestored: () -> Unit = {}) {
-        if (_uiState.value.isGoogleDriveJsonBusy || _uiState.value.isBusy) return
+        if (_uiState.value.isGoogleDriveJsonBusy || _uiState.value.isBusy || _uiState.value.isPreparingGoogleDrivePlan) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isGoogleDriveJsonBusy = true,
                     googleDriveJsonAction = GoogleDriveJsonAction.LOADING,
+                    googleDriveJsonReport = null,
                     googleDriveNotice = ProviderNotice(
-                        message = "Đang đọc reading_progress.json từ Google Drive để khôi phục...",
+                        message = "Đang đối chiếu tiến độ đọc trong reading_progress.json trên Google Drive...",
                         isError = false
                     ),
                     syncStatusMessage = "Đang tải reading_progress.json từ Google Drive...",
@@ -548,6 +571,7 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
                     isGoogleDriveJsonBusy = false,
                     googleDriveJsonAction = null,
                     lastSyncAtMillis = syncManager.credentialStore.lastSyncAtMillis,
+                    googleDriveJsonReport = result.report,
                     googleDriveNotice = ProviderNotice(
                         message = result.message,
                         isError = !result.success
@@ -556,48 +580,148 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
                     syncStatusIsError = !result.success
                 )
             }
-            if (result.success) {
+            if (result.success && (result.updatedLocalBooksCount > 0 || result.restoredPrefsGroups > 0)) {
                 refreshConnectionStates()
                 onDataRestored()
             }
         }
     }
 
-    fun syncGoogleDriveBooksAndData(onLibraryChanged: () -> Unit = {}) {
-        if (_uiState.value.isBusy || _uiState.value.isGoogleDriveJsonBusy) return
-        viewModelScope.launch {
+    /**
+     * Quét danh sách tệp sách trên máy và Google Drive cùng dung lượng (MB)
+     * để người dùng tích chọn trước khi đồng bộ.
+     */
+    fun prepareGoogleDriveBooksAndDataSync() {
+        if (_uiState.value.isBusy || _uiState.value.isGoogleDriveJsonBusy || _uiState.value.isPreparingGoogleDrivePlan) return
+        googleDriveBooksSyncJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    isBusy = true,
+                    isPreparingGoogleDrivePlan = true,
+                    pendingGoogleDriveSyncPlan = null,
                     googleDriveNotice = ProviderNotice(
-                        message = "Đang đồng bộ tệp sách (.epub, .pdf) & dữ liệu trong thư mục BookTiflo...",
+                        message = "Đang kiểm tra tệp sách (.epub, .pdf) & dung lượng trên Google Drive...",
+                        isError = false
+                    )
+                )
+            }
+            try {
+                val (plan, err) = syncManager.prepareGoogleDriveBooksAndDataPlan()
+                if (plan == null) {
+                    val msg = err ?: "Không thể kiểm tra danh sách đồng bộ trên Google Drive."
+                    _uiState.update {
+                        it.copy(
+                            isPreparingGoogleDrivePlan = false,
+                            pendingGoogleDriveSyncPlan = null,
+                            googleDriveNotice = ProviderNotice(message = msg, isError = true),
+                            syncStatusMessage = msg,
+                            syncStatusIsError = true
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isPreparingGoogleDrivePlan = false,
+                            pendingGoogleDriveSyncPlan = plan,
+                            googleDriveNotice = null
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                val cancelMsg = "Đã huỷ kiểm tra danh sách đồng bộ Google Drive."
+                _uiState.update {
+                    it.copy(
+                        isPreparingGoogleDrivePlan = false,
+                        pendingGoogleDriveSyncPlan = null,
+                        googleDriveNotice = ProviderNotice(message = cancelMsg, isError = false),
+                        syncStatusMessage = cancelMsg,
+                        syncStatusIsError = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissGoogleDriveSyncPlan() {
+        _uiState.update { it.copy(pendingGoogleDriveSyncPlan = null) }
+    }
+
+    fun startSelectedGoogleDriveBooksAndDataSync(
+        selectedIds: Set<String>,
+        onLibraryChanged: () -> Unit = {}
+    ) {
+        val plan = _uiState.value.pendingGoogleDriveSyncPlan ?: return
+        if (_uiState.value.isBusy || _uiState.value.isGoogleDriveJsonBusy) return
+        googleDriveBooksSyncJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    pendingGoogleDriveSyncPlan = null,
+                    isBusy = true,
+                    googleDriveSyncProgress = GoogleDriveSyncTransferProgress(
+                        currentIndex = 0,
+                        totalItems = selectedIds.size,
+                        currentItemTitle = "Đang khởi tạo đồng bộ...",
+                        currentItemSizeBytes = 0L,
+                        completedBytes = 0L,
+                        totalBytes = plan.items.filter { it.id in selectedIds }.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                        directionLabel = "Đang chuẩn bị"
+                    ),
+                    googleDriveNotice = ProviderNotice(
+                        message = "Đang đồng bộ ${selectedIds.size} mục đã chọn với Google Drive...",
                         isError = false
                     ),
-                    syncStatusMessage = "Đang đồng bộ file sách & dữ liệu lên Google Drive...",
+                    syncStatusMessage = "Đang đồng bộ file sách & dữ liệu với Google Drive...",
                     syncStatusIsError = false
                 )
             }
-            val result = syncManager.syncGoogleDriveBooksAndData()
-            val combinedMsg = buildString {
-                append(result.booksSummary.message)
-                append("\n")
-                append(result.progressSummary.message)
-            }
-            val notice = ProviderNotice(message = combinedMsg, isError = !result.success)
+            val result = syncManager.syncSelectedGoogleDriveBooksAndData(
+                plan = plan,
+                selectedIds = selectedIds,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(googleDriveSyncProgress = progress) }
+                }
+            )
+            val isErr = !result.success && !result.cancelled
+            val notice = ProviderNotice(message = result.message, isError = isErr)
             _uiState.update { cur ->
                 cur.copy(
                     isBusy = false,
+                    googleDriveSyncProgress = null,
                     lastSyncAtMillis = syncManager.credentialStore.lastSyncAtMillis,
-                    syncStatusMessage = combinedMsg,
-                    syncStatusIsError = !result.success,
+                    syncStatusMessage = result.message,
+                    syncStatusIsError = isErr,
                     googleDriveNotice = notice
                 )
             }
-            if (result.progressSummary.localUpdatedCount > 0 || result.booksSummary.downloadedCount > 0) {
+            if (result.updatedProgressBooksCount > 0 || result.downloadedBooksCount > 0) {
                 onLibraryChanged()
             }
-            refreshRemoteFiles()
+            if (!result.cancelled) {
+                refreshRemoteFiles()
+            }
         }
+    }
+
+    fun cancelGoogleDriveBooksAndDataSync() {
+        val job = googleDriveBooksSyncJob
+        googleDriveBooksSyncJob = null
+        job?.cancel()
+        _uiState.update {
+            it.copy(
+                isPreparingGoogleDrivePlan = false,
+                isBusy = false,
+                googleDriveSyncProgress = null,
+                googleDriveNotice = ProviderNotice(
+                    message = "Đang dừng và huỷ đồng bộ Google Drive...",
+                    isError = false
+                ),
+                syncStatusMessage = "Đã huỷ đồng bộ file sách & dữ liệu.",
+                syncStatusIsError = false
+            )
+        }
+    }
+
+    fun syncGoogleDriveBooksAndData(onLibraryChanged: () -> Unit = {}) {
+        prepareGoogleDriveBooksAndDataSync()
     }
 
     // -------------------------------------------------------------------------

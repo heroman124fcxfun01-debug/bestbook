@@ -82,16 +82,16 @@ class AmbientSoundEngine {
     companion object {
         private const val TAG = "AmbientSoundEngine"
 
-        /** Gain multiplier while narration voice is actively speaking (auto-ducked underneath voice). */
-        const val DUCK_SCALE_SPEAKING = 0.36f
+        /** Gain multiplier while audiobook playback is active (always sits softly underneath voice, including breath pauses). */
+        const val DUCK_SCALE_SPEAKING = 0.22f
 
-        /** Gain multiplier while previewing or when narration is paused. */
-        const val DUCK_SCALE_PAUSED = 0.88f
+        /** Gain multiplier while previewing ambient alone in Settings (kept gentle to match playback balance). */
+        const val DUCK_SCALE_PAUSED = 0.28f
 
         /** Smooth ducking fade duration in milliseconds. */
         const val DUCK_FADE_DURATION_MS = 260L
 
-        private const val MIN_USER_VOLUME = 0.0225f
+        private const val MIN_USER_VOLUME = 0.0045f
         private const val MAX_USER_VOLUME = 0.45f
         private const val DEFAULT_USER_VOLUME = 0.18f
     }
@@ -118,11 +118,12 @@ class AmbientSoundEngine {
     private var activeMediaPlayer: MediaPlayer? = null
 
     private fun computeTargetGain(): Float {
-        val userFrac = (userVolume / MAX_USER_VOLUME).coerceIn(0.05f, 1.0f)
+        val userFrac = (userVolume / MAX_USER_VOLUME).coerceIn(0.01f, 1.0f)
         return if (isVoiceSpeaking) {
-            (userFrac * DUCK_SCALE_SPEAKING).coerceIn(0.05f, 0.45f)
+            // Giữ nhạc nền luôn nhỏ êm bên dưới giọng đọc (giảm sâu hơn hẳn mức cũ, kể cả ở mức 1%–5%)
+            (userFrac * DUCK_SCALE_SPEAKING).coerceIn(0.003f, 0.24f)
         } else {
-            (userFrac * DUCK_SCALE_PAUSED).coerceIn(0.10f, 0.92f)
+            (userFrac * DUCK_SCALE_PAUSED).coerceIn(0.005f, 0.30f)
         }
     }
 
@@ -166,12 +167,14 @@ class AmbientSoundEngine {
         activeCustomFilePath = filePath
         synchronized(mediaPlayerLock) {
             runCatching {
-                val initialGain = (targetGain * 0.45f).coerceIn(0.04f, targetGain)
+                val initialGain = (targetGain * 0.65f).coerceIn(0.001f, targetGain)
                 val player = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            // Dùng CONTENT_TYPE_SPEECH để hệ thống Android KHÔNG tự động duck/unduck
+                            // (nhảy âm lượng lên cao) mỗi khi giọng đọc TTS nghỉ lấy hơi giữa các câu.
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
                     setOnErrorListener { _, what, extra ->
@@ -224,7 +227,7 @@ class AmbientSoundEngine {
         synchronized(mediaPlayerLock) {
             runCatching {
                 val appCtx = context.applicationContext
-                val initialGain = (targetGain * 0.45f).coerceIn(0.04f, targetGain)
+                val initialGain = (targetGain * 0.65f).coerceIn(0.001f, targetGain)
                 val player = createRawMediaPlayer(appCtx, resId, track.storageKey).apply {
                     isLooping = true
                     setVolume(initialGain, initialGain)
@@ -244,7 +247,8 @@ class AmbientSoundEngine {
     private fun createRawMediaPlayer(appCtx: Context, @RawRes resId: Int, key: String): MediaPlayer {
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            // Tránh Android PlaybackActivityMonitor tự động hạ rồi bật to nhạc nền mỗi khi TTS nghỉ lấy hơi
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         val afd = runCatching { appCtx.resources.openRawResourceFd(resId) }.getOrNull()

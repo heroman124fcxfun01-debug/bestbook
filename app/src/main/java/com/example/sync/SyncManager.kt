@@ -6,7 +6,10 @@ import com.example.data.AppDatabase
 import com.example.data.LibraryManager
 import com.example.data.ReadingProgressDao
 import com.example.data.ReadingProgressEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -449,6 +452,383 @@ class SyncManager(
         )
     }
 
+    /**
+     * Quét thư viện máy và thư mục BookTiflo trên Google Drive để lập danh sách chọn đồng bộ
+     * kèm dung lượng (bytes/MB) chính xác cho từng tệp sách và gói dữ liệu JSON.
+     */
+    suspend fun prepareGoogleDriveBooksAndDataPlan(): Pair<GoogleDriveSyncPlan?, String?> =
+        withContext(Dispatchers.IO) {
+            if (!googleDriveProvider.isConnected()) {
+                return@withContext null to "Vui lòng đăng nhập Google trước khi đồng bộ."
+            }
+            try {
+                currentCoroutineContext().ensureActive()
+                credentialStore.activeProvider = CloudProviderType.GOOGLE_DRIVE
+
+                val remoteFiles = googleDriveProvider.listFiles()
+                currentCoroutineContext().ensureActive()
+
+                val remoteBookFiles = remoteFiles.filter { isSupportedBookFileName(it.name) }
+                val remoteByLowerName = remoteBookFiles.associateBy { it.name.lowercase(Locale.ROOT) }
+                val remoteJsonFile = remoteFiles.firstOrNull {
+                    it.name.equals(CloudSyncConstants.PROGRESS_FILE_NAME, ignoreCase = true)
+                }
+
+                val (localBooks, _) = libraryManager.loadLibraryIndex()
+                val localRemoteNameSet = HashSet<String>(localBooks.size * 2)
+                val localMd5Set = HashSet<String>(localBooks.size * 2)
+                val planItems = mutableListOf<GoogleDriveSyncPlanItem>()
+                var alreadySyncedBooksCount = 0
+
+                // 1. Sách trên máy chưa có trên Google Drive -> Tải lên Drive
+                for (book in localBooks) {
+                    currentCoroutineContext().ensureActive()
+                    val md5 = libraryManager.computeBookMd5(book)
+                    if (md5.isNotBlank()) localMd5Set.add(md5)
+
+                    val syncFile = libraryManager.getOrBuildSyncableBookFile(book)
+                    if (syncFile == null || !syncFile.isFile) continue
+
+                    val remoteFileName = buildRemoteBookFileName(book.title, syncFile.extension, md5)
+                    val lowerRemote = remoteFileName.lowercase(Locale.ROOT)
+                    localRemoteNameSet.add(lowerRemote)
+
+                    val simpleName = buildSimpleBookFileName(book.title, syncFile.extension).lowercase(Locale.ROOT)
+                    localRemoteNameSet.add(simpleName)
+
+                    val existsOnCloud = lowerRemote in remoteByLowerName ||
+                        simpleName in remoteByLowerName ||
+                        (md5.isNotBlank() && remoteBookFiles.any {
+                            it.md5Checksum.equals(md5, ignoreCase = true)
+                        })
+
+                    if (existsOnCloud) {
+                        alreadySyncedBooksCount++
+                    } else {
+                        val extUpper = syncFile.extension.ifBlank { "epub" }.uppercase(Locale.ROOT)
+                        planItems.add(
+                            GoogleDriveSyncPlanItem(
+                                id = "upload_${book.id}",
+                                title = book.title.ifBlank { syncFile.nameWithoutExtension },
+                                remoteFileName = remoteFileName,
+                                sizeBytes = syncFile.length().coerceAtLeast(0L),
+                                direction = GoogleDriveSyncItemDirection.UPLOAD_BOOK,
+                                localBookId = book.id,
+                                localBookMd5 = md5,
+                                detailSubtitle = "Tệp $extUpper trên máy → tải lên thư mục ${CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER}",
+                                selectable = true
+                            )
+                        )
+                    }
+                }
+
+                // 2. Sách trên Google Drive chưa có trên máy -> Tải về máy
+                for (remoteItem in remoteBookFiles) {
+                    currentCoroutineContext().ensureActive()
+                    val lowerName = remoteItem.name.lowercase(Locale.ROOT)
+                    val remoteMd5 = remoteItem.md5Checksum?.trim().orEmpty()
+                    val alreadyOnDevice = lowerName in localRemoteNameSet ||
+                        (remoteMd5.isNotBlank() && remoteMd5 in localMd5Set)
+                    if (alreadyOnDevice) continue
+
+                    val extUpper = remoteItem.name.substringAfterLast('.', "epub").uppercase(Locale.ROOT)
+                    val displayTitle = stripMd5SuffixFromFileName(remoteItem.name.substringBeforeLast('.'))
+                    val tooLarge = remoteItem.sizeBytes > GoogleDriveProvider.MAX_DOWNLOAD_BYTES
+                    planItems.add(
+                        GoogleDriveSyncPlanItem(
+                            id = "download_${remoteItem.remoteId ?: remoteItem.name}",
+                            title = displayTitle.ifBlank { remoteItem.name },
+                            remoteFileName = remoteItem.name,
+                            sizeBytes = remoteItem.sizeBytes.coerceAtLeast(0L),
+                            direction = GoogleDriveSyncItemDirection.DOWNLOAD_BOOK,
+                            remoteFileId = remoteItem.remoteId,
+                            detailSubtitle = "Tệp $extUpper trên Drive → tải về thư viện máy",
+                            selectable = !tooLarge,
+                            warningNote = if (tooLarge) "Vượt giới hạn tải về tối đa 50 MB" else null
+                        )
+                    )
+                }
+
+                // 3. Dữ liệu tiến độ đọc, dấu trang & cài đặt (reading_progress.json)
+                val estimatedJsonBytes = remoteJsonFile?.sizeBytes?.takeIf { it > 0L }
+                    ?: (localBooks.size.coerceAtLeast(1) * 1024L + 16L * 1024L)
+                planItems.add(
+                    GoogleDriveSyncPlanItem(
+                        id = ID_SYNC_DATA_JSON,
+                        title = "Dữ liệu tiến độ đọc, dấu trang & cài đặt",
+                        remoteFileName = CloudSyncConstants.PROGRESS_FILE_NAME,
+                        sizeBytes = estimatedJsonBytes,
+                        direction = GoogleDriveSyncItemDirection.SYNC_DATA_JSON,
+                        detailSubtitle = "Gộp tiến độ đọc 2 chiều & lưu ${CloudSyncConstants.PROGRESS_FILE_NAME}",
+                        selectable = true
+                    )
+                )
+
+                GoogleDriveSyncPlan(
+                    items = planItems,
+                    alreadySyncedBooksCount = alreadySyncedBooksCount,
+                    totalLocalBooksCount = localBooks.size,
+                    totalRemoteBooksCount = remoteBookFiles.size
+                ) to null
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                null to "Không thể kiểm tra danh sách tệp trên Google Drive: ${t.message ?: "Vui lòng thử lại."}"
+            }
+        }
+
+    /**
+     * Thực thi đồng bộ các mục người dùng đã tích chọn, có báo tiến độ từng tệp + MB
+     * và hỗ trợ huỷ giữa chừng an toàn bằng coroutine cancellation.
+     */
+    suspend fun syncSelectedGoogleDriveBooksAndData(
+        plan: GoogleDriveSyncPlan,
+        selectedIds: Set<String>,
+        onProgress: (GoogleDriveSyncTransferProgress) -> Unit = {}
+    ): GoogleDriveSelectiveSyncResult = withContext(Dispatchers.IO) {
+        if (!googleDriveProvider.isConnected()) {
+            return@withContext GoogleDriveSelectiveSyncResult(
+                success = false,
+                message = "Vui lòng đăng nhập Google trước khi đồng bộ."
+            )
+        }
+        val selectedItems = plan.items.filter { it.id in selectedIds && it.selectable }
+        if (selectedItems.isEmpty()) {
+            return@withContext GoogleDriveSelectiveSyncResult(
+                success = false,
+                message = "Bạn chưa chọn mục nào để đồng bộ."
+            )
+        }
+
+        // Đặt gói dữ liệu tiến độ lên trước nếu có tải sách về để sách tải về nhận ngay tiến độ mới
+        val orderedItems = selectedItems.sortedBy {
+            when (it.direction) {
+                GoogleDriveSyncItemDirection.SYNC_DATA_JSON -> 0
+                GoogleDriveSyncItemDirection.UPLOAD_BOOK -> 1
+                GoogleDriveSyncItemDirection.DOWNLOAD_BOOK -> 2
+            }
+        }
+        val includeDataJson = orderedItems.any { it.direction == GoogleDriveSyncItemDirection.SYNC_DATA_JSON }
+        val totalItems = orderedItems.size
+        val totalBytes = orderedItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+
+        var uploadedBooksCount = 0
+        var downloadedBooksCount = 0
+        var updatedProgressBooksCount = 0
+        var processedItemsCount = 0
+        var completedBytes = 0L
+        val failedItems = mutableListOf<String>()
+
+        val downloadTempDir = File(appContext.cacheDir, "gdrive_selective_sync_${System.currentTimeMillis()}").apply {
+            mkdirs()
+        }
+
+        try {
+            credentialStore.activeProvider = CloudProviderType.GOOGLE_DRIVE
+            val (localBooks, _) = libraryManager.loadLibraryIndex()
+            val localById = localBooks.associateBy { it.id }
+            val localMd5Set = HashSet<String>(localBooks.size * 2)
+            for (b in localBooks) {
+                val md5 = libraryManager.computeBookMd5(b)
+                if (md5.isNotBlank()) localMd5Set.add(md5)
+            }
+
+            for ((idx, item) in orderedItems.withIndex()) {
+                currentCoroutineContext().ensureActive()
+
+                val dirLabel = when (item.direction) {
+                    GoogleDriveSyncItemDirection.UPLOAD_BOOK -> "Đang tải lên Drive"
+                    GoogleDriveSyncItemDirection.DOWNLOAD_BOOK -> "Đang tải về máy"
+                    GoogleDriveSyncItemDirection.SYNC_DATA_JSON -> "Đang đồng bộ dữ liệu JSON"
+                }
+                onProgress(
+                    GoogleDriveSyncTransferProgress(
+                        currentIndex = idx + 1,
+                        totalItems = totalItems,
+                        currentItemTitle = item.title,
+                        currentItemSizeBytes = item.sizeBytes,
+                        completedBytes = completedBytes,
+                        totalBytes = totalBytes,
+                        directionLabel = dirLabel
+                    )
+                )
+
+                when (item.direction) {
+                    GoogleDriveSyncItemDirection.SYNC_DATA_JSON -> {
+                        val progressSummary = syncProgress(providerOverride = googleDriveProvider)
+                        currentCoroutineContext().ensureActive()
+                        if (progressSummary.success) {
+                            updatedProgressBooksCount = progressSummary.localUpdatedCount
+                            processedItemsCount++
+                        } else {
+                            failedItems.add("${item.title} (${progressSummary.message})")
+                        }
+                    }
+
+                    GoogleDriveSyncItemDirection.UPLOAD_BOOK -> {
+                        val book = item.localBookId?.let { localById[it] }
+                        val syncFile = if (book != null) libraryManager.getOrBuildSyncableBookFile(book) else null
+                        if (syncFile == null || !syncFile.isFile) {
+                            failedItems.add("${item.title} (không tìm thấy tệp cục bộ)")
+                        } else {
+                            val ok = googleDriveProvider.uploadFile(syncFile, item.remoteFileName)
+                            currentCoroutineContext().ensureActive()
+                            if (ok) {
+                                uploadedBooksCount++
+                                processedItemsCount++
+                            } else {
+                                failedItems.add("${item.title} (tải lên thất bại)")
+                            }
+                        }
+                    }
+
+                    GoogleDriveSyncItemDirection.DOWNLOAD_BOOK -> {
+                        val safeDest = CloudSyncSecurity.resolveSafeChildFile(downloadTempDir, item.remoteFileName)
+                        val downloadedOk: Boolean
+                        var wasCancelled = false
+                        if (!item.remoteFileId.isNullOrBlank()) {
+                            val dl = googleDriveProvider.downloadFileByIdWithLimit(
+                                fileId = item.remoteFileId,
+                                destinationFile = safeDest,
+                                maxBytes = GoogleDriveProvider.MAX_DOWNLOAD_BYTES
+                            )
+                            wasCancelled = dl.cancelled
+                            downloadedOk = dl.success
+                        } else {
+                            downloadedOk = googleDriveProvider.downloadFile(item.remoteFileName, safeDest)
+                        }
+                        if (wasCancelled) {
+                            throw CancellationException("Đã huỷ tải tệp từ Google Drive.")
+                        }
+                        currentCoroutineContext().ensureActive()
+
+                        if (!downloadedOk || !safeDest.isFile || safeDest.length() <= 0L) {
+                            failedItems.add("${item.title} (tải về thất bại)")
+                        } else {
+                            val downloadedMd5 = libraryManager.computeFileMd5(safeDest)
+                            if (downloadedMd5.isNotBlank() && downloadedMd5 in localMd5Set) {
+                                processedItemsCount++
+                            } else {
+                                val fallbackTitle = stripMd5SuffixFromFileName(safeDest.nameWithoutExtension)
+                                val importedBook = libraryManager.importBookFromLocalFile(
+                                    context = appContext,
+                                    localFile = safeDest,
+                                    fallbackTitle = fallbackTitle
+                                ).getOrNull()
+                                if (importedBook != null) {
+                                    downloadedBooksCount++
+                                    processedItemsCount++
+                                    if (downloadedMd5.isNotBlank()) {
+                                        localMd5Set.add(downloadedMd5)
+                                        val syncedProgress = progressDao.getByMd5(downloadedMd5)
+                                        if (syncedProgress != null) {
+                                            libraryManager.updateReadingProgress(
+                                                bookId = importedBook.id,
+                                                chapterIndex = syncedProgress.currentPage,
+                                                paragraphIndex = syncedProgress.currentParagraphIndex,
+                                                nowMillis = syncedProgress.timestamp
+                                            )
+                                            libraryManager.saveBookBookmarksJson(
+                                                importedBook.id,
+                                                syncedProgress.bookmarksJson
+                                            )
+                                            progressDao.upsert(syncedProgress.copy(localBookId = importedBook.id))
+                                        }
+                                    }
+                                } else {
+                                    failedItems.add("${item.title} (không thể nhập vào thư viện)")
+                                }
+                            }
+                        }
+                    }
+                }
+                completedBytes += item.sizeBytes.coerceAtLeast(0L)
+            }
+
+            // Bảo toàn toàn bộ cài đặt, ghi chú & từ điển vào BookTiflo/reading_progress.json sau khi đồng bộ xong
+            if (includeDataJson) {
+                currentCoroutineContext().ensureActive()
+                runCatching { googleDriveJsonBackupManager.backupToGoogleDrive() }
+            }
+
+            credentialStore.lastSyncAtMillis = System.currentTimeMillis()
+            val summaryMsg = buildString {
+                append("Đồng bộ Google Drive hoàn tất (${processedItemsCount}/$totalItems mục • ${formatSizeMbText(completedBytes)}):")
+                if (uploadedBooksCount > 0) append("\n• Đã tải lên Drive: $uploadedBooksCount tệp sách")
+                if (downloadedBooksCount > 0) append("\n• Đã tải về máy: $downloadedBooksCount tệp sách")
+                if (includeDataJson) {
+                    if (updatedProgressBooksCount > 0) {
+                        append("\n• Tiến độ đọc: cập nhật $updatedProgressBooksCount sách mới & lưu reading_progress.json")
+                    } else {
+                        append("\n• Tiến độ & dữ liệu: đã đối chiếu & lưu reading_progress.json (không có tiến độ mới tải xuống)")
+                    }
+                }
+                if (failedItems.isNotEmpty()) {
+                    append("\n• Bỏ qua ${failedItems.size} mục lỗi: ${failedItems.take(3).joinToString(", ")}")
+                }
+            }
+
+            GoogleDriveSelectiveSyncResult(
+                success = failedItems.isEmpty() || processedItemsCount > 0,
+                cancelled = false,
+                uploadedBooksCount = uploadedBooksCount,
+                downloadedBooksCount = downloadedBooksCount,
+                updatedProgressBooksCount = updatedProgressBooksCount,
+                processedItemsCount = processedItemsCount,
+                totalSelectedItemsCount = totalItems,
+                processedBytes = completedBytes,
+                failedItems = failedItems,
+                message = summaryMsg
+            )
+        } catch (_: CancellationException) {
+            val cancelMsg = buildString {
+                append("Đã huỷ đồng bộ file sách & dữ liệu (đã hoàn thành $processedItemsCount/$totalItems mục")
+                if (completedBytes > 0L) append(" • ${formatSizeMbText(completedBytes)}")
+                append(").")
+                if (uploadedBooksCount > 0 || downloadedBooksCount > 0) {
+                    append("\n• Đã tải lên: $uploadedBooksCount sách • Đã tải về: $downloadedBooksCount sách")
+                }
+            }
+            GoogleDriveSelectiveSyncResult(
+                success = false,
+                cancelled = true,
+                uploadedBooksCount = uploadedBooksCount,
+                downloadedBooksCount = downloadedBooksCount,
+                updatedProgressBooksCount = updatedProgressBooksCount,
+                processedItemsCount = processedItemsCount,
+                totalSelectedItemsCount = totalItems,
+                processedBytes = completedBytes,
+                failedItems = failedItems,
+                message = cancelMsg
+            )
+        } catch (t: Throwable) {
+            GoogleDriveSelectiveSyncResult(
+                success = false,
+                cancelled = false,
+                uploadedBooksCount = uploadedBooksCount,
+                downloadedBooksCount = downloadedBooksCount,
+                updatedProgressBooksCount = updatedProgressBooksCount,
+                processedItemsCount = processedItemsCount,
+                totalSelectedItemsCount = totalItems,
+                processedBytes = completedBytes,
+                failedItems = failedItems,
+                message = "Lỗi đồng bộ Google Drive: ${t.message ?: "Vui lòng thử lại."}"
+            )
+        } finally {
+            downloadTempDir.deleteRecursively()
+        }
+    }
+
+    private fun formatSizeMbText(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 0.1) {
+            String.format(Locale.US, "%.2f MB", mb)
+        } else {
+            val kb = (bytes / 1024.0).coerceAtLeast(1.0)
+            String.format(Locale.US, "%.0f KB", kb)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 3. Local & Cloud Full User-Data Backup / Restore (.zip)
     // -------------------------------------------------------------------------
@@ -602,6 +982,8 @@ class SyncManager(
     }
 
     companion object {
+        const val ID_SYNC_DATA_JSON = "sync_data_reading_progress_json"
+
         data class ProgressMergeResult(
             val mergedBooks: List<BookReadingProgressItem>,
             val updatedFromRemoteMd5s: Set<String>

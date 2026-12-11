@@ -97,6 +97,54 @@ fun createComposeTextLineMeasurer(
  */
 object ReaderLinePaginator {
 
+    private const val MAX_PAGINATION_CACHE_ENTRIES = 8
+    private val paginationCacheLock = Any()
+    private val paginationLruCache = object : LinkedHashMap<String, List<ReaderPageData>>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ReaderPageData>>?): Boolean {
+            return size > MAX_PAGINATION_CACHE_ENTRIES
+        }
+    }
+
+    /**
+     * Phiên bản có bộ nhớ đệm LRU trong RAM cho kết quả phân trang.
+     * Khi người dùng chạm đĩa than đang quay để quay lại màn hình đọc sách đang phát,
+     * trang đã phân bổ sẵn được lấy ra ngay (< 0.1ms) thay vì đo lại toàn bộ đoạn văn trên main thread
+     * ngay giữa animation chuyển màn hình.
+     */
+    fun paginateCached(
+        cacheKey: String,
+        paragraphs: List<String>,
+        measurer: ReaderTextLineMeasurer,
+        availableHeightPx: Int,
+        firstPageHeaderHeightPx: Int,
+        paragraphGapPx: Int,
+        imageBlockHeightPx: Int,
+        bilingualInnerGapPx: Int = 12,
+        translationMode: ReaderTranslationMode = ReaderTranslationMode.OFF,
+        translatedParagraphs: Map<Int, String> = emptyMap(),
+        firstImageBlockHeightPx: Int = imageBlockHeightPx
+    ): List<ReaderPageData> {
+        synchronized(paginationCacheLock) {
+            paginationLruCache[cacheKey]?.let { return it }
+        }
+        val computed = paginate(
+            paragraphs = paragraphs,
+            measurer = measurer,
+            availableHeightPx = availableHeightPx,
+            firstPageHeaderHeightPx = firstPageHeaderHeightPx,
+            paragraphGapPx = paragraphGapPx,
+            imageBlockHeightPx = imageBlockHeightPx,
+            bilingualInnerGapPx = bilingualInnerGapPx,
+            translationMode = translationMode,
+            translatedParagraphs = translatedParagraphs,
+            firstImageBlockHeightPx = firstImageBlockHeightPx
+        )
+        synchronized(paginationCacheLock) {
+            paginationLruCache[cacheKey] = computed
+        }
+        return computed
+    }
+
     fun paginate(
         paragraphs: List<String>,
         measurer: ReaderTextLineMeasurer,

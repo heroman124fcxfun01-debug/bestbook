@@ -145,6 +145,8 @@ object WdeScraperEngine {
     @Volatile
     private var activeWebReaderConfig: WdeWebReaderConfig = WdeWebReaderConfig()
 
+    private val webReaderEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+
     @Volatile
     private var activeScanConfig: WdeScanConfig = WdeScanConfig()
 
@@ -464,6 +466,7 @@ object WdeScraperEngine {
                 databaseEnabled = true
                 useWideViewPort = true
                 loadWithOverviewMode = true
+                textZoom = 100
                 builtInZoomControls = true
                 displayZoomControls = false
                 setSupportZoom(true)
@@ -716,8 +719,15 @@ object WdeScraperEngine {
                             view.evaluateJavascript(WdeDomExtractorJs.INJECT_TURBO_NO_ANIM_CSS_JS, null)
                         }
                         if (activeWebReaderConfig.enabled) {
+                            view.settings.textZoom = 100
                             view.evaluateJavascript(
                                 WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig),
+                                null
+                            )
+                        } else {
+                            view.settings.textZoom = 100
+                            view.evaluateJavascript(
+                                WdeWebReaderStyleHelper.APPLY_NORMAL_BROWSE_SCALE_JS,
                                 null
                             )
                         }
@@ -745,8 +755,15 @@ object WdeScraperEngine {
                             view.evaluateJavascript(WdeDomExtractorJs.INJECT_TURBO_NO_ANIM_CSS_JS, null)
                         }
                         if (activeWebReaderConfig.enabled) {
+                            view.settings.textZoom = 100
                             view.evaluateJavascript(
                                 WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig),
+                                null
+                            )
+                        } else {
+                            view.settings.textZoom = 100
+                            view.evaluateJavascript(
+                                WdeWebReaderStyleHelper.APPLY_NORMAL_BROWSE_SCALE_JS,
                                 null
                             )
                         }
@@ -930,6 +947,7 @@ object WdeScraperEngine {
         activeTabId = tabId
         lastMainFrameError = null
         val wv = obtainWebView(context)
+        syncDisplayModeOnWebView(wv)
         syncActiveTabToState(wv)
     }
 
@@ -979,10 +997,7 @@ object WdeScraperEngine {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
-        wv.setBackgroundColor(
-            if (_state.value.webReaderEnabled) android.graphics.Color.TRANSPARENT
-            else android.graphics.Color.WHITE
-        )
+        syncDisplayModeOnWebView(wv)
         wv.onResume()
         wv.resumeTimers()
     }
@@ -1112,6 +1127,27 @@ object WdeScraperEngine {
             (cfg.paperTheme == com.example.data.ReaderPaperTheme.CUSTOM_IMAGE && cfg.customPaperBgOverlayDark)
     }
 
+    private fun syncDisplayModeOnWebView(wv: WebView) {
+        val cfg = activeWebReaderConfig
+        val epoch = webReaderEpoch.get()
+        val script = if (cfg.enabled) {
+            WdeWebReaderStyleHelper.buildApplyReaderModeJs(cfg)
+        } else {
+            WdeWebReaderStyleHelper.REMOVE_READER_MODE_JS
+        }
+        wv.post {
+            if (webReaderEpoch.get() != epoch) return@post
+            runCatching {
+                wv.settings.textZoom = 100
+                wv.setBackgroundColor(
+                    if (cfg.enabled) android.graphics.Color.TRANSPARENT
+                    else android.graphics.Color.WHITE
+                )
+                wv.evaluateJavascript(script, null)
+            }
+        }
+    }
+
     fun setWebReaderEnabled(
         context: Context,
         enabled: Boolean,
@@ -1119,24 +1155,33 @@ object WdeScraperEngine {
         customFonts: List<CustomImportedFont>
     ) {
         ensureInitialized(context)
-        val wv = obtainWebView(context)
-        activeWebReaderConfig = WdeWebReaderStyleHelper.fromReaderPreferences(
+        val activeWv = obtainWebView(context)
+        val epoch = webReaderEpoch.incrementAndGet()
+        val nextConfig = WdeWebReaderStyleHelper.fromReaderPreferences(
             enabled = enabled,
             prefs = readerPrefs,
             customFonts = customFonts
         )
+        activeWebReaderConfig = nextConfig
         _state.update { it.copy(webReaderEnabled = enabled) }
         val script = if (enabled) {
-            WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig)
+            WdeWebReaderStyleHelper.buildApplyReaderModeJs(nextConfig)
         } else {
             WdeWebReaderStyleHelper.REMOVE_READER_MODE_JS
         }
-        wv.post {
-            wv.setBackgroundColor(
-                if (enabled) android.graphics.Color.TRANSPARENT
-                else android.graphics.Color.WHITE
-            )
-            wv.evaluateJavascript(script, null)
+        val targets = LinkedHashSet<WebView>(tabWebViews.values).apply { add(activeWv) }
+        targets.forEach { targetWv ->
+            targetWv.post {
+                if (webReaderEpoch.get() != epoch) return@post
+                runCatching {
+                    targetWv.settings.textZoom = 100
+                    targetWv.setBackgroundColor(
+                        if (enabled) android.graphics.Color.TRANSPARENT
+                        else android.graphics.Color.WHITE
+                    )
+                    targetWv.evaluateJavascript(script, null)
+                }
+            }
         }
     }
 
@@ -1150,17 +1195,23 @@ object WdeScraperEngine {
     ) {
         ensureInitialized(context)
         val isEnabled = _state.value.webReaderEnabled
-        activeWebReaderConfig = WdeWebReaderStyleHelper.fromReaderPreferences(
+        val nextConfig = WdeWebReaderStyleHelper.fromReaderPreferences(
             enabled = isEnabled,
             prefs = readerPrefs,
             customFonts = customFonts
         )
+        activeWebReaderConfig = nextConfig
         if (!isEnabled) return
+        val epoch = webReaderEpoch.incrementAndGet()
         val wv = webView ?: return
-        val script = WdeWebReaderStyleHelper.buildApplyReaderModeJs(activeWebReaderConfig)
+        val script = WdeWebReaderStyleHelper.buildApplyReaderModeJs(nextConfig)
         wv.post {
-            wv.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            wv.evaluateJavascript(script, null)
+            if (webReaderEpoch.get() != epoch || !activeWebReaderConfig.enabled) return@post
+            runCatching {
+                wv.settings.textZoom = 100
+                wv.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                wv.evaluateJavascript(script, null)
+            }
         }
     }
 

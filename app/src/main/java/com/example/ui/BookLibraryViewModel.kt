@@ -2107,11 +2107,25 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     // Book Reader Session & On-Demand Chapter Loading
 
     fun openBookForReading(book: LibraryBook, onReady: () -> Unit) {
-        _readerState.value = ActiveBookReaderState(
+        openBookForReading(
             book = book,
-            isLoadingChapter = true
+            waitForContentBeforeReady = false,
+            onReady = onReady
         )
-        onReady()
+    }
+
+    fun openBookForReading(
+        book: LibraryBook,
+        waitForContentBeforeReady: Boolean,
+        onReady: () -> Unit
+    ) {
+        if (!waitForContentBeforeReady) {
+            _readerState.value = ActiveBookReaderState(
+                book = book,
+                isLoadingChapter = true
+            )
+            onReady()
+        }
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val updated = libraryManager.markBookOpened(book.id)
@@ -2254,6 +2268,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     prefetchEnd = startP + 24
                 )
             }
+            if (waitForContentBeforeReady) {
+                onReady()
+            }
         }
     }
 
@@ -2333,13 +2350,39 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun openCurrentlyPlayingBook(onReady: () -> Unit) {
         val active = AudioPlaybackStateHolder.state.value
         val activeBookId = active.bookId ?: return
+        val targetChap = active.chapterIndex.coerceAtLeast(0)
+        val targetPara = active.paragraphIndex.coerceAtLeast(0)
+
+        // Đường tắt tức thì (0ms IO, không nháy loading, không khựng animation):
+        // Nếu sách & chương đang phát đã nằm sẵn trong RAM của trình đọc, chỉ cần đồng bộ đoạn hiện tại
+        // và mở màn hình đọc ngay lập tức.
+        val currentState = _readerState.value
+        if (currentState.book?.id == activeBookId &&
+            currentState.currentChapterIndex == targetChap &&
+            currentState.paragraphs.isNotEmpty() &&
+            !currentState.isLoadingChapter
+        ) {
+            val clampedPara = targetPara.coerceIn(0, (currentState.paragraphs.size - 1).coerceAtLeast(0))
+            if (currentState.targetParagraphIndex != clampedPara) {
+                _readerState.update { it.copy(targetParagraphIndex = clampedPara) }
+            }
+            onReady()
+            return
+        }
+
+        // Nếu chương đang phát đã sang chương mới trong lúc nghe nền, nạp xong dữ liệu trên IO trước
+        // rồi mới kích hoạt hiệu ứng chuyển màn hình để tránh khựng vì đổi state giữa chừng animation.
         val existing = _books.value.firstOrNull { it.id == activeBookId }
         if (existing != null) {
             val syncedBook = existing.copy(
-                lastChapterIndex = active.chapterIndex,
-                lastParagraphIndex = active.paragraphIndex.coerceAtLeast(0)
+                lastChapterIndex = targetChap,
+                lastParagraphIndex = targetPara
             )
-            openBookForReading(syncedBook, onReady)
+            openBookForReading(
+                book = syncedBook,
+                waitForContentBeforeReady = true,
+                onReady = onReady
+            )
         } else {
             viewModelScope.launch {
                 val found = withContext(Dispatchers.IO) {
@@ -2347,10 +2390,14 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 if (found != null) {
                     val syncedBook = found.copy(
-                        lastChapterIndex = active.chapterIndex,
-                        lastParagraphIndex = active.paragraphIndex.coerceAtLeast(0)
+                        lastChapterIndex = targetChap,
+                        lastParagraphIndex = targetPara
                     )
-                    openBookForReading(syncedBook, onReady)
+                    openBookForReading(
+                        book = syncedBook,
+                        waitForContentBeforeReady = true,
+                        onReady = onReady
+                    )
                 }
             }
         }
@@ -3693,7 +3740,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setAmbientVolume(volume: Float) {
-        val pctSteps = kotlin.math.round((volume / LibraryManager.MAX_AMBIENT_VOLUME) * 20f).toInt().coerceIn(1, 20)
+        val pctSteps = kotlin.math.round((volume / LibraryManager.MAX_AMBIENT_VOLUME) * 100f).toInt().coerceIn(1, 100)
         val snapped = (pctSteps * LibraryManager.STEP_AMBIENT_VOLUME)
             .coerceIn(LibraryManager.MIN_AMBIENT_VOLUME, LibraryManager.MAX_AMBIENT_VOLUME)
         val updated = _readerPrefs.value.copy(ambientVolume = snapped)

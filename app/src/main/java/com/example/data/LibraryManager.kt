@@ -4179,14 +4179,14 @@ class LibraryManager(
         const val DEFAULT_SENTENCE_PAUSE_MS = 300
         const val STEP_SENTENCE_PAUSE_MS = 50
 
-        const val MIN_AMBIENT_VOLUME = 0.0225f
+        const val MIN_AMBIENT_VOLUME = 0.0045f
         const val MAX_AMBIENT_VOLUME = 0.45f
-        const val STEP_AMBIENT_VOLUME = 0.0225f
+        const val STEP_AMBIENT_VOLUME = 0.0045f
         const val DEFAULT_AMBIENT_VOLUME = 0.18f
 
         fun ambientVolumeToPercent(volume: Float): Int {
             val rawPct = kotlin.math.round((volume / MAX_AMBIENT_VOLUME) * 100f).toInt()
-            return rawPct.coerceIn(5, 100)
+            return rawPct.coerceIn(1, 100)
         }
 
         val SPEECH_RATE_STEPS = listOf(0.8f, 1.0f, 1.2f, 1.5f, 1.8f)

@@ -521,10 +521,13 @@ object VieNeuPhonemizer {
         if (rhyme.length == 1) {
             val ipa = when (rhyme[0]) {
                 'a' -> when (codaIpa) {
-                    // Fronted Northern Vietnamese /ɛ/ before palatal codas -nh (/ɲ/) and -ch (/c/)
-                    // (e.g. "cách" -> kˈɛɜc, "sạch" -> sˈɛ6c, "thanh" -> tˈɛɲ), preventing
-                    // acoustic merger with open-back /a/ + /k/ ("cắc", "sặc").
-                    "ɲ", "c" -> "ɛ"
+                    // Exact `sea-g2p` / `espeak-ng -v vi` short /a/ before palatal codas -nh (/ɲ/)
+                    // and -ch (/c/) (e.g. "cách" -> kˈaɜc, "sách" -> sˈaɜc, "sạch" -> sˈa6c,
+                    // "thanh" -> tˈaɲ). Previously emitting /ɛ/ caused VieNeu-TTS v3 Turbo to
+                    // pronounce "cách"/"sách" as "cec"/"séc", especially in longer sentences.
+                    // The palatal coda /c/ keeps -ách strictly distinct from velar -ắc (/a/ + /k/)
+                    // and long -ác (/aː/ + /k/).
+                    "ɲ", "c" -> "a"
                     else -> "aː"
                 }
                 'ă' -> "a"

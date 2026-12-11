@@ -22,7 +22,8 @@ data class GoogleDriveJsonBackupResult(
     val success: Boolean,
     val message: String,
     val fileName: String = "",
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    val report: GoogleDriveJsonReport? = null
 )
 
 data class GoogleDriveJsonRestoreResult(
@@ -30,7 +31,10 @@ data class GoogleDriveJsonRestoreResult(
     val message: String,
     val fileName: String = "",
     val restoredPrefsGroups: Int = 0,
-    val restoredProgressCount: Int = 0
+    val restoredProgressCount: Int = 0,
+    val updatedLocalBooksCount: Int = 0,
+    val unchangedLocalBooksCount: Int = 0,
+    val report: GoogleDriveJsonReport? = null
 )
 
 /**
@@ -73,6 +77,7 @@ class GoogleDriveJsonBackupManager(
 
             // 1. Gom toàn bộ SharedPreferences cá nhân (không chứa token/mật khẩu)
             val prefsRoot = JSONObject()
+            val uploadedPrefLabels = mutableListOf<String>()
             for (prefName in USER_PREFS_NAMES) {
                 val prefs = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
                 val mergedEntries = LinkedHashMap<String, Any?>()
@@ -87,6 +92,7 @@ class GoogleDriveJsonBackupManager(
                 }
                 if (mergedEntries.isNotEmpty()) {
                     prefsRoot.put(prefName, BackupRestoreManager.serializePrefsMapToJson(mergedEntries))
+                    uploadedPrefLabels.add(friendlyPrefGroupLabel(prefName))
                 }
             }
 
@@ -119,9 +125,21 @@ class GoogleDriveJsonBackupManager(
                 }
             }
 
+            val sortedProgressEntities = mergedProgressMap.values.sortedByDescending { it.timestamp }
             val progressArray = JSONArray()
             val compatBooksArray = JSONArray()
-            for (entity in mergedProgressMap.values) {
+            val uploadedBookLines = mutableListOf<String>()
+            var totalBookmarksCount = 0
+
+            for (entity in sortedProgressEntities) {
+                val parsedBookmarks = ReadingProgressPayload.parseBookmarksJson(entity.bookmarksJson)
+                totalBookmarksCount += parsedBookmarks.size
+                val displayTitle = entity.title.ifBlank { "Sách không tên" }
+                val chapterDisplay = (entity.currentPage + 1).coerceAtLeast(1)
+                val totalDisplay = entity.totalPages.coerceAtLeast(chapterDisplay)
+                val bmSuffix = if (parsedBookmarks.isNotEmpty()) " • ${parsedBookmarks.size} dấu trang" else ""
+                uploadedBookLines.add("$displayTitle — Chương $chapterDisplay/$totalDisplay$bmSuffix")
+
                 progressArray.put(
                     JSONObject().apply {
                         put("bookMd5", entity.bookMd5)
@@ -135,7 +153,7 @@ class GoogleDriveJsonBackupManager(
                     }
                 )
                 val bookmarksArr = JSONArray()
-                for (bm in ReadingProgressPayload.parseBookmarksJson(entity.bookmarksJson)) {
+                for (bm in parsedBookmarks) {
                     bookmarksArr.put(
                         JSONObject().apply {
                             put("id", bm.id)
@@ -167,6 +185,14 @@ class GoogleDriveJsonBackupManager(
 
             val pronunciationFile = File(appContext.filesDir, PronunciationDictionaryManager.FILE_NAME)
             val pronunciationRaw = readSafeJsonFile(pronunciationFile)
+
+            val uploadedDictionaries = mutableListOf<String>()
+            if (!errorMemoryRaw.isNullOrBlank()) {
+                uploadedDictionaries.add("Từ điển ghi nhớ lỗi CleanBook (${formatSizeText(errorMemoryFile.length())})")
+            }
+            if (!pronunciationRaw.isNullOrBlank()) {
+                uploadedDictionaries.add("Từ điển sửa cách đọc (${formatSizeText(pronunciationFile.length())})")
+            }
 
             val payload = JSONObject().apply {
                 put("version", JSON_BACKUP_FORMAT_VERSION)
@@ -211,12 +237,68 @@ class GoogleDriveJsonBackupManager(
                 )
             }
 
+            val reportSections = mutableListOf<GoogleDriveJsonReportSection>()
+            if (uploadedBookLines.isNotEmpty()) {
+                reportSections.add(
+                    GoogleDriveJsonReportSection(
+                        title = "Tiến độ đọc & dấu trang (${uploadedBookLines.size} sách, $totalBookmarksCount dấu trang)",
+                        items = uploadedBookLines
+                    )
+                )
+            } else {
+                reportSections.add(
+                    GoogleDriveJsonReportSection(
+                        title = "Tiến độ đọc & dấu trang",
+                        items = listOf("Chưa có sách nào được lưu tiến độ đọc.")
+                    )
+                )
+            }
+            if (uploadedPrefLabels.isNotEmpty()) {
+                reportSections.add(
+                    GoogleDriveJsonReportSection(
+                        title = "Cài đặt ứng dụng đã lưu (${uploadedPrefLabels.size} nhóm)",
+                        items = uploadedPrefLabels
+                    )
+                )
+            }
+            if (uploadedDictionaries.isNotEmpty()) {
+                reportSections.add(
+                    GoogleDriveJsonReportSection(
+                        title = "Từ điển cá nhân đã lưu (${uploadedDictionaries.size} mục)",
+                        items = uploadedDictionaries
+                    )
+                )
+            }
+
+            val formattedSize = formatSizeText(sizeBytes)
+            val detailedSummaryMsg = buildString {
+                append("Đã lưu ${CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER}/$remoteFileName ($formattedSize) lên Google Drive:")
+                append("\n• Tiến độ đọc: ${uploadedBookLines.size} sách ($totalBookmarksCount dấu trang/ghi chú)")
+                if (uploadedPrefLabels.isNotEmpty()) {
+                    append("\n• Cài đặt (${uploadedPrefLabels.size} nhóm): ${uploadedPrefLabels.joinToString(", ")}")
+                }
+                if (uploadedDictionaries.isNotEmpty()) {
+                    append("\n• Từ điển: ${uploadedDictionaries.joinToString(", ")}")
+                }
+            }
+
+            val report = GoogleDriveJsonReport(
+                type = GoogleDriveJsonReportType.UPLOAD_JSON,
+                title = "Đã lưu JSON lên Google Drive",
+                headline = "Đã tải lên tệp dữ liệu ${CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER}/$remoteFileName thành công.",
+                fileInfo = "Dung lượng: $formattedSize • ${uploadedBookLines.size} sách • ${uploadedPrefLabels.size} nhóm cài đặt",
+                sections = reportSections,
+                footnote = "Lưu ý: Nút Lưu JSON chỉ lưu tiến độ đọc, dấu trang, cài đặt và từ điển (không bao gồm tệp sách .epub/.pdf).",
+                hasChanges = true
+            )
+
             credentialStore.lastSyncAtMillis = System.currentTimeMillis()
             GoogleDriveJsonBackupResult(
                 success = true,
                 fileName = remoteFileName,
                 sizeBytes = sizeBytes,
-                message = "Đã lưu $remoteFileName vào ${CloudSyncConstants.BOOKTIFLO_ROOT_FOLDER} (${formatSizeText(sizeBytes)}): ${progressArray.length()} tiến độ & dấu trang, ${prefsRoot.length()} nhóm cài đặt."
+                message = detailedSummaryMsg,
+                report = report
             )
         } catch (_: Throwable) {
             GoogleDriveJsonBackupResult(
@@ -330,36 +412,54 @@ class GoogleDriveJsonBackupManager(
                 )
             }
 
-            // 1. Khôi phục SharedPreferences
+            // 1. Khôi phục SharedPreferences (so sánh thay đổi thực tế để tránh báo nhầm)
             var restoredPrefsCount = 0
+            val changedPrefLabels = mutableListOf<String>()
             val prefsObj = root.optJSONObject("preferences")
             if (prefsObj != null) {
                 for (prefName in USER_PREFS_NAMES) {
                     val serialized = prefsObj.optString(prefName, "")
                     if (serialized.isNotBlank()) {
+                        val beforeSnapshot = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE).all.toMap()
                         BackupRestoreManager.restorePrefsFromJson(appContext, prefName, serialized)
+                        val afterSnapshot = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE).all.toMap()
                         restoredPrefsCount++
+                        if (beforeSnapshot != afterSnapshot) {
+                            changedPrefLabels.add(friendlyPrefGroupLabel(prefName))
+                        }
                     }
                 }
             }
             normalizeCustomPaperBackgroundAfterRestore()
             runCatching { ReaderPaperTextureCache.clearCustomBackgroundCache() }
 
-            // 2. Khôi phục từ điển ghi nhớ lỗi & sửa cách đọc (chỉ ghi đúng tên tệp cố định trong filesDir)
+            // 2. Khôi phục từ điển ghi nhớ lỗi & sửa cách đọc (chỉ ghi & báo khi thực sự có thay đổi)
+            val changedDictionaries = mutableListOf<String>()
             val errorMemoryRaw = root.optString("errorMemoryJson", "")
             if (errorMemoryRaw.isNotBlank() && isValidJsonDocument(errorMemoryRaw)) {
-                writeFixedFilesDirJson(ERROR_MEMORY_FILE_NAME, errorMemoryRaw)
+                val existingErr = readSafeJsonFile(File(appContext.filesDir, ERROR_MEMORY_FILE_NAME))
+                if (existingErr?.trim() != errorMemoryRaw.trim()) {
+                    writeFixedFilesDirJson(ERROR_MEMORY_FILE_NAME, errorMemoryRaw)
+                    changedDictionaries.add("Từ điển ghi nhớ lỗi CleanBook")
+                }
             }
 
             val pronunciationRaw = root.optString("pronunciationJson", "")
             if (pronunciationRaw.isNotBlank() && isValidJsonDocument(pronunciationRaw)) {
-                writeFixedFilesDirJson(PronunciationDictionaryManager.FILE_NAME, pronunciationRaw)
-                runCatching { PronunciationDictionaryManager.reloadFromDisk(appContext) }
+                val existingPron = readSafeJsonFile(File(appContext.filesDir, PronunciationDictionaryManager.FILE_NAME))
+                if (existingPron?.trim() != pronunciationRaw.trim()) {
+                    writeFixedFilesDirJson(PronunciationDictionaryManager.FILE_NAME, pronunciationRaw)
+                    runCatching { PronunciationDictionaryManager.reloadFromDisk(appContext) }
+                    changedDictionaries.add("Từ điển sửa cách đọc")
+                }
             }
 
-            // 3. Khôi phục tiến độ đọc & dấu trang/ghi chú vào Room DB và áp dụng cho sách đang có trong thư viện
+            // 3. Đối chiếu từng sách: CHỈ đồng bộ & báo những sách có tiến độ / dấu trang mới thay đổi
             val progressArr = root.optJSONArray("readingProgress") ?: root.optJSONArray("books")
-            var restoredProgressCount = 0
+            val updatedBookLines = mutableListOf<String>()
+            var unchangedLocalBooksCount = 0
+            var unmatchedDriveRecordsCount = 0
+
             if (progressArr != null && progressArr.length() > 0) {
                 val (localBooks, _) = runCatching { libraryManager.loadLibraryIndex() }
                     .getOrDefault(emptyList<com.example.data.LibraryBook>() to emptyList())
@@ -370,6 +470,8 @@ class GoogleDriveJsonBackupManager(
                     val md5 = libraryManager.computeBookMd5(book)
                     if (md5.isNotBlank()) localByMd5[md5] = book
                 }
+                val existingRoomByMd5 = runCatching { progressDao.getAll().associateBy { it.bookMd5 } }
+                    .getOrDefault(emptyMap())
 
                 for (i in 0 until progressArr.length()) {
                     val obj = progressArr.optJSONObject(i) ?: continue
@@ -387,41 +489,186 @@ class GoogleDriveJsonBackupManager(
                     }
                     val timestamp = obj.optLong("timestamp", 0L)
 
-                    val entity = ReadingProgressEntity(
-                        bookMd5 = md5,
-                        localBookId = matchedBook?.id ?: localBookId,
-                        title = obj.optString("title", matchedBook?.title.orEmpty()),
-                        currentPage = currentPage,
-                        currentParagraphIndex = currentParagraph,
-                        totalPages = totalPages,
-                        bookmarksJson = bookmarksJson,
-                        timestamp = timestamp
+                    if (matchedBook == null) {
+                        // Sách chưa có trên máy: lưu âm thầm bản ghi vào Room (nếu mới hơn) để dùng khi tải sách về sau
+                        val prevRoom = existingRoomByMd5[md5]
+                        if (prevRoom == null || timestamp > prevRoom.timestamp) {
+                            runCatching {
+                                progressDao.upsert(
+                                    ReadingProgressEntity(
+                                        bookMd5 = md5,
+                                        localBookId = localBookId,
+                                        title = obj.optString("title", ""),
+                                        currentPage = currentPage,
+                                        currentParagraphIndex = currentParagraph,
+                                        totalPages = totalPages,
+                                        bookmarksJson = bookmarksJson,
+                                        timestamp = timestamp
+                                    )
+                                )
+                            }
+                        }
+                        unmatchedDriveRecordsCount++
+                        continue
+                    }
+
+                    // So sánh tiến độ & dấu trang thực tế trên máy với bản trên Google Drive
+                    val localChapter = matchedBook.lastChapterIndex.coerceAtLeast(0)
+                    val localParagraph = matchedBook.lastParagraphIndex.coerceAtLeast(0)
+                    val localBookmarks = ReadingProgressPayload.parseBookmarksJson(
+                        libraryManager.loadBookBookmarksJson(matchedBook.id)
                     )
-                    runCatching { progressDao.upsert(entity) }
-                    if (matchedBook != null) {
-                        runCatching {
+                    val remoteBookmarks = ReadingProgressPayload.parseBookmarksJson(bookmarksJson)
+
+                    val chapterChanged = localChapter != currentPage
+                    val paragraphChanged = localParagraph != currentParagraph
+                    val progressChanged = chapterChanged || paragraphChanged
+                    val bookmarksChanged = localBookmarks != remoteBookmarks
+
+                    if (!progressChanged && !bookmarksChanged) {
+                        // Không có thay đổi -> giữ nguyên, không đồng bộ đè
+                        unchangedLocalBooksCount++
+                        continue
+                    }
+
+                    // Có thay đổi mới -> cập nhật sách cục bộ và Room DB
+                    runCatching {
+                        if (progressChanged) {
                             libraryManager.updateReadingProgress(
                                 bookId = matchedBook.id,
                                 chapterIndex = currentPage,
                                 paragraphIndex = currentParagraph,
                                 nowMillis = if (timestamp > 0L) timestamp else System.currentTimeMillis()
                             )
-                            libraryManager.saveBookBookmarksJson(matchedBook.id, bookmarksJson)
                         }
+                        if (bookmarksChanged) {
+                            libraryManager.saveBookBookmarksJson(
+                                matchedBook.id,
+                                ReadingProgressPayload.serializeBookmarksJson(remoteBookmarks)
+                            )
+                        }
+                        progressDao.upsert(
+                            ReadingProgressEntity(
+                                bookMd5 = md5,
+                                localBookId = matchedBook.id,
+                                title = matchedBook.title,
+                                currentPage = currentPage,
+                                currentParagraphIndex = currentParagraph,
+                                totalPages = maxOf(totalPages, matchedBook.chapterCount, 1),
+                                bookmarksJson = ReadingProgressPayload.serializeBookmarksJson(remoteBookmarks),
+                                timestamp = if (timestamp > 0L) timestamp else System.currentTimeMillis()
+                            )
+                        )
                     }
-                    restoredProgressCount++
+
+                    val changeDesc = when {
+                        chapterChanged && bookmarksChanged ->
+                            "Chương ${localChapter + 1} → Chương ${currentPage + 1} (+ ${remoteBookmarks.size} dấu trang)"
+                        chapterChanged ->
+                            "Chương ${localChapter + 1} → Chương ${currentPage + 1}"
+                        paragraphChanged && bookmarksChanged ->
+                            "Chương ${currentPage + 1} (đoạn ${localParagraph + 1} → ${currentParagraph + 1}, + dấu trang)"
+                        paragraphChanged ->
+                            "Chương ${currentPage + 1} (đoạn ${localParagraph + 1} → ${currentParagraph + 1})"
+                        else ->
+                            "Cập nhật ${remoteBookmarks.size} dấu trang/ghi chú"
+                    }
+                    updatedBookLines.add("${matchedBook.title}: $changeDesc")
                 }
             }
 
-            runCatching { BookAudioPlaybackService.syncSettings(appContext) }
+            if (changedPrefLabels.isNotEmpty() || changedDictionaries.isNotEmpty()) {
+                runCatching { BookAudioPlaybackService.syncSettings(appContext) }
+            }
             credentialStore.lastSyncAtMillis = System.currentTimeMillis()
+
+            val hasBookUpdates = updatedBookLines.isNotEmpty()
+            val hasOtherUpdates = changedPrefLabels.isNotEmpty() || changedDictionaries.isNotEmpty()
+            val hasAnyChanges = hasBookUpdates || hasOtherUpdates
+
+            val reportSections = mutableListOf<GoogleDriveJsonReportSection>()
+            if (hasBookUpdates) {
+                reportSections.add(
+                    GoogleDriveJsonReportSection(
+                        title = "Sách đã cập nhật tiến độ mới (${updatedBookLines.size} sách)",
+                        items = updatedBookLines
+                    )
+                )
+            }
+            if (changedPrefLabels.isNotEmpty()) {
+                reportSections.add(
+                    GoogleDriveJsonReportSection(
+                        title = "Nhóm cài đặt đã cập nhật (${changedPrefLabels.size} nhóm)",
+                        items = changedPrefLabels
+                    )
+                )
+            }
+            if (changedDictionaries.isNotEmpty()) {
+                reportSections.add(
+                    GoogleDriveJsonReportSection(
+                        title = "Từ điển đã cập nhật (${changedDictionaries.size} mục)",
+                        items = changedDictionaries
+                    )
+                )
+            }
+
+            val footnote = buildString {
+                if (unchangedLocalBooksCount > 0) {
+                    append("Đã bỏ qua $unchangedLocalBooksCount sách không có thay đổi tiến độ.")
+                }
+                if (unmatchedDriveRecordsCount > 0) {
+                    if (isNotEmpty()) append(" ")
+                    append("Có $unmatchedDriveRecordsCount bản ghi trên Drive chưa có tệp sách tương ứng trên máy.")
+                }
+            }.ifBlank { null }
+
+            val headline = when {
+                hasBookUpdates ->
+                    "Đã cập nhật tiến độ mới cho ${updatedBookLines.size} sách từ Google Drive."
+                hasOtherUpdates ->
+                    "Không có sách nào có tiến độ mới để đồng bộ xuống (chỉ cập nhật cài đặt/từ điển thay đổi)."
+                else ->
+                    "Không có sách nào có tiến độ mới để đồng bộ xuống. Dữ liệu trên máy đã khớp hoàn toàn với Google Drive."
+            }
+
+            val noticeMessage = buildString {
+                append(headline)
+                if (updatedBookLines.isNotEmpty()) {
+                    updatedBookLines.take(5).forEach { line ->
+                        append("\n• $line")
+                    }
+                    if (updatedBookLines.size > 5) {
+                        append("\n• ...và ${updatedBookLines.size - 5} sách khác.")
+                    }
+                }
+                if (unchangedLocalBooksCount > 0) {
+                    append("\n(Bỏ qua $unchangedLocalBooksCount sách không thay đổi)")
+                }
+            }
+
+            val report = GoogleDriveJsonReport(
+                type = GoogleDriveJsonReportType.DOWNLOAD_JSON,
+                title = if (hasBookUpdates) {
+                    "Đã cập nhật tiến độ từ Drive"
+                } else {
+                    "Kết quả kiểm tra JSON từ Drive"
+                },
+                headline = headline,
+                fileInfo = "Tệp nguồn: ${latestFile.name} (${formatSizeText(tempFile.length())})",
+                sections = reportSections,
+                footnote = footnote,
+                hasChanges = hasAnyChanges
+            )
 
             GoogleDriveJsonRestoreResult(
                 success = true,
                 fileName = latestFile.name,
-                restoredPrefsGroups = restoredPrefsCount,
-                restoredProgressCount = restoredProgressCount,
-                message = "Đã tải và khôi phục ${latestFile.name} từ Google Drive: $restoredProgressCount tiến độ & ghi chú, $restoredPrefsCount nhóm cài đặt."
+                restoredPrefsGroups = changedPrefLabels.size,
+                restoredProgressCount = updatedBookLines.size,
+                updatedLocalBooksCount = updatedBookLines.size,
+                unchangedLocalBooksCount = unchangedLocalBooksCount,
+                message = noticeMessage,
+                report = report
             )
         } catch (_: Throwable) {
             GoogleDriveJsonRestoreResult(
@@ -430,6 +677,18 @@ class GoogleDriveJsonBackupManager(
             )
         } finally {
             runCatching { tempFile.delete() }
+        }
+    }
+
+    private fun friendlyPrefGroupLabel(prefName: String): String {
+        return when (prefName) {
+            READER_PREFS_NAME -> "Cài đặt đọc & nghe sách"
+            "epub_clean_ai_settings" -> "Cài đặt chung & AI"
+            "epub_clean_custom_replace_prefs" -> "Từ điển thay thế văn bản"
+            "epub_clean_error_memory_prefs" -> "Cấu hình ghi nhớ lỗi"
+            "epub_clean_manual_editor_prefs" -> "Cài đặt sửa thủ công"
+            "wde_scraper_prefs" -> "Cài đặt trình quét web (WDE)"
+            else -> prefName
         }
     }
 

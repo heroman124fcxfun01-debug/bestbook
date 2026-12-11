@@ -15,9 +15,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -610,7 +613,7 @@ fun ReaderLiquidPageScrubberPill(
     isDarkReaderPaper: Boolean,
     onScrubToPage: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 48.dp,
+    height: Dp = 32.dp,
     accentColor: Color = Color(0xFFFF8A2B),
     onScrubFinished: (Int) -> Unit = {}
 ) {
@@ -719,13 +722,14 @@ fun ReaderLiquidPageScrubberPill(
             }
         }
 
-        // Thân viên thuốc ngang nổi khối 3D có chiều cao khớp đúng nút cài đặt (48.dp)
+        // Thân viên thuốc ngang thanh mảnh (2/3 chiều cao icon cài đặt = 32.dp)
+        // Đặt trong vùng chạm chuẩn tối thiểu 48.dp căn giữa dọc để vừa ngang tâm icon cài đặt vừa dễ ấn giữ kéo
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(min = 148.dp, max = 252.dp)
-                .height(height)
+                .height(height.coerceAtLeast(48.dp))
                 .testTag("reader_chapter_page_scrubber")
                 .semantics {
                     contentDescription = "Thanh tời nhanh trang trong chương, trang ${displayPage + 1} trên $safeTotal. Ấn giữ và kéo giọt nước để tời trang."
@@ -776,7 +780,7 @@ fun ReaderLiquidPageScrubberPill(
 
                         // Bước 2: Đã giữ đủ lâu -> Mở khóa tời trang tại đúng vị trí hiện tại (tuyệt đối không nhảy tới điểm chạm!)
                         val maxIdx = (safeTotal - 1).coerceAtLeast(1)
-                        val thumbPadPx = 22.dp.toPx()
+                        val thumbPadPx = (height.toPx() * 0.48f).coerceAtLeast(14.dp.toPx())
                         val trackTravelPx = (size.width - thumbPadPx * 2f).coerceAtLeast(1f)
                         var liveFraction = latestCurrentPage.coerceIn(0, maxIdx).toFloat() / maxIdx.toFloat()
                         var lastDispatchedPage = latestCurrentPage.coerceIn(0, maxIdx)
@@ -826,7 +830,11 @@ fun ReaderLiquidPageScrubberPill(
                     }
                 }
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(height)
+            ) {
                 val pillRadius = size.height / 2f
                 val pillCorner = CornerRadius(pillRadius, pillRadius)
 
@@ -893,11 +901,11 @@ fun ReaderLiquidPageScrubberPill(
                 )
 
                 // 4. Rãnh trượt thủy tinh thanh mảnh nằm chính giữa chiều dọc viên thuốc
-                val trackPadPx = 22.dp.toPx()
+                val trackPadPx = (size.height * 0.48f).coerceAtLeast(14.dp.toPx())
                 val trackStartX = trackPadPx
                 val trackEndX = (size.width - trackPadPx).coerceAtLeast(trackStartX + 1f)
                 val trackCenterY = size.height / 2f
-                val trackStrokeWidth = 5.dp.toPx()
+                val trackStrokeWidth = (size.height * 0.125f).coerceIn(3.dp.toPx(), 4.5.dp.toPx())
 
                 // Rãnh nền chìm nhẹ
                 drawLine(
@@ -958,7 +966,7 @@ fun ReaderLiquidPageScrubberPill(
                 )
 
                 // 6. NÚT KÉO GIỌT NƯỚC LỎNG 3D (Liquid Water Droplet Thumb) co giãn đàn hồi
-                val baseDropletRadius = 15.5.dp.toPx()
+                val baseDropletRadius = (size.height * 0.34f).coerceIn(9.5.dp.toPx(), 14.5.dp.toPx())
                 val dropletCenter = Offset(thumbX, trackCenterY)
 
                 // Vầng hào quang tụ sáng mềm khi đã ấn giữ kích hoạt tời trang
@@ -1108,4 +1116,174 @@ fun ReaderLiquidPageScrubberPill(
         }
     }
 }
+
+/**
+ * Popup nhỏ dạng viên thuốc kèm icon hạt đậu nhỏ ("Về chỗ đọc") hiển thị phía trên thanh kéo tời trang
+ * khi đang nghe sách và người dùng đã lướt sang trang khác; bấm vào để nhảy ngay về đúng chỗ đang đọc.
+ */
+@Composable
+fun ReaderReturnToReadingBeanPill(
+    isDarkReaderPaper: Boolean,
+    accentColor: Color = Color(0xFFFF8A1F),
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "return_to_reading_bean_scale"
+    )
+    val labelTint = if (isDarkReaderPaper) Color(0xFFF5F2EB) else Color(0xFF1F1914)
+    val rippleTint = if (isDarkReaderPaper) Color.White else accentColor
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .semantics { contentDescription = "Về chỗ đang đọc" }
+            .testTag("reader_return_to_audio_position_pill")
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .drawBehind {
+                    val corner = CornerRadius(size.height / 2f, size.height / 2f)
+                    // Bóng mềm nhỏ dưới popup
+                    drawRoundRect(
+                        color = if (isDarkReaderPaper) Color(0x55000000) else Color(0x2821170C),
+                        topLeft = Offset(0f, 2.5.dp.toPx()),
+                        size = size,
+                        cornerRadius = corner
+                    )
+                    // Nền kính trong suốt ấm gọn
+                    drawRoundRect(
+                        brush = if (isDarkReaderPaper) {
+                            Brush.verticalGradient(
+                                listOf(Color(0xD8272932), Color(0xCC191B22))
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                listOf(Color(0xEBFFFDF8), Color(0xDDF4ECE0))
+                            )
+                        },
+                        size = size,
+                        cornerRadius = corner
+                    )
+                    // Viền nổi sắc nét
+                    val strokePx = 1.2.dp.toPx()
+                    drawRoundRect(
+                        color = accentColor.copy(alpha = if (isDarkReaderPaper) 0.72f else 0.78f),
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = corner,
+                        style = Stroke(width = strokePx)
+                    )
+                }
+                .clip(RoundedCornerShape(50))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = true, color = rippleTint),
+                    role = Role.Button,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            // Icon hạt đậu nhỏ xinh (vẽ vector sắc nét)
+            Canvas(modifier = Modifier.size(12.dp)) {
+                val w = size.width
+                val h = size.height
+                val beanPath = Path().apply {
+                    moveTo(w * 0.62f, h * 0.14f)
+                    cubicTo(
+                        w * 0.96f, h * 0.14f,
+                        w * 0.98f, h * 0.64f,
+                        w * 0.68f, h * 0.86f
+                    )
+                    cubicTo(
+                        w * 0.36f, h * 1.02f,
+                        w * 0.04f, h * 0.82f,
+                        w * 0.12f, h * 0.48f
+                    )
+                    cubicTo(
+                        w * 0.18f, h * 0.24f,
+                        w * 0.42f, h * 0.44f,
+                        w * 0.46f, h * 0.34f
+                    )
+                    cubicTo(
+                        w * 0.50f, h * 0.22f,
+                        w * 0.46f, h * 0.14f,
+                        w * 0.62f, h * 0.14f
+                    )
+                    close()
+                }
+                drawPath(
+                    path = beanPath,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFFFB457),
+                            accentColor,
+                            Color(0xFFD9640C)
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h)
+                    )
+                )
+                drawPath(
+                    path = beanPath,
+                    color = if (isDarkReaderPaper) Color(0x88FFF6E5) else Color(0x993B1F0B),
+                    style = Stroke(width = 0.85.dp.toPx())
+                )
+                // Đường rãnh & chấm sáng đặc trưng của hạt đậu nhỏ
+                val creasePath = Path().apply {
+                    moveTo(w * 0.36f, h * 0.66f)
+                    cubicTo(
+                        w * 0.50f, h * 0.62f,
+                        w * 0.62f, h * 0.50f,
+                        w * 0.66f, h * 0.36f
+                    )
+                }
+                drawPath(
+                    path = creasePath,
+                    color = Color(0xAAFFF8EB),
+                    style = Stroke(width = 0.9.dp.toPx(), cap = StrokeCap.Round)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.78f),
+                    radius = w * 0.08f,
+                    center = Offset(w * 0.70f, h * 0.28f)
+                )
+            }
+
+            Text(
+                text = "Về chỗ đọc",
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = labelTint,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 

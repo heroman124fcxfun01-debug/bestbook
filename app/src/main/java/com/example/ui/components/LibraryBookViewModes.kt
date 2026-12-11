@@ -2299,29 +2299,31 @@ fun LibraryStackedCardDeckView(
             .fillMaxSize()
             .testTag("library_card_deck_view")
     ) {
-        // Sắp xếp toàn màn hình: vùng chồng sách 3D nghiêng ~45° nhìn từ trên xuống + thông tin sách gọn ở dưới
-        // Chừa khoảng không phía trên đủ rộng để cuốn sách vuốt lên bay vượt hẳn qua cuốn tiếp theo rồi mới vòng ra sau
-        val metaReserveH = 166.dp
-        val stageH = (maxHeight - metaReserveH).coerceAtLeast(372.dp)
-        // Tỉ lệ bìa sách dọc chuẩn 2:3, cân đối để nhìn thấy rõ chồng sách nghiêng 45° & chừa đủ khoảng không phía trên
-        val rawBookH = (stageH * 0.52f).coerceIn(216.dp, 276.dp)
-        val bookW = (rawBookH * (2f / 3f)).coerceIn(146.dp, (maxWidth - 104.dp).coerceAtLeast(146.dp))
-        val bookH = bookW * 1.50f
+        // Khớp kích thước sách lớn bằng chế độ Kệ sách 3D (210dp x 302dp tỉ lệ 50:72)
+        // Đồng thời giữ khoảng trống phía trên để thấy rõ chồng sách xếp dọc phía sau & lướt vượt qua mượt mà
+        val bottomNavPad = 86.dp
+        val metaReserveH = 122.dp
+        val stageH = (maxHeight - bottomNavPad - metaReserveH).coerceAtLeast(360.dp)
+        val shelfMatchedW = (210.dp).coerceAtMost((maxWidth * 0.58f).coerceAtLeast(168.dp))
+        val shelfMatchedH = shelfMatchedW * (72f / 50f)
+        val maxFitBookH = (stageH * 0.78f).coerceAtLeast(248.dp)
+        val bookH = shelfMatchedH.coerceAtMost(maxFitBookH)
+        val bookW = bookH * (50f / 72f)
 
-        val topStackPad = ((stageH - bookH) * 0.62f).coerceIn(92.dp, 152.dp)
-        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(44.dp)
+        val topStackPad = ((stageH - bookH) * 0.64f).coerceIn(72.dp, 138.dp)
+        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(24.dp)
         // Khoảng bước vuốt lớn (~84% chiều cao sách) giúp tốc độ lướt tay chậm rãi, đằm và chính xác
         val deckPageSpacing = (-bookH * 0.16f)
         val slotPitchPx = with(density) { (bookH + deckPageSpacing).toPx().coerceAtLeast(1f) }
         val bookHPx = with(density) { bookH.toPx().coerceAtLeast(1f) }
-        // Khoảng lộ bậc của các cuốn sách phía sau trong chồng sách dọc nhìn nghiêng ~45° từ trên xuống
-        val upperStackFirstStepPx = with(density) { 30.dp.toPx() }
-        val upperStackNextStepPx = with(density) { 22.dp.toPx() }
-        val lowerStackStepPx = with(density) { 28.dp.toPx() }
-        val lowerStackCurvePx = with(density) { 1.6.dp.toPx() }
-        // Độ nâng vượt đỉnh khi vuốt qua: vượt trọn chiều cao chiếu nghiêng của cuốn kế tiếp mà vẫn nằm gọn trong khung hình
-        val clearPassApexPx = bookHPx * 0.70f
-        val camDistPx = 19f * density.density
+        // Khoảng lộ bậc của các cuốn sách phía sau thẳng đứng ngay phía sau cuốn hiện tại
+        val upperStackFirstStepPx = with(density) { 26.dp.toPx() }
+        val upperStackNextStepPx = with(density) { 18.dp.toPx() }
+        val lowerStackStepPx = with(density) { 22.dp.toPx() }
+        val lowerStackCurvePx = with(density) { 1.4.dp.toPx() }
+        // Độ nâng vượt đỉnh khi vuốt qua: vượt trọn đỉnh cuốn kế tiếp rồi mới vòng êm ra sau
+        val clearPassApexPx = bookHPx * 0.62f
+        val camDistPx = 22f * density.density
 
         // Tự động lướt dọc chậm mượt qua chồng sách 3D đến cuốn sách khớp từ khóa tìm kiếm
         LaunchedEffect(highlightedBookId, searchJumpNonce, books) {
@@ -2465,35 +2467,31 @@ fun LibraryStackedCardDeckView(
                         (1f - (downDepth - 2.95f).coerceAtLeast(0f) * 0.9f).coerceIn(0f, 1f)
                     }
 
-                    // Góc nghiêng ~45° nhìn từ trên xuống cho toàn bộ chồng sách (đầu sách ngả về sau, chân sách hướng về người đọc)
-                    val baseTiltDeg = 36f
+                    // Đặt sách thẳng chính diện, CHỈ nghiêng dọc trục X nhìn nhẹ từ trên xuống (không nghiêng ngang trục Y)
+                    val baseTiltDeg = 22f
                     val bookRotX = if (isAboveSlot) {
                         when {
                             upDepth <= passApex -> {
                                 val t1 = (upDepth / passApex).coerceIn(0f, 1f)
-                                // Khi bay vượt lên trên, sách ngả thêm nhẹ tạo cảm giác lướt qua đỉnh mượt mà
-                                baseTiltDeg + sin(t1 * PI * 0.5).toFloat() * 12f
+                                // Khi bay vượt lên trên, sách ngả dọc thêm nhẹ tạo cảm giác lướt qua đỉnh mượt mà
+                                baseTiltDeg + sin(t1 * PI * 0.5).toFloat() * 10f
                             }
                             upDepth <= 1f -> {
                                 val t2 = ((upDepth - passApex) / (1f - passApex)).coerceIn(0f, 1f)
                                 val smoothStep = (1f - kotlin.math.cos(t2 * PI).toFloat()) * 0.5f
-                                (baseTiltDeg + 12f) - smoothStep * 9f
+                                (baseTiltDeg + 10f) - smoothStep * 7f
                             }
                             else -> {
                                 val extra = (upDepth - 1f).coerceAtMost(3.2f)
-                                (baseTiltDeg + 3f + extra * 2.4f).coerceAtMost(47f)
+                                (baseTiltDeg + 3f + extra * 2.2f).coerceAtMost(34f)
                             }
                         }
                     } else {
-                        (baseTiltDeg + downDepth.coerceAtMost(3.8f) * 2.4f).coerceAtMost(46f)
+                        (baseTiltDeg + downDepth.coerceAtMost(3.8f) * 2.2f).coerceAtMost(34f)
                     }
 
-                    // Nghiêng nhẹ trục Y (-6°) để lộ rõ đồng thời gáy cong trái & độ dày khối trang giấy 3D bên phải
-                    val bookRotY = if (abs(pageOffset) < 1f) {
-                        -6.0f * (1f - abs(pageOffset) * 0.25f)
-                    } else {
-                        -4.5f
-                    }
+                    // Khóa thẳng tuyệt đối theo phương ngang (rotationY = 0°), chỉ giữ nghiêng dọc
+                    val bookRotY = 0f
 
                     // Z-index chỉ đổi ra phía sau ĐÚNG TẠI ĐỈNH (passApex = 0.58) sau khi đã bay vượt qua cuốn kế tiếp
                     val bookZIndex = when {
@@ -2560,7 +2558,7 @@ fun LibraryStackedCardDeckView(
                                 book = book,
                                 coverW = bookW,
                                 coverH = bookH,
-                                rightThickness = pageBlockThickness,
+                                rightThickness = 0.dp,
                                 bottomThickness = bottomBlockThickness,
                                 spineLight = spinePalette.first,
                                 spineDark = spinePalette.second,
@@ -3086,7 +3084,7 @@ private fun CardDeck3DHardcoverBook(
     onToggleSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val totalW = coverW + rightThickness
+    val totalW = coverW
     val totalH = coverH + bottomThickness
 
     Box(
@@ -3095,143 +3093,80 @@ private fun CardDeck3DHardcoverBook(
             .drawBehind {
                 val cw = coverW.toPx()
                 val ch = coverH.toPx()
-                val rw = rightThickness.toPx()
                 val bh = bottomThickness.toPx()
-                val bevelShiftX = rw * 0.72f
-                val bevelShiftY = bh * 0.76f
                 val backRim = 3.2.dp.toPx()
 
-                // 1) Đổ bóng 3D chiều sâu mềm nhiều lớp ngay dưới & sau cuốn sách (giống cảm giác nổi khối trong ảnh mẫu)
+                // 1) Đổ bóng 3D chiều sâu cân đối chính giữa ngay dưới cuốn sách (không lệch ngang)
                 val baseShadowAlpha = (if (isDark) 0.52f else 0.24f) * shadowIntensity
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = baseShadowAlpha * 0.36f),
-                    topLeft = Offset(-6.dp.toPx(), 10.dp.toPx()),
-                    size = Size(cw + rw + 12.dp.toPx(), ch + bh + 6.dp.toPx()),
-                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
+                    color = Color.Black.copy(alpha = baseShadowAlpha * 0.34f),
+                    topLeft = Offset(-5.dp.toPx(), 10.dp.toPx()),
+                    size = Size(cw + 10.dp.toPx(), ch + bh + 5.dp.toPx()),
+                    cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx())
                 )
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = baseShadowAlpha * 0.62f),
-                    topLeft = Offset(-2.dp.toPx(), 7.dp.toPx()),
-                    size = Size(cw + rw + 5.dp.toPx(), ch + bh + 2.dp.toPx()),
-                    cornerRadius = CornerRadius(13.dp.toPx(), 13.dp.toPx())
+                    color = Color.Black.copy(alpha = baseShadowAlpha * 0.58f),
+                    topLeft = Offset(-2.dp.toPx(), 6.dp.toPx()),
+                    size = Size(cw + 4.dp.toPx(), ch + bh + 2.dp.toPx()),
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
                 )
                 drawOval(
-                    color = Color.Black.copy(alpha = baseShadowAlpha * 0.78f),
-                    topLeft = Offset(cw * 0.04f, ch + bh - 3.dp.toPx()),
-                    size = Size(cw + rw * 0.85f, 11.dp.toPx())
+                    color = Color.Black.copy(alpha = baseShadowAlpha * 0.72f),
+                    topLeft = Offset(cw * 0.04f, ch + bh - 2.dp.toPx()),
+                    size = Size(cw * 0.92f, 10.dp.toPx())
                 )
 
-                // 2) Tấm bìa cứng phía sau (nhô nhẹ ở cạnh phải & đáy tạo độ dày khối sách thật)
-                val backCoverPath = Path().apply {
-                    moveTo(bevelShiftX, bevelShiftY)
-                    lineTo(cw + rw, bevelShiftY)
-                    lineTo(cw + rw, ch + bh)
-                    lineTo(bevelShiftX, ch + bh)
-                    close()
-                }
-                drawPath(path = backCoverPath, color = spineDark)
+                // 2) Viền bìa cứng đáy thẳng cân đối theo trục dọc (không vát chéo sang ngang)
                 drawRoundRect(
                     color = spineDark,
-                    topLeft = Offset(cw + rw - backRim, bevelShiftY),
-                    size = Size(backRim, ch + bh - bevelShiftY),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-                )
-                drawRoundRect(
-                    color = spineDark,
-                    topLeft = Offset(bevelShiftX, ch + bh - backRim),
-                    size = Size(cw + rw - bevelShiftX, backRim),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                    topLeft = Offset(0f, ch - 1.dp.toPx()),
+                    size = Size(cw, bh + 1.dp.toPx()),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                 )
 
-                // 3) Khối trang giấy 3D bên phải (màu giấy kem ngà + vân sọc từng lớp trang giấy)
-                val rightPagesPath = Path().apply {
-                    moveTo(cw - 1.dp.toPx(), 2.dp.toPx())
-                    lineTo(cw + rw - backRim * 0.75f, bevelShiftY + 1.5.dp.toPx())
-                    lineTo(cw + rw - backRim * 0.75f, ch + bh - backRim * 0.75f)
-                    lineTo(cw - 1.dp.toPx(), ch - 1.dp.toPx())
-                    close()
-                }
-                drawPath(
-                    path = rightPagesPath,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFFD5C6A8),
-                            Color(0xFFFBF5E8),
-                            Color(0xFFE7DBC2),
-                            Color(0xFFCBB897)
-                        ),
-                        startX = cw - 1.dp.toPx(),
-                        endX = cw + rw
-                    )
-                )
-                val rightLines = 5
-                for (i in 1..rightLines) {
-                    val t = i / (rightLines + 1f)
-                    val lx = (cw - 0.5.dp.toPx()) + (rw - backRim * 0.85f) * t
-                    val topY = 2.5.dp.toPx() + bevelShiftY * t
-                    val botY = (ch - 1.5.dp.toPx()) + (bh - backRim * 0.7f) * t
-                    drawLine(
-                        color = Color(0xFF8C7A60).copy(alpha = 0.42f),
-                        start = Offset(lx, topY),
-                        end = Offset(lx, botY),
-                        strokeWidth = 0.8.dp.toPx()
-                    )
-                }
-
-                // 4) Khối trang giấy 3D cạnh đáy (lộ rõ độ dày cuốn sách khi nhìn chính diện)
-                val bottomPagesPath = Path().apply {
-                    moveTo(3.dp.toPx(), ch - 1.dp.toPx())
-                    lineTo(cw - 0.5.dp.toPx(), ch - 1.dp.toPx())
-                    lineTo(cw + rw - backRim * 0.75f, ch + bh - backRim * 0.75f)
-                    lineTo(bevelShiftX + 2.dp.toPx(), ch + bh - backRim * 0.75f)
-                    close()
-                }
-                drawPath(
-                    path = bottomPagesPath,
+                // 3) Khối trang giấy 3D cạnh đáy thẳng chính diện (lộ rõ độ dày cuốn sách khi nghiêng dọc)
+                val pageInsetX = 2.5.dp.toPx()
+                val pageAreaH = (bh - backRim).coerceAtLeast(2.dp.toPx())
+                drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
                             Color(0xFFCAB898),
-                            Color(0xFFF4ECDC),
-                            Color(0xFFE2D4B8),
-                            Color(0xFFC1AF8F)
+                            Color(0xFFF6EFE0),
+                            Color(0xFFE3D5BA),
+                            Color(0xFFC2B090)
                         ),
                         startY = ch - 1.dp.toPx(),
-                        endY = ch + bh
-                    )
+                        endY = ch + pageAreaH
+                    ),
+                    topLeft = Offset(pageInsetX, ch - 0.5.dp.toPx()),
+                    size = Size((cw - pageInsetX * 2f).coerceAtLeast(1f), pageAreaH)
                 )
                 val bottomLines = 4
                 for (i in 1..bottomLines) {
                     val t = i / (bottomLines + 1f)
-                    val ly = (ch - 0.5.dp.toPx()) + (bh - backRim * 0.8f) * t
-                    val startX = 3.dp.toPx() + bevelShiftX * t
-                    val endX = (cw - 0.5.dp.toPx()) + (rw - backRim * 0.8f) * t
+                    val ly = (ch - 0.5.dp.toPx()) + pageAreaH * t
                     drawLine(
-                        color = Color(0xFF8C7A60).copy(alpha = 0.40f),
-                        start = Offset(startX, ly),
-                        end = Offset(endX, ly),
+                        color = Color(0xFF8C7A60).copy(alpha = 0.42f),
+                        start = Offset(pageInsetX + 1.dp.toPx(), ly),
+                        end = Offset(cw - pageInsetX - 1.dp.toPx(), ly),
                         strokeWidth = 0.8.dp.toPx()
                     )
                 }
 
-                // 5) Đường viền mực mảnh sắc nét bao ngoài khối 3D cho khớp phong cách Kệ sách 3D
-                val outlinePath = Path().apply {
-                    moveTo(cw, 2.dp.toPx())
-                    lineTo(cw + rw, bevelShiftY)
-                    lineTo(cw + rw, ch + bh)
-                    lineTo(bevelShiftX, ch + bh)
-                    lineTo(2.dp.toPx(), ch)
-                }
-                drawPath(
-                    path = outlinePath,
+                // 4) Đường viền mực mảnh sắc nét bao cạnh đáy khối sách 3D
+                drawRoundRect(
                     color = ink.copy(alpha = 0.78f),
+                    topLeft = Offset(0.5.dp.toPx(), ch - 0.5.dp.toPx()),
+                    size = Size(cw - 1.dp.toPx(), bh + 0.5.dp.toPx()),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.3.dp.toPx())
                 )
             }
     ) {
-        // 6) Bìa trước sắc nét (đặt lệch trên-trái để lộ trọn khối trang giấy 3D bên phải & dưới đáy)
+        // 5) Bìa trước sắc nét căn thẳng chính giữa, kích thước ngang bằng Kệ sách 3D
         Box(
             modifier = Modifier
-                .align(Alignment.TopStart)
+                .align(Alignment.TopCenter)
                 .size(width = coverW, height = coverH)
         ) {
             Bookshelf3DCoverFace(

@@ -233,6 +233,86 @@ data class FullSyncSummary(
     val completedAtMillis: Long = System.currentTimeMillis()
 )
 
+enum class GoogleDriveJsonReportType {
+    UPLOAD_JSON,
+    DOWNLOAD_JSON
+}
+
+data class GoogleDriveJsonReportSection(
+    val title: String,
+    val items: List<String>
+)
+
+data class GoogleDriveJsonReport(
+    val type: GoogleDriveJsonReportType,
+    val title: String,
+    val headline: String,
+    val fileInfo: String = "",
+    val sections: List<GoogleDriveJsonReportSection> = emptyList(),
+    val footnote: String? = null,
+    val hasChanges: Boolean = true
+)
+
+enum class GoogleDriveSyncItemDirection {
+    UPLOAD_BOOK,
+    DOWNLOAD_BOOK,
+    SYNC_DATA_JSON
+}
+
+data class GoogleDriveSyncPlanItem(
+    val id: String,
+    val title: String,
+    val remoteFileName: String,
+    val sizeBytes: Long,
+    val direction: GoogleDriveSyncItemDirection,
+    val localBookId: String? = null,
+    val localBookMd5: String? = null,
+    val remoteFileId: String? = null,
+    val detailSubtitle: String = "",
+    val selectable: Boolean = true,
+    val warningNote: String? = null
+)
+
+data class GoogleDriveSyncPlan(
+    val items: List<GoogleDriveSyncPlanItem>,
+    val alreadySyncedBooksCount: Int = 0,
+    val totalLocalBooksCount: Int = 0,
+    val totalRemoteBooksCount: Int = 0
+) {
+    val uploadBookItems: List<GoogleDriveSyncPlanItem>
+        get() = items.filter { it.direction == GoogleDriveSyncItemDirection.UPLOAD_BOOK }
+
+    val downloadBookItems: List<GoogleDriveSyncPlanItem>
+        get() = items.filter { it.direction == GoogleDriveSyncItemDirection.DOWNLOAD_BOOK }
+
+    val selectableItems: List<GoogleDriveSyncPlanItem>
+        get() = items.filter { it.selectable }
+}
+
+data class GoogleDriveSyncTransferProgress(
+    val currentIndex: Int,
+    val totalItems: Int,
+    val currentItemTitle: String,
+    val currentItemSizeBytes: Long,
+    val completedBytes: Long,
+    val totalBytes: Long,
+    val directionLabel: String
+)
+
+data class GoogleDriveSelectiveSyncResult(
+    val success: Boolean,
+    val cancelled: Boolean = false,
+    val uploadedBooksCount: Int = 0,
+    val downloadedBooksCount: Int = 0,
+    val updatedProgressBooksCount: Int = 0,
+    val processedItemsCount: Int = 0,
+    val totalSelectedItemsCount: Int = 0,
+    val processedBytes: Long = 0L,
+    val failedItems: List<String> = emptyList(),
+    val message: String
+)
+
+
 /**
  * Security utilities for validating cloud filenames, preventing path traversal on downloads,
  * validating WebDAV URLs, and parsing ISO-8601 / HTTP-date timestamps.

@@ -2292,6 +2292,73 @@ object WdeDomExtractorJs {
     """.trimIndent()
 
     /**
+     * Chế độ 2 (cuộn dọc + đọc OCR từng màn hình): Cuộn xuống đúng ~80% chiều cao khung nhìn
+     * trên khung cuộn thực tế (`window` hoặc `div overflow-y: auto/scroll`) để OCR quét tiếp phần dưới
+     * mà không bỏ sót dòng chữ nào trước khi tới đáy bấm nút chuyển chương.
+     */
+    val SCROLL_ONE_VIEWPORT_DOWN_JS: String = """
+        (function() {
+          try {
+            var boxes = document.querySelectorAll('main, article, div, section');
+            var bestBox = null;
+            var bestOverflow = 0;
+            for (var i = 0; i < boxes.length; i++) {
+              var el = boxes[i];
+              var ov = el.scrollHeight - el.clientHeight;
+              if (ov > 120 && el.clientHeight >= 220 && ov > bestOverflow) {
+                var st = window.getComputedStyle(el);
+                if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay')) {
+                  bestOverflow = ov;
+                  bestBox = el;
+                }
+              }
+            }
+            if (bestBox) {
+              var beforeBox = bestBox.scrollTop || 0;
+              var maxBox = Math.max(0, bestBox.scrollHeight - bestBox.clientHeight);
+              var stepBox = Math.max(180, Math.round(bestBox.clientHeight * 0.80));
+              if (maxBox - beforeBox <= 24) {
+                return JSON.stringify({ scrolled: false, atBottom: true, deltaPx: 0 });
+              }
+              var nextBox = Math.min(maxBox, beforeBox + stepBox);
+              bestBox.scrollTop = nextBox;
+              var actualBoxDelta = (bestBox.scrollTop || 0) - beforeBox;
+              return JSON.stringify({
+                scrolled: actualBoxDelta >= 32,
+                atBottom: (maxBox - (bestBox.scrollTop || 0)) <= 24,
+                deltaPx: Math.round(actualBoxDelta)
+              });
+            }
+
+            var se = document.scrollingElement || document.documentElement || document.body;
+            var viewH = window.innerHeight || (se ? se.clientHeight : 0) || 640;
+            var docH = Math.max(
+              se ? se.scrollHeight : 0,
+              document.body ? document.body.scrollHeight : 0,
+              document.documentElement ? document.documentElement.scrollHeight : 0
+            );
+            var beforeY = window.scrollY || (se ? se.scrollTop : 0) || 0;
+            var maxY = Math.max(0, docH - viewH);
+            if (maxY - beforeY <= 24) {
+              return JSON.stringify({ scrolled: false, atBottom: true, deltaPx: 0 });
+            }
+            var stepY = Math.max(180, Math.round(viewH * 0.80));
+            var targetY = Math.min(maxY, beforeY + stepY);
+            window.scrollTo(0, targetY);
+            var afterY = window.scrollY || (se ? se.scrollTop : 0) || 0;
+            var actualDelta = afterY - beforeY;
+            return JSON.stringify({
+              scrolled: actualDelta >= 32,
+              atBottom: (maxY - afterY) <= 24,
+              deltaPx: Math.round(actualDelta)
+            });
+          } catch (e) {
+            return JSON.stringify({ scrolled: false, atBottom: true, deltaPx: 0, error: String(e) });
+          }
+        })();
+    """.trimIndent()
+
+    /**
      * Chế độ 2 (cuộn dọc): Tìm và bấm nút chuyển chương ở cuối trang theo đúng thứ tự ưu tiên:
      * (b) Link có số chương kế tiếp `Chương N + 1` hoặc số chương lớn nhất ở cuối trang,
      * (c) Từ khóa chuyển chương ("Chương sau", "Chương tiếp", "Tiếp theo", "Next", "»", "→") nằm gần đáy trang nhất.

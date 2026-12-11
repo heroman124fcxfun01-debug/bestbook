@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.coroutines.resume
@@ -398,16 +399,28 @@ object WdePageTurnController {
         }
     }
 
-    suspend fun evaluateJsSuspend(webView: WebView, script: String): String = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { cont ->
-            try {
-                webView.evaluateJavascript(script) { raw ->
-                    if (cont.isActive) cont.resume(raw.orEmpty())
+    suspend fun scrollOneViewportDown(webView: WebView): Boolean = withContext(Dispatchers.Main) {
+        val raw = evaluateJsSuspend(webView, WdeDomExtractorJs.SCROLL_ONE_VIEWPORT_DOWN_JS, timeoutMs = 2_200L)
+        val obj = parseJsonObject(raw) ?: return@withContext false
+        obj.optBoolean("scrolled", false)
+    }
+
+    suspend fun evaluateJsSuspend(
+        webView: WebView,
+        script: String,
+        timeoutMs: Long = 3_500L
+    ): String = withContext(Dispatchers.Main) {
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    webView.evaluateJavascript(script) { raw ->
+                        if (cont.isActive) cont.resume(raw.orEmpty())
+                    }
+                } catch (_: Throwable) {
+                    if (cont.isActive) cont.resume("")
                 }
-            } catch (_: Throwable) {
-                if (cont.isActive) cont.resume("")
             }
-        }
+        }.orEmpty()
     }
 
     fun parseJsonObject(jsResult: String): JSONObject? {

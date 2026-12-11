@@ -108,6 +108,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1565,7 +1566,9 @@ fun WdeBrowserScreen(
                     if (hadUnsaved) {
                         promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
                     }
-                }
+                },
+                onToggleOcrDialogVisible = { WdeLiveReaderEngine.toggleOcrDialogVisible() },
+                onRescanCurrentPageOcr = { WdeLiveReaderEngine.rescanCurrentPageOcr(context) }
             )
 
             // =====================================================================
@@ -1803,6 +1806,11 @@ fun WdeBrowserScreen(
     val scanAccent = if (isScanningOrPaused) IosRed else IosBlue
 
     if (showVirtualHomeButton) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(if (liveReaderState.isCapturingScreenshot) 0f else 1f)
+        ) {
         AssistiveFloatingButton(
             isControlsVisible = isAssistiveMenuOpen,
             onClick = {
@@ -1991,6 +1999,7 @@ fun WdeBrowserScreen(
                 }
             }
         )
+        }
     }
 
     // Chế độ "Màn hình đen tiết kiệm pin" (#000000 OLED) phủ toàn màn hình

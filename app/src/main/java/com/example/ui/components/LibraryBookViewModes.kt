@@ -6,9 +6,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.TargetedFlingBehavior
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -88,6 +91,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -2284,36 +2290,62 @@ fun LibraryStackedCardDeckView(
     var activeMenuExpanded by remember { mutableStateOf(false) }
     var menuTargetBook by remember { mutableStateOf<LibraryBook?>(null) }
 
-    val deckFlingBehavior = PagerDefaults.flingBehavior(
+    // Giảm tốc độ lướt còn một nửa: tăng ma sát trượt, hãm vận tốc fling, giới hạn tối đa 1 cuốn mỗi cú hất và làm chậm lò xo bắt trang
+    val baseDeckFlingBehavior = PagerDefaults.flingBehavior(
         state = pagerState,
-        pagerSnapDistance = PagerSnapDistance.atMost(2),
-        snapPositionalThreshold = 0.28f,
+        pagerSnapDistance = PagerSnapDistance.atMost(1),
+        decayAnimationSpec = exponentialDecay(frictionMultiplier = 2.6f),
+        snapPositionalThreshold = 0.34f,
         snapAnimationSpec = spring(
-            dampingRatio = 0.92f,
-            stiffness = 125f
+            dampingRatio = 0.96f,
+            stiffness = 44f
         )
     )
+    val deckFlingBehavior = remember(baseDeckFlingBehavior) {
+        object : TargetedFlingBehavior {
+            override suspend fun ScrollScope.performFling(
+                initialVelocity: Float,
+                onRemainingScrollOffsetUpdate: (Float) -> Unit
+            ): Float {
+                return with(baseDeckFlingBehavior) {
+                    performFling(initialVelocity * 0.42f, onRemainingScrollOffsetUpdate)
+                }
+            }
+        }
+    }
+    // Hãm 32% biên độ kéo trực tiếp theo ngón tay (kết hợp bước trang lớn hơn -> tốc độ lướt tay giảm đúng còn một nửa)
+    val slowDeckDragConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                return if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    Offset(0f, available.y * 0.32f)
+                } else {
+                    Offset.Zero
+                }
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .testTag("library_card_deck_view")
     ) {
-        // Khớp kích thước sách lớn bằng chế độ Kệ sách 3D (210dp x 302dp tỉ lệ 50:72)
-        // Đồng thời giữ khoảng trống phía trên để thấy rõ chồng sách xếp dọc phía sau & lướt vượt qua mượt mà
+        // Phóng to kích thước sách thêm 1/5 (+20% so với 210dp -> 252dp x 363dp, tỉ lệ 50:72)
+        // Đồng thời giữ đủ khoảng trống phía trên để thấy rõ chồng sách xếp dọc phía sau & lướt vượt qua mượt mà
         val bottomNavPad = 86.dp
-        val metaReserveH = 122.dp
-        val stageH = (maxHeight - bottomNavPad - metaReserveH).coerceAtLeast(360.dp)
-        val shelfMatchedW = (210.dp).coerceAtMost((maxWidth * 0.58f).coerceAtLeast(168.dp))
+        val metaReserveH = 108.dp
+        val stageH = (maxHeight - bottomNavPad - metaReserveH).coerceAtLeast(380.dp)
+        val shelfMatchedW = (252.dp).coerceAtMost((maxWidth * 0.70f).coerceAtLeast(200.dp))
         val shelfMatchedH = shelfMatchedW * (72f / 50f)
-        val maxFitBookH = (stageH * 0.78f).coerceAtLeast(248.dp)
+        val maxFitBookH = (stageH * 0.85f).coerceAtLeast(296.dp)
         val bookH = shelfMatchedH.coerceAtMost(maxFitBookH)
         val bookW = bookH * (50f / 72f)
 
-        val topStackPad = ((stageH - bookH) * 0.64f).coerceIn(72.dp, 138.dp)
-        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(24.dp)
-        // Khoảng bước vuốt lớn (~84% chiều cao sách) giúp tốc độ lướt tay chậm rãi, đằm và chính xác
-        val deckPageSpacing = (-bookH * 0.16f)
+        val topStackPad = ((stageH - bookH) * 0.62f).coerceIn(58.dp, 128.dp)
+        val bottomPagerPad = (stageH - bookH - topStackPad).coerceAtLeast(18.dp)
+        // Bước vuốt đủ rộng bằng đúng chiều cao sách lớn giúp tốc độ kéo tay đằm, chậm rãi và chính xác
+        val deckPageSpacing = 0.dp
         val slotPitchPx = with(density) { (bookH + deckPageSpacing).toPx().coerceAtLeast(1f) }
         val bookHPx = with(density) { bookH.toPx().coerceAtLeast(1f) }
         // Khoảng lộ bậc của các cuốn sách phía sau thẳng đứng ngay phía sau cuốn hiện tại
@@ -2322,7 +2354,7 @@ fun LibraryStackedCardDeckView(
         val lowerStackStepPx = with(density) { 22.dp.toPx() }
         val lowerStackCurvePx = with(density) { 1.4.dp.toPx() }
         // Độ nâng vượt đỉnh khi vuốt qua: vượt trọn đỉnh cuốn kế tiếp rồi mới vòng êm ra sau
-        val clearPassApexPx = bookHPx * 0.62f
+        val clearPassApexPx = bookHPx * 0.56f
         val camDistPx = 22f * density.density
 
         // Tự động lướt dọc chậm mượt qua chồng sách 3D đến cuốn sách khớp từ khóa tìm kiếm
@@ -2352,7 +2384,7 @@ fun LibraryStackedCardDeckView(
             val pageDelta = targetIndex - adjustedPos
             val glidePages = abs(pageDelta)
             if (glidePages > 0.01f) {
-                val durationMs = (560 + (glidePages * 150f).toInt()).coerceIn(560, 1450)
+                val durationMs = (950 + (glidePages * 260f).toInt()).coerceIn(950, 2300)
                 pagerState.animateScrollBy(
                     value = pageDelta * stepPx,
                     animationSpec = tween(
@@ -2365,8 +2397,8 @@ fun LibraryStackedCardDeckView(
                 pagerState.animateScrollToPage(
                     page = targetIndex,
                     animationSpec = spring(
-                        dampingRatio = 0.92f,
-                        stiffness = 130f
+                        dampingRatio = 0.96f,
+                        stiffness = 46f
                     )
                 )
             }
@@ -2382,7 +2414,8 @@ fun LibraryStackedCardDeckView(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(stageH),
+                    .height(stageH)
+                    .nestedScroll(slowDeckDragConnection),
                 contentAlignment = Alignment.TopCenter
             ) {
                 // Cặp đèn tường dọc bên trái & phải hắt chùm sáng vàng ấm vào chồng sách 3D
@@ -2587,30 +2620,30 @@ fun LibraryStackedCardDeckView(
                                                 if (isMultiSelectMode) onToggleSelect(book.id)
                                                 else onOpenBook(book, activeBookOrigin)
                                             } else {
-                                                scope.launch {
-                                                    pagerState.animateScrollToPage(
-                                                        page = page,
-                                                        animationSpec = spring(
-                                                            dampingRatio = 0.92f,
-                                                            stiffness = 130f
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (page != pagerState.currentPage) {
-                                                scope.launch {
-                                                    pagerState.animateScrollToPage(
-                                                        page = page,
-                                                        animationSpec = spring(
-                                                            dampingRatio = 0.92f,
-                                                            stiffness = 130f
-                                                        )
-                                                    )
-                                                }
-                                            }
+                                                 scope.launch {
+                                                     pagerState.animateScrollToPage(
+                                                         page = page,
+                                                         animationSpec = spring(
+                                                             dampingRatio = 0.96f,
+                                                             stiffness = 46f
+                                                         )
+                                                     )
+                                                 }
+                                             }
+                                         },
+                                         onLongClick = {
+                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                             if (page != pagerState.currentPage) {
+                                                 scope.launch {
+                                                     pagerState.animateScrollToPage(
+                                                         page = page,
+                                                         animationSpec = spring(
+                                                             dampingRatio = 0.96f,
+                                                             stiffness = 46f
+                                                         )
+                                                     )
+                                                 }
+                                             }
                                             menuTargetBook = book
                                             activeMenuExpanded = true
                                         }

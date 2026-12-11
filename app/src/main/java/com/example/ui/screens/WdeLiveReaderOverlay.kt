@@ -18,12 +18,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,8 +42,10 @@ import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.SwipeLeft
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
@@ -48,9 +54,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -101,6 +109,8 @@ fun WdeLiveReaderOverlay(
     onSetControlsVisible: (Boolean) -> Unit,
     onSetBlackScreenSaver: (Boolean) -> Unit,
     onExitLiveReader: () -> Unit,
+    onToggleOcrDialogVisible: () -> Unit = {},
+    onRescanCurrentPageOcr: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (!liveState.isLiveReaderActive && !liveState.isPickingNextButton) return
@@ -112,7 +122,12 @@ fun WdeLiveReaderOverlay(
     val secondaryText = if (isDarkSurface) Color(0xFFB5B6BE) else Color(0xFF5A5C66)
     val chipBg = if (isDarkSurface) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.055f)
 
-    Box(modifier = modifier.fillMaxSize()) {
+    // Khi đang chụp PixelCopy gửi OCR, tạm làm trong suốt toàn bộ overlay nổi để không bao giờ che mất chữ trên trang web
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .alpha(if (liveState.isCapturingScreenshot) 0f else 1f)
+    ) {
         // =====================================================================
         // 1. THANH ĐIỀU KHIỂN NỔI TỐI GIẢN (CÓ THỂ ẨN / HIỆN)
         // =====================================================================
@@ -213,6 +228,14 @@ fun WdeLiveReaderOverlay(
                         }
                     }
 
+                    LiveReaderMiniIconButton(
+                        icon = Icons.Rounded.Subject,
+                        contentDescription = "Xem hộp thoại chữ OCR ẩn",
+                        tint = if (liveState.isOcrDialogVisible) IosGreen else primaryText,
+                        bgColor = if (liveState.isOcrDialogVisible) IosGreen.copy(alpha = 0.18f) else chipBg,
+                        testTagName = "wde_live_reader_ocr_dialog_button",
+                        onClick = onToggleOcrDialogVisible
+                    )
                     LiveReaderMiniIconButton(
                         icon = Icons.Rounded.FormatSize,
                         contentDescription = "Cài đặt nền giấy & phông chữ",
@@ -637,12 +660,41 @@ fun WdeLiveReaderOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Chạm vào thông báo này để dừng & thoát nghe",
+                        text = if (liveState.ocrDialogLines.isNotEmpty()) {
+                            "Hộp OCR ẩn: ${liveState.ocrDialogLines.size} dòng • Chạm để dừng"
+                        } else {
+                            "Chạm vào thông báo này để dừng & thoát nghe"
+                        },
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color(0xFFB7C4D6),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (liveState.isOcrDialogVisible) IosGreen.copy(alpha = 0.34f)
+                            else Color.White.copy(alpha = 0.14f)
+                        )
+                        .border(
+                            0.8.dp,
+                            if (liveState.isOcrDialogVisible) IosGreen else Color.White.copy(alpha = 0.28f),
+                            RoundedCornerShape(50)
+                        )
+                        .clickable(onClick = onToggleOcrDialogVisible)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("wde_live_reader_banner_ocr_peek_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "OCR",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (liveState.isOcrDialogVisible) Color(0xFF8CFFB3) else Color.White,
+                        maxLines = 1
                     )
                 }
                 Box(
@@ -727,6 +779,7 @@ fun WdeLiveReaderOverlay(
             visible = liveState.isLiveReaderActive &&
                 liveState.isSpeaking &&
                 liveState.areControlsVisible &&
+                !liveState.isOcrDialogVisible &&
                 (liveState.currentSubtitle.isNotBlank() || liveState.isOcrBusy) &&
                 !liveState.isBlackScreenSaver &&
                 !liveState.isPickingNextButton,
@@ -838,6 +891,209 @@ fun WdeLiveReaderOverlay(
                     overflow = TextOverflow.Ellipsis,
                     softWrap = true
                 )
+            }
+        }
+
+        // =====================================================================
+        // 3b. HỘP THOẠI CHỮ OCR ẨN (MẶC ĐỊNH ẨN — BẤM NÚT OCR ĐỂ XEM DÒNG QUÉT & DÒNG VIENEU ĐANG ĐỌC)
+        // =====================================================================
+        AnimatedVisibility(
+            visible = liveState.isLiveReaderActive &&
+                liveState.isOcrDialogVisible &&
+                !liveState.isBlackScreenSaver &&
+                !liveState.isPickingNextButton,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+                .widthIn(max = 520.dp)
+        ) {
+            val ocrListState = rememberLazyListState()
+            LaunchedEffect(liveState.ocrDialogActiveLineIndex, liveState.ocrDialogLines.size) {
+                val activeIdx = liveState.ocrDialogActiveLineIndex
+                if (activeIdx in liveState.ocrDialogLines.indices) {
+                    ocrListState.animateScrollToItem((activeIdx - 1).coerceAtLeast(0))
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xF2141720))
+                    .border(1.2.dp, IosGreen.copy(alpha = 0.50f), RoundedCornerShape(20.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("wde_live_ocr_hidden_dialog"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(IosGreen.copy(alpha = 0.20f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (liveState.isOcrBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = IosGreen
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Subject,
+                                contentDescription = null,
+                                tint = Color(0xFF7CF5A4),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hộp thoại OCR ẩn • Trang ${liveState.ocrDialogPageNumber.coerceAtLeast(1)}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val sourceSuffix = liveState.ocrDialogSourceLabel
+                            .takeIf { it.isNotBlank() }
+                            ?.let { " • $it" }
+                            .orEmpty()
+                        Text(
+                            text = if (liveState.ocrDialogLines.isNotEmpty()) {
+                                "${liveState.ocrDialogLines.size} dòng chữ VieNeu đang đọc$sourceSuffix"
+                            } else {
+                                "OCR quét trang web vào đây để giọng VieNeu đọc"
+                            },
+                            fontSize = 10.sp,
+                            color = Color(0xFFB7C4D6),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(IosBlue.copy(alpha = 0.24f))
+                            .border(0.9.dp, IosBlue.copy(alpha = 0.55f), CircleShape)
+                            .clickable(onClick = onRescanCurrentPageOcr)
+                            .testTag("wde_live_ocr_dialog_rescan_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Quét lại OCR trang hiện tại",
+                            tint = Color(0xFF93C5FD),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable(onClick = onToggleOcrDialogVisible)
+                            .testTag("wde_live_ocr_dialog_close_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Ẩn hộp thoại OCR",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if (liveState.ocrDialogLines.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(84.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (liveState.isOcrBusy) {
+                                "Đang quét OCR hình ảnh trang web..."
+                            } else {
+                                "Chưa có dòng chữ nào trong hộp thoại OCR. Bấm Nghe đọc (OCR) hoặc nút Quét lại."
+                            },
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFFB7C4D6),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = ocrListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp, max = 230.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black.copy(alpha = 0.34f))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        itemsIndexed(liveState.ocrDialogLines) { index, lineText ->
+                            val isActiveLine = index == liveState.ocrDialogActiveLineIndex
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isActiveLine) IosGreen.copy(alpha = 0.24f)
+                                        else Color.White.copy(alpha = 0.04f)
+                                    )
+                                    .border(
+                                        width = if (isActiveLine) 1.dp else 0.5.dp,
+                                        color = if (isActiveLine) IosGreen.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isActiveLine) Color(0xFF8CFFB3) else Color(0xFF7D899E),
+                                    modifier = Modifier.width(20.dp)
+                                )
+                                Text(
+                                    text = lineText,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = if (isActiveLine) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isActiveLine) Color.White else Color(0xFFD5DCE8),
+                                    softWrap = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 

@@ -84,6 +84,22 @@ object VietnameseSemanticPhraser {
     const val MIN_SEMANTIC_PHRASE_WORDS = 6
     const val TARGET_PHRASE_WORDS = 12
 
+    // Cửa sổ cụm ngắn gọn dành RIÊNG cho câu dài chứa 2 từ "sách" / "cách" để giữ ngữ cảnh đọc sắc nét
+    // (không ảnh hưởng tới các câu khác).
+    private const val PRECISION_SACH_CACH_MAX_WORDS = 12
+    private const val PRECISION_SACH_CACH_HARD_MAX_WORDS = 16
+    private const val PRECISION_SACH_CACH_TARGET_WORDS = 9
+    private val PRECISION_SACH_CACH_WORDS = setOf("sách", "cách")
+    private val SACH_CACH_LOCKED_BIGRAMS = setOf(
+        "cuốn sách", "quyển sách", "trang sách", "tủ sách", "kệ sách", "giá sách",
+        "đọc sách", "mở sách", "gấp sách", "nhà sách", "hiệu sách", "sách vở",
+        "sách báo", "sách cũ", "sách mới", "sách hay", "sách giáo", "bìa sách",
+        "một cách", "bằng cách", "tìm cách", "tìm mọi", "theo cách", "đủ cách",
+        "cách đây", "cách thức", "cách làm", "cách đọc", "cách nói", "cách nhìn",
+        "cách sống", "cách nghĩ", "cách dùng", "cách giải", "khoảng cách", "phong cách",
+        "tính cách", "tư cách", "nhân cách", "phẩm cách", "quy cách", "ngăn cách", "xa cách"
+    )
+
     private val TERMINAL_OR_PAUSE_PUNCT = setOf('.', '!', '?', '…', ';', ':', ',')
     private val CLOSING_WRAP_CHARS = setOf('"', '”', '’', '\'', '»', ')', ']', '}')
     private val OPENING_WRAP_CHARS = setOf('"', '“', '‘', '\'', '«', '(', '[', '{')
@@ -546,7 +562,24 @@ object VietnameseSemanticPhraser {
         endWordIdx: Int
     ): List<IntRange> {
         val total = endWordIdx - startWordIdx + 1
-        if (total <= MAX_COMMA_LESS_CLAUSE_WORDS) {
+        val hasPrecisionSachOrCach = rangeContainsPrecisionSachOrCach(lowerWords, startWordIdx, endWordIdx)
+        val effectiveMaxWords = if (hasPrecisionSachOrCach) {
+            PRECISION_SACH_CACH_MAX_WORDS
+        } else {
+            MAX_COMMA_LESS_CLAUSE_WORDS
+        }
+        val effectiveHardMaxWords = if (hasPrecisionSachOrCach) {
+            PRECISION_SACH_CACH_HARD_MAX_WORDS
+        } else {
+            HARD_MAX_COMMA_LESS_CLAUSE_WORDS
+        }
+        val effectiveTargetWords = if (hasPrecisionSachOrCach) {
+            PRECISION_SACH_CACH_TARGET_WORDS
+        } else {
+            TARGET_PHRASE_WORDS
+        }
+
+        if (total <= effectiveMaxWords) {
             return listOf(startWordIdx..endWordIdx)
         }
 
@@ -555,7 +588,7 @@ object VietnameseSemanticPhraser {
 
         while (cursor <= endWordIdx) {
             val remaining = endWordIdx - cursor + 1
-            if (remaining <= MAX_COMMA_LESS_CLAUSE_WORDS) {
+            if (remaining <= effectiveMaxWords) {
                 result.add(cursor..endWordIdx)
                 break
             }
@@ -563,12 +596,14 @@ object VietnameseSemanticPhraser {
             val candidate = findBestTier3SplitCandidate(
                 lowerWords = lowerWords,
                 startWordIdx = cursor,
-                endWordIdx = endWordIdx
+                endWordIdx = endWordIdx,
+                maxClauseWords = effectiveMaxWords,
+                targetClauseWords = effectiveTargetWords
             )
 
-            // Nếu vế dài 19..26 từ nhưng KHÔNG có điểm ngắt ngữ pháp thực sự sạch (điểm thấp),
+            // Nếu vế dài vừa phải nhưng KHÔNG có điểm ngắt ngữ pháp thực sự sạch (điểm thấp),
             // giữ liền mạch thay vì bẻ gãy giữa cụm danh từ / phó từ–động từ.
-            if (remaining <= HARD_MAX_COMMA_LESS_CLAUSE_WORDS && candidate.score < 120) {
+            if (remaining <= effectiveHardMaxWords && candidate.score < 120) {
                 result.add(cursor..endWordIdx)
                 break
             }
@@ -580,6 +615,17 @@ object VietnameseSemanticPhraser {
         }
 
         return result
+    }
+
+    private fun rangeContainsPrecisionSachOrCach(
+        lowerWords: Array<String>,
+        startWordIdx: Int,
+        endWordIdx: Int
+    ): Boolean {
+        for (i in startWordIdx..endWordIdx) {
+            if (lowerWords[i] in PRECISION_SACH_CACH_WORDS) return true
+        }
+        return false
     }
 
     /**
@@ -595,17 +641,19 @@ object VietnameseSemanticPhraser {
     private fun findBestTier3SplitCandidate(
         lowerWords: Array<String>,
         startWordIdx: Int,
-        endWordIdx: Int
+        endWordIdx: Int,
+        maxClauseWords: Int = MAX_COMMA_LESS_CLAUSE_WORDS,
+        targetClauseWords: Int = TARGET_PHRASE_WORDS
     ): Tier3SplitCandidate {
         val remaining = endWordIdx - startWordIdx + 1
-        val desiredLeftLen = if (remaining <= MAX_COMMA_LESS_CLAUSE_WORDS * 2) {
-            ((remaining + 1) / 2).coerceIn(MIN_SEMANTIC_PHRASE_WORDS, MAX_COMMA_LESS_CLAUSE_WORDS)
+        val desiredLeftLen = if (remaining <= maxClauseWords * 2) {
+            ((remaining + 1) / 2).coerceIn(MIN_SEMANTIC_PHRASE_WORDS, maxClauseWords)
         } else {
-            TARGET_PHRASE_WORDS
+            targetClauseWords
         }
 
         val minLeftLen = MIN_SEMANTIC_PHRASE_WORDS
-        val maxLeftLen = minOf(MAX_COMMA_LESS_CLAUSE_WORDS, remaining - 4).coerceAtLeast(minLeftLen)
+        val maxLeftLen = minOf(maxClauseWords, remaining - 4).coerceAtLeast(minLeftLen)
 
         val minSplit = (startWordIdx + minLeftLen).coerceAtMost(endWordIdx)
         val maxSplit = (startWordIdx + maxLeftLen).coerceAtMost(endWordIdx)
@@ -620,7 +668,7 @@ object VietnameseSemanticPhraser {
             val leftWord = lowerWords[split - 1]
             val rightWord = lowerWords[split]
 
-            // Điểm cơ sở: ưu tiên độ dài cân bằng tự nhiên trong khung 6–18 từ
+            // Điểm cơ sở: ưu tiên độ dài cân bằng tự nhiên trong khung từ cho phép
             var score = -abs(leftLen - desiredLeftLen) * 10
 
             // Tránh để lại đuôi quá cụt (< 6 từ) ở cuối vế
@@ -673,9 +721,13 @@ object VietnameseSemanticPhraser {
                 score -= 2200
             }
 
-            // 7. Tuyệt đối không cắt ngang từ ghép tiếng Việt 2 hoặc 3 âm tiết
+            // 7. Tuyệt đối không cắt ngang cụm cố định chứa "sách" / "cách" hoặc từ ghép tiếng Việt 2–3 âm tiết
             if (leftWord.isNotEmpty() && rightWord.isNotEmpty()) {
-                val bigramWeight = VietnameseCompoundDictionary.getCompoundWeight("$leftWord $rightWord")
+                val bigram = "$leftWord $rightWord"
+                if (bigram in SACH_CACH_LOCKED_BIGRAMS) {
+                    score -= 3600
+                }
+                val bigramWeight = VietnameseCompoundDictionary.getCompoundWeight(bigram)
                 if (bigramWeight > 0) {
                     score -= 2600 + bigramWeight * 8
                 }

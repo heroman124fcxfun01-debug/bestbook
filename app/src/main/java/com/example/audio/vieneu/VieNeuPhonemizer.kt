@@ -59,6 +59,31 @@ object VieNeuPhonemizer {
 
     private val ALLOWED_PUNCT = setOf('!', ',', '.', '?', '-')
 
+    // Khóa âm vị chuẩn Bắc Bộ (khớp tuyệt đối dữ liệu huấn luyện VieNeu-TTS v3 Turbo)
+    // CHỈ riêng cho 2 từ "sách" và "cách" để không bao giờ bị mất trọng âm chính hoặc nhận nhầm ngôn ngữ.
+    private val PRECISION_SACH_CACH_IPA: Map<String, String> = mapOf(
+        "sách" to "sˈɛɜc",
+        "cách" to "kˈɛɜc"
+    )
+
+    private val PRECISION_SACH_CACH_TOKEN_SPLIT = Regex("[^\\p{L}\\p{N}]+")
+
+    /**
+     * Quét chính xác ở mức nguyên từ (sau chuẩn hóa NFC, không phân biệt hoa/thường)
+     * xem đoạn văn có chứa riêng 1 trong 2 từ mục tiêu `"sách"` hoặc `"cách"` hay không.
+     * Tuyệt đối KHÔNG khớp nhầm sang các từ khác như `"sạch"`, `"khách"`, `"tách"`, `"anh"`, `"động"`.
+     */
+    fun containsPrecisionSachOrCach(text: String): Boolean {
+        if (text.isBlank()) return false
+        val nfcLower = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+        if (!nfcLower.contains("sách") && !nfcLower.contains("cách")) return false
+        val tokens = PRECISION_SACH_CACH_TOKEN_SPLIT.split(nfcLower)
+        for (tok in tokens) {
+            if (tok in PRECISION_SACH_CACH_IPA) return true
+        }
+        return false
+    }
+
     // -------------------------------------------------------------------------
     // Public API
     // -------------------------------------------------------------------------
@@ -150,14 +175,20 @@ object VieNeuPhonemizer {
                     }
                 }
                 tok.language == DetectedLanguage.EN -> {
-                    val ipa = EnglishIpaLexicon.phonemizeEnglishWord(tok.text, context)
+                    val precisionIpa = PRECISION_SACH_CACH_IPA[
+                        Normalizer.normalize(tok.text, Normalizer.Form.NFC).lowercase(Locale.ROOT).trim('\'')
+                    ]
+                    val ipa = precisionIpa ?: EnglishIpaLexicon.phonemizeEnglishWord(tok.text, context)
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
                         out.append(ipa)
                     }
                 }
                 else -> {
-                    val ipa = phonemizeVietnameseWordOrFallback(tok.text, context)
+                    val precisionIpa = PRECISION_SACH_CACH_IPA[
+                        Normalizer.normalize(tok.text, Normalizer.Form.NFC).lowercase(Locale.ROOT).trim('\'')
+                    ]
+                    val ipa = precisionIpa ?: phonemizeVietnameseWordOrFallback(tok.text, context)
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
                         out.append(ipa)
@@ -521,13 +552,10 @@ object VieNeuPhonemizer {
         if (rhyme.length == 1) {
             val ipa = when (rhyme[0]) {
                 'a' -> when (codaIpa) {
-                    // Exact `sea-g2p` / `espeak-ng -v vi` short /a/ before palatal codas -nh (/ɲ/)
-                    // and -ch (/c/) (e.g. "cách" -> kˈaɜc, "sách" -> sˈaɜc, "sạch" -> sˈa6c,
-                    // "thanh" -> tˈaɲ). Previously emitting /ɛ/ caused VieNeu-TTS v3 Turbo to
-                    // pronounce "cách"/"sách" as "cec"/"séc", especially in longer sentences.
-                    // The palatal coda /c/ keeps -ách strictly distinct from velar -ắc (/a/ + /k/)
-                    // and long -ác (/aː/ + /k/).
-                    "ɲ", "c" -> "a"
+                    // Exact `sea-g2p` / `espeak-ng -v vi` fronted /ɛ/ before palatal codas -nh (/ɲ/)
+                    // and -ch (/c/) (e.g. "anh" -> ˈɛɲ, "thanh" -> tˈɛɲ, "sạch" -> sˈɛ6c,
+                    // "sách" -> sˈɛɜc, "cách" -> kˈɛɜc), matching VieNeu-TTS v3 Turbo's trained distribution.
+                    "ɲ", "c" -> "ɛ"
                     else -> "aː"
                 }
                 'ă' -> "a"

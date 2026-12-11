@@ -1,9 +1,15 @@
 package com.example.wde
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -13,15 +19,19 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import android.view.PixelCopy
 import android.webkit.WebView
 import com.example.audio.AmbientSoundEngine
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.VietnameseTtsTextNormalizer
 import com.example.audio.vieneu.PhrasePauseTier
+import com.example.audio.vieneu.VieNeuPhonemizer
 import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.audio.vieneu.VieNeuTurboOnnxEngine
 import com.example.audio.vieneu.VieNeuTurboVoiceData
@@ -56,6 +66,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.Normalizer
 import java.util.Locale
@@ -91,7 +102,19 @@ data class WdeLiveReaderState(
     val appendTargetBookTitle: String? = null,
     val appendExistingChapterCount: Int = 0,
     /** Tổng số trang/chương đã gom được trong phiên Live Reader hiện tại. */
-    val collectedPageCount: Int = 0
+    val collectedPageCount: Int = 0,
+    /** Danh sách các dòng chữ OCR đã quét vào Hộp thoại ẩn để giọng VieNeu đọc trực tiếp. */
+    val ocrDialogLines: List<String> = emptyList(),
+    /** Số trang tương ứng với nội dung đang nằm trong Hộp thoại OCR ẩn. */
+    val ocrDialogPageNumber: Int = 0,
+    /** Chỉ số dòng đang được giọng VieNeu đọc bên trong Hộp thoại OCR ẩn. */
+    val ocrDialogActiveLineIndex: Int = -1,
+    /** Nguồn chữ trong hộp thoại ẩn ("OCR màn hình" / "Văn bản trang"). */
+    val ocrDialogSourceLabel: String = "",
+    /** Mặc định ẨN (false — "hộp thoại ẩn"); người dùng có thể bấm xem nhanh khi muốn kiểm tra chữ OCR. */
+    val isOcrDialogVisible: Boolean = false,
+    /** Tạm làm trong suốt lớp phủ nổi ~60ms lúc chụp PixelCopy để OCR chỉ quét thuần chữ trang web. */
+    val isCapturingScreenshot: Boolean = false
 ) {
     val isAppendCollectActive: Boolean
         get() = !appendTargetBookId.isNullOrBlank()
@@ -137,8 +160,9 @@ data class WdeCapturedPageContent(
 object WdeLiveReaderEngine {
 
     internal const val PAGE_SETTLE_DELAY_MS = 500L
-    private const val MAX_OCR_WIDTH_PX = 800
-    private const val CROP_MARGIN_FRACTION = 0.10f
+    private const val MAX_OCR_WIDTH_PX = 1280
+    private const val CROP_MARGIN_FRACTION = 0.02f
+    private const val OCR_PROCESS_TIMEOUT_MS = 6_000L
     private const val VIENEU_SAMPLE_RATE = VieNeuTurboOnnxEngine.SAMPLE_RATE // 48_000 Hz
     private const val AUDIO_TRACK_BUFFER_MULTIPLIER = 4
     private const val PCM_FADE_IN_SAMPLES = (VIENEU_SAMPLE_RATE * 2) / 1000
@@ -186,6 +210,7 @@ object WdeLiveReaderEngine {
     }
 
     private data class SpeechPhrase(
+        val dialogLineIndex: Int,
         val displayText: String,
         val ttsInputText: String,
         val pauseTier: PhrasePauseTier,
@@ -193,6 +218,7 @@ object WdeLiveReaderEngine {
     )
 
     private data class RenderedLivePhrase(
+        val dialogLineIndex: Int,
         val displayText: String,
         val pcm16: ShortArray,
         val pauseTier: PhrasePauseTier
@@ -200,6 +226,7 @@ object WdeLiveReaderEngine {
 
     private data class ScheduledSubtitleSpan(
         val pageNumber: Int,
+        val dialogLineIndex: Int,
         val spokenStartFrame: Long,
         val pauseEndFrame: Long,
         val subtitleText: String
@@ -208,6 +235,7 @@ object WdeLiveReaderEngine {
     private data class LookaheadPageResult(
         val pageNumber: Int,
         val captured: WdeCapturedPageContent?,
+        val dialogLines: List<String>,
         val normalizedFingerprint: String,
         val phrases: List<SpeechPhrase>,
         val isDuplicate: Boolean,
@@ -257,6 +285,19 @@ object WdeLiveReaderEngine {
 
     fun setBlackScreenSaver(enabled: Boolean) {
         _state.update { it.copy(isBlackScreenSaver = enabled) }
+    }
+
+    fun setOcrDialogVisible(visible: Boolean) {
+        _state.update { it.copy(isOcrDialogVisible = visible) }
+    }
+
+    fun toggleOcrDialogVisible() {
+        _state.update { it.copy(isOcrDialogVisible = !it.isOcrDialogVisible) }
+    }
+
+    fun rescanCurrentPageOcr(context: Context) {
+        stopSpeaking()
+        startSpeaking(context)
     }
 
     /**
@@ -463,9 +504,11 @@ object WdeLiveReaderEngine {
                 isSpeaking = false,
                 isPaused = false,
                 isOcrBusy = false,
+                isCapturingScreenshot = false,
                 areControlsVisible = true,
                 currentSubtitle = "",
                 bufferedPageNumber = 0,
+                ocrDialogActiveLineIndex = -1,
                 isBlackScreenSaver = false,
                 statusMessage = if (it.collectedPageCount > 0) {
                     "Đã dừng nghe • Đã gom ${it.collectedPageCount} trang"
@@ -546,6 +589,7 @@ object WdeLiveReaderEngine {
             if (vieNeuModelsReady) {
                 withContext(Dispatchers.IO) {
                     runCatching { VietnameseCompoundDictionary.ensureLoaded(appCtx) }
+                    runCatching { VieNeuPhonemizer.ensureLoaded(appCtx) }
                     val initResult = ensureVieNeuEngineInitialized(appCtx)
                     if (initResult != null) {
                         val loadedVoice = resolveVieNeuVoice(appCtx, prefs.activeVieNeuVoiceName)
@@ -570,6 +614,7 @@ object WdeLiveReaderEngine {
                             isSpeaking = false,
                             isPaused = false,
                             isOcrBusy = false,
+                            isCapturingScreenshot = false,
                             areControlsVisible = true,
                             statusMessage = "Chưa sẵn sàng giọng đọc VieNeu-TTS. Hãy kiểm tra mô hình trong mục Studio."
                         )
@@ -586,29 +631,51 @@ object WdeLiveReaderEngine {
             _state.update {
                 it.copy(
                     activeVoiceLabel = voiceLabel,
-                    statusMessage = "Đang quét chữ Trang 1 • Giọng $voiceLabel..."
+                    statusMessage = "Đang quét OCR vào hộp thoại ẩn (Trang 1) • $voiceLabel..."
                 )
             }
 
+            // Chờ 180ms để thanh điều khiển nổi thu gọn xong hoàn toàn trước khi chụp màn hình OCR
+            delay(180L)
+            if (stopFlag.get() || !isActive) return@launch
+
             try {
                 // =============================================================
-                // BƯỚC 1: Quét Trang 1 (Trang chính) -> Tách cụm ngữ nghĩa -> Bắt đầu đọc ngay
+                // BƯỚC 1: OCR quét Trang 1 -> Đổ từng dòng vào Hộp thoại OCR ẩn -> VieNeu đọc trong hộp thoại
                 // =============================================================
-                val page1Captured = captureWebViewPageContent(wv, _state.value.pageTurnMode)
+                val page1Captured = captureWebViewPageContent(
+                    webView = wv,
+                    mode = _state.value.pageTurnMode,
+                    preferOcrFirst = true
+                )
                 if (stopFlag.get() || !isActive) return@launch
 
-                val page1Phrases = planPageSpeechPhrases(appCtx, page1Captured.rawText)
+                val page1DialogLines = extractCleanDialogLines(page1Captured)
+                val page1Phrases = planDialogLinesToSpeechPhrases(appCtx, page1DialogLines)
                 if (page1Phrases.isEmpty()) {
                     _state.update {
                         it.copy(
                             isSpeaking = false,
                             isOcrBusy = false,
+                            isCapturingScreenshot = false,
                             areControlsVisible = true,
-                            statusMessage = "Không nhận diện được văn bản trên trang hiện tại."
+                            ocrDialogLines = emptyList(),
+                            ocrDialogActiveLineIndex = -1,
+                            statusMessage = "OCR không thấy chữ trên màn hình này. Hãy cuộn tới đoạn truyện rồi thử lại."
                         )
                     }
                     ambientEngine.stop()
                     return@launch
+                }
+
+                // Nạp dòng chữ vừa quét OCR vào Hộp thoại ẩn để giọng VieNeu đọc trực tiếp từ đây
+                _state.update {
+                    it.copy(
+                        ocrDialogLines = page1DialogLines,
+                        ocrDialogPageNumber = 1,
+                        ocrDialogActiveLineIndex = 0,
+                        ocrDialogSourceLabel = if (page1Captured.usedOcr) "OCR màn hình" else "Văn bản trang"
+                    )
                 }
 
                 lastActiveCapturedPage = page1Captured
@@ -621,7 +688,8 @@ object WdeLiveReaderEngine {
                     .coerceIn(0.70f, 1.80f)
 
                 var currentPageNum = 1
-                var currentFingerprint = buildNormalizedFingerprint(page1Captured.rawText)
+                var currentFingerprint = buildNormalizedFingerprint(page1DialogLines.joinToString("\n"))
+                var currentDialogLines: List<String> = page1DialogLines
                 var currentPhrases: List<SpeechPhrase> = page1Phrases
 
                 // Nếu dùng VieNeu-TTS: mở 1 AudioTrack 48 kHz xuyên suốt toàn bộ phiên để đọc từng câu mượt mà không khựng
@@ -660,7 +728,8 @@ object WdeLiveReaderEngine {
                                     _state.update {
                                         it.copy(
                                             currentReadingPageNumber = activeSpan.pageNumber,
-                                            currentSubtitle = activeSpan.subtitleText
+                                            currentSubtitle = activeSpan.subtitleText,
+                                            ocrDialogActiveLineIndex = activeSpan.dialogLineIndex
                                         )
                                     }
                                 }
@@ -691,12 +760,14 @@ object WdeLiveReaderEngine {
                         val firstPhraseStarted = CompletableDeferred<Unit>()
                         val pageSynthDone = CompletableDeferred<Unit>()
 
+                        val prevLinesForNext = currentDialogLines
                         val lookaheadJob: Deferred<LookaheadPageResult> = async(Dispatchers.Default) {
                             prepareNextPageLookahead(
                                 appCtx = appCtx,
                                 webView = wv,
                                 nextPageNumber = nextPageNum,
                                 prevFingerprint = prevFingerprintForNext,
+                                prevDialogLines = prevLinesForNext,
                                 readingSpeed = readingSpeed,
                                 useVieNeu = useVieNeu,
                                 vieNeuEngineReady = readyVieNeuEngine,
@@ -815,6 +886,7 @@ object WdeLiveReaderEngine {
 
                         currentPageNum = nextResult.pageNumber
                         currentFingerprint = nextResult.normalizedFingerprint
+                        currentDialogLines = nextResult.dialogLines
                         currentPhrases = nextResult.phrases
                         lastActiveCapturedPage = nextResult.captured
 
@@ -823,10 +895,19 @@ object WdeLiveReaderEngine {
                             recordPageIfCollecting(appCtx, capturedPage)
                         }
 
+                        // Cập nhật Hộp thoại OCR ẩn sang các dòng mới quét của Trang kế tiếp
                         _state.update {
                             it.copy(
                                 currentReadingPageNumber = currentPageNum,
                                 bufferedPageNumber = 0,
+                                ocrDialogLines = currentDialogLines,
+                                ocrDialogPageNumber = currentPageNum,
+                                ocrDialogActiveLineIndex = 0,
+                                ocrDialogSourceLabel = if (nextResult.captured?.usedOcr != false) {
+                                    "OCR màn hình"
+                                } else {
+                                    "Văn bản trang"
+                                },
                                 statusMessage = buildProgressMessage(currentPageNum, 0, voiceLabel)
                             )
                         }
@@ -881,6 +962,7 @@ object WdeLiveReaderEngine {
         webView: WebView,
         nextPageNumber: Int,
         prevFingerprint: String,
+        prevDialogLines: List<String>,
         readingSpeed: Float,
         useVieNeu: Boolean,
         vieNeuEngineReady: VieNeuTurboOnnxEngine?,
@@ -894,7 +976,7 @@ object WdeLiveReaderEngine {
         firstPhraseStarted.await()
         delay(600L)
         if (stopFlag.get()) {
-            return LookaheadPageResult(nextPageNumber, null, prevFingerprint, emptyList(), false, false, true)
+            return LookaheadPageResult(nextPageNumber, null, emptyList(), prevFingerprint, emptyList(), false, false, true)
         }
 
         _state.update { it.copy(isOcrBusy = true) }
@@ -903,16 +985,48 @@ object WdeLiveReaderEngine {
         val customTarget = WdeScraperEngine.state.value.savedNextTargetForHost
         val waitStartMs = SystemClock.elapsedRealtime()
 
-        WdePageTurnController.performPageTurn(webView, mode, customTarget)
-        delay(PAGE_SETTLE_DELAY_MS)
-        if (stopFlag.get()) {
-            _state.update { it.copy(isOcrBusy = false) }
-            return LookaheadPageResult(nextPageNumber, null, prevFingerprint, emptyList(), false, false, true)
+        // Ở chế độ Cuộn dọc (Tìm nút chương): nếu trang hiện tại vẫn còn phần dưới chưa quét OCR,
+        // cuộn xuống đúng 1 khung nhìn (~80%) và quét OCR tiếp (lọc trùng dòng giao nhau) trước khi bấm nút chương sau!
+        var turnedViaViewportScroll = false
+        if (mode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+            val scrolledDown = WdePageTurnController.scrollOneViewportDown(webView)
+            if (scrolledDown) {
+                turnedViaViewportScroll = true
+                delay(420L)
+            }
+        }
+        if (!turnedViaViewportScroll) {
+            WdePageTurnController.performPageTurn(webView, mode, customTarget)
+            delay(PAGE_SETTLE_DELAY_MS)
         }
 
-        var captured = captureWebViewPageContent(webView, _state.value.pageTurnMode)
-        var fp = buildNormalizedFingerprint(captured.rawText)
-        var isDup = captured.rawText.isBlank() || isDuplicateTextContent(prevFingerprint, fp)
+        if (stopFlag.get()) {
+            _state.update { it.copy(isOcrBusy = false) }
+            return LookaheadPageResult(nextPageNumber, null, emptyList(), prevFingerprint, emptyList(), false, false, true)
+        }
+
+        var captured = captureWebViewPageContent(webView, _state.value.pageTurnMode, preferOcrFirst = true)
+        var rawLines = extractCleanDialogLines(captured)
+        var dialogLines = if (turnedViaViewportScroll) {
+            deduplicateScrollOverlapLines(prevDialogLines, rawLines)
+        } else {
+            rawLines
+        }
+        var fp = buildNormalizedFingerprint(dialogLines.joinToString("\n"))
+        var isDup = dialogLines.isEmpty() || isDuplicateTextContent(prevFingerprint, fp)
+
+        // Nếu vừa cuộn xuống đáy mà toàn dòng trùng lặp -> chuyển sang bấm nút chuyển chương kế tiếp ngay!
+        if (turnedViaViewportScroll && isDup && !stopFlag.get()) {
+            turnedViaViewportScroll = false
+            WdePageTurnController.performVerticalScrollNextChapter(webView, customTarget)
+            delay(PAGE_SETTLE_DELAY_MS)
+            if (!stopFlag.get()) {
+                captured = captureWebViewPageContent(webView, _state.value.pageTurnMode, preferOcrFirst = true)
+                dialogLines = extractCleanDialogLines(captured)
+                fp = buildNormalizedFingerprint(dialogLines.joinToString("\n"))
+                isDup = dialogLines.isEmpty() || isDuplicateTextContent(prevFingerprint, fp)
+            }
+        }
 
         // Cơ chế chờ thông minh (Smart Retry): 4 lần thử tăng dần >10 giây
         if (isDup) {
@@ -932,7 +1046,7 @@ object WdeLiveReaderEngine {
             for (step in retryPlan) {
                 if (stopFlag.get()) {
                     _state.update { it.copy(isOcrBusy = false) }
-                    return LookaheadPageResult(nextPageNumber, null, prevFingerprint, emptyList(), false, false, true)
+                    return LookaheadPageResult(nextPageNumber, null, emptyList(), prevFingerprint, emptyList(), false, false, true)
                 }
 
                 _state.update {
@@ -966,12 +1080,13 @@ object WdeLiveReaderEngine {
                 }
                 if (stopFlag.get()) {
                     _state.update { it.copy(isOcrBusy = false) }
-                    return LookaheadPageResult(nextPageNumber, null, prevFingerprint, emptyList(), false, false, true)
+                    return LookaheadPageResult(nextPageNumber, null, emptyList(), prevFingerprint, emptyList(), false, false, true)
                 }
 
-                captured = captureWebViewPageContent(webView, _state.value.pageTurnMode)
-                fp = buildNormalizedFingerprint(captured.rawText)
-                isDup = captured.rawText.isBlank() || isDuplicateTextContent(prevFingerprint, fp)
+                captured = captureWebViewPageContent(webView, _state.value.pageTurnMode, preferOcrFirst = true)
+                dialogLines = extractCleanDialogLines(captured)
+                fp = buildNormalizedFingerprint(dialogLines.joinToString("\n"))
+                isDup = dialogLines.isEmpty() || isDuplicateTextContent(prevFingerprint, fp)
                 if (!isDup) break
             }
         }
@@ -981,15 +1096,20 @@ object WdeLiveReaderEngine {
             return LookaheadPageResult(
                 pageNumber = nextPageNumber,
                 captured = null,
+                dialogLines = emptyList(),
                 normalizedFingerprint = fp.ifBlank { prevFingerprint },
                 phrases = emptyList(),
                 isDuplicate = true,
                 reachedEndOfBook = true,
-                isEmpty = captured.rawText.isBlank()
+                isEmpty = dialogLines.isEmpty()
             )
         }
 
-        val plannedPhrases = planPageSpeechPhrases(appCtx, captured.rawText)
+        val normalizedCaptured = captured.copy(
+            rawText = dialogLines.joinToString("\n"),
+            paragraphs = dialogLines
+        )
+        val plannedPhrases = planDialogLinesToSpeechPhrases(appCtx, dialogLines)
 
         // Đợi Trang chính tổng hợp xong toàn bộ các câu (trong lúc loa vẫn đang phát phần cuối)
         // rồi mới tổng hợp trước 2 cụm đầu Trang đệm -> không tranh CPU/mutex gây giật tiếng!
@@ -1032,7 +1152,8 @@ object WdeLiveReaderEngine {
 
         return LookaheadPageResult(
             pageNumber = nextPageNumber,
-            captured = captured,
+            captured = normalizedCaptured,
+            dialogLines = dialogLines,
             normalizedFingerprint = fp,
             phrases = prepared,
             isDuplicate = false,
@@ -1093,6 +1214,7 @@ object WdeLiveReaderEngine {
                         if (pcm != null && pcm.isNotEmpty()) {
                             channel.send(
                                 RenderedLivePhrase(
+                                    dialogLineIndex = phrase.dialogLineIndex,
                                     displayText = phrase.displayText,
                                     pcm16 = pcm,
                                     pauseTier = phrase.pauseTier
@@ -1126,6 +1248,7 @@ object WdeLiveReaderEngine {
                     scheduledSubtitles.add(
                         ScheduledSubtitleSpan(
                             pageNumber = pageNumber,
+                            dialogLineIndex = rendered.dialogLineIndex,
                             spokenStartFrame = spokenStartFrame,
                             pauseEndFrame = pauseEndFrame,
                             subtitleText = rendered.displayText
@@ -1137,6 +1260,7 @@ object WdeLiveReaderEngine {
                             it.copy(
                                 currentReadingPageNumber = pageNumber,
                                 currentSubtitle = rendered.displayText,
+                                ocrDialogActiveLineIndex = rendered.dialogLineIndex,
                                 statusMessage = buildProgressMessage(pageNumber, it.bufferedPageNumber, it.activeVoiceLabel)
                             )
                         }
@@ -1192,7 +1316,8 @@ object WdeLiveReaderEngine {
                 _state.update {
                     it.copy(
                         currentReadingPageNumber = pageNumber,
-                        currentSubtitle = sentenceText
+                        currentSubtitle = sentenceText,
+                        ocrDialogActiveLineIndex = item.dialogLineIndex
                     )
                 }
 
@@ -1239,15 +1364,16 @@ object WdeLiveReaderEngine {
     // =========================================================================
 
     /**
-     * Chụp & trích xuất nội dung 1 trang WebView theo đúng 2 chế độ sang trang:
-     * - `HORIZONTAL_SWIPE`: ưu tiên chụp WebView -> ML Kit OCR offline (bắt cả Canvas, ảnh chụp, web khóa copy),
-     *   dự phòng DOM khung nhìn hiện tại nếu ảnh không nhận được chữ.
-     * - `VERTICAL_SCROLL_NEXT`: trích xuất toàn văn bản DOM sạch (kèm tiêu đề chương & headings cho Mục lục),
-     *   tự động chuyển sang Vision OCR nếu trang là Canvas/ảnh/khóa DOM.
+     * Chụp & trích xuất nội dung 1 trang WebView dùng chung cho Live Reader OCR và WDE Scan:
+     * - Khi `preferOcrFirst = true` (Chế độ Nghe đọc OCR của WDE): LUÔN chụp GPU/WebView -> ML Kit OCR offline
+     *   trước tiên để đổ từng dòng chữ sạch vào Hộp thoại OCR ẩn cho VieNeu đọc (tránh web khóa copy / canvas / ảnh),
+     *   chỉ dự phòng DOM nếu màn hình không nhận được chữ (< 15 ký tự).
+     * - Khi `preferOcrFirst = false` (Quét WDE hàng loạt): giữ tốc độ trích DOM cho chế độ cuộn dọc và dùng OCR cho lật trang ngang.
      */
     suspend fun captureWebViewPageContent(
         webView: WebView,
-        mode: WdeLivePageTurnMode
+        mode: WdeLivePageTurnMode,
+        preferOcrFirst: Boolean = false
     ): WdeCapturedPageContent {
         WdePageTurnController.rebindActiveIframe(webView)
 
@@ -1255,8 +1381,12 @@ object WdeLiveReaderEngine {
         val pageTitleFallback = withContext(Dispatchers.Main) { webView.title.orEmpty() }
         val host = runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
 
-        // Lấy siêu dữ liệu DOM nhẹ (tên sách, tên chương, headings mục lục, văn bản DOM nếu có)
-        val rawAnalyze = WdePageTurnController.evaluateJsSuspend(webView, WdeDomExtractorJs.ANALYZE_AND_EXTRACT_JS)
+        // Lấy siêu dữ liệu DOM nhẹ có giới hạn thời gian (không bao giờ treo nếu trang nặng / chặn JS)
+        val rawAnalyze = WdePageTurnController.evaluateJsSuspend(
+            webView = webView,
+            script = WdeDomExtractorJs.ANALYZE_AND_EXTRACT_JS,
+            timeoutMs = if (preferOcrFirst) 1_800L else 3_200L
+        )
         val analyzeObj = WdePageTurnController.parseJsonObject(rawAnalyze)
 
         val resolvedUrl = analyzeObj?.optString("url")?.trim().orEmpty().ifBlank { currentUrl }
@@ -1273,26 +1403,8 @@ object WdeLiveReaderEngine {
             }
         }
 
-        if (mode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT && analyzeObj != null) {
-            val rawHtml = analyzeObj.optString("contentHtml")
-            val fbArr = analyzeObj.optJSONArray("fallbackParagraphs")
-            val fbList = buildList {
-                if (fbArr != null) {
-                    for (i in 0 until fbArr.length()) {
-                        val s = fbArr.optString(i).trim()
-                        if (s.isNotEmpty()) add(s)
-                    }
-                }
-            }
-            val cleaned = withContext(Dispatchers.Default) {
-                WdeContentCleaner.cleanExtractedChapter(
-                    rawChapterTitle = rawChapTitle,
-                    rawContentHtml = rawHtml,
-                    rawFallbackParagraphs = fbList,
-                    chapterIndex = 1,
-                    rawDetectedHeadings = detectedHeadings
-                )
-            }
+        if (!preferOcrFirst && mode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT && analyzeObj != null) {
+            val cleaned = extractCleanedDomFromAnalyze(analyzeObj, rawChapTitle, detectedHeadings)
             val domChars = cleaned.paragraphs.sumOf { it.length }
             if (cleaned.paragraphs.isNotEmpty() && domChars >= 60) {
                 return WdeCapturedPageContent(
@@ -1307,34 +1419,64 @@ object WdeLiveReaderEngine {
             }
         }
 
-        // Chế độ Vuốt ngang (hoặc dự phòng cho trang Canvas / ảnh / khóa copy DOM): Vision OCR offline
-        val ocrText = captureAndOcrWebViewPage(webView)
+        // Vision OCR offline ưu tiên: chụp ảnh khung nhìn WebView thực (PixelCopy GPU -> fallback WebView.draw)
+        // Thử lại 1 lần sau 350ms nếu lần đầu trang đang vẽ dở.
+        var ocrText = captureAndOcrWebViewPage(webView, allowDomFallback = false)
+        if (ocrText.trim().length < 15 && !stopFlag.get()) {
+            delay(350L)
+            if (!stopFlag.get()) {
+                val retryOcr = captureAndOcrWebViewPage(webView, allowDomFallback = false)
+                if (retryOcr.trim().length > ocrText.trim().length) {
+                    ocrText = retryOcr
+                }
+            }
+        }
+
         val ocrParagraphs = ocrText
             .split('\n')
             .map { it.trim() }
             .filter { it.length >= 2 }
 
-        // Dự phòng DOM sạch từ analyzeObj nếu OCR/viewport trả về rỗng hoặc quá ngắn (< 25 ký tự)
-        if ((ocrParagraphs.isEmpty() || ocrText.trim().length < 25) && analyzeObj != null) {
-            val rawHtml = analyzeObj.optString("contentHtml")
-            val fbArr = analyzeObj.optJSONArray("fallbackParagraphs")
-            val fbList = buildList {
-                if (fbArr != null) {
-                    for (i in 0 until fbArr.length()) {
-                        val s = fbArr.optString(i).trim()
-                        if (s.isNotEmpty()) add(s)
-                    }
-                }
-            }
-            val cleaned = withContext(Dispatchers.Default) {
-                WdeContentCleaner.cleanExtractedChapter(
-                    rawChapterTitle = rawChapTitle,
-                    rawContentHtml = rawHtml,
-                    rawFallbackParagraphs = fbList,
-                    chapterIndex = 1,
-                    rawDetectedHeadings = detectedHeadings
+        if (ocrParagraphs.isNotEmpty() && ocrText.trim().length >= 15) {
+            return WdeCapturedPageContent(
+                rawText = ocrParagraphs.joinToString("\n"),
+                paragraphs = ocrParagraphs,
+                pageUrl = resolvedUrl,
+                bookTitle = cleanBookTitle,
+                chapterTitle = rawChapTitle,
+                detectedHeadings = detectedHeadings,
+                usedOcr = true
+            )
+        }
+
+        // Dự phòng 1: văn bản DOM đang hiển thị trong khung nhìn (khi bật Màn hình đen hoặc bề mặt không chụp được)
+        val viewportDomRaw = WdePageTurnController.evaluateJsSuspend(
+            webView = webView,
+            script = WdeDomExtractorJs.EXTRACT_VISIBLE_VIEWPORT_TEXT_JS,
+            timeoutMs = 2_000L
+        )
+        val viewportDomText = decodeJsString(viewportDomRaw).trim()
+        if (viewportDomText.length >= 15) {
+            val viewportLines = viewportDomText
+                .split('\n')
+                .map { it.replace(Regex("\\s+"), " ").trim() }
+                .filter { it.length >= 2 }
+            if (viewportLines.isNotEmpty()) {
+                return WdeCapturedPageContent(
+                    rawText = viewportLines.joinToString("\n"),
+                    paragraphs = viewportLines,
+                    pageUrl = resolvedUrl,
+                    bookTitle = cleanBookTitle,
+                    chapterTitle = rawChapTitle,
+                    detectedHeadings = detectedHeadings,
+                    usedOcr = false
                 )
             }
+        }
+
+        // Dự phòng 2: DOM sạch từ analyzeObj nếu cả OCR lẫn viewport DOM đều quá ngắn
+        if (analyzeObj != null) {
+            val cleaned = extractCleanedDomFromAnalyze(analyzeObj, rawChapTitle, detectedHeadings)
             if (cleaned.paragraphs.isNotEmpty()) {
                 return WdeCapturedPageContent(
                     rawText = cleaned.paragraphs.joinToString("\n"),
@@ -1359,7 +1501,36 @@ object WdeLiveReaderEngine {
         )
     }
 
-    suspend fun captureAndOcrWebViewPage(webView: WebView): String {
+    private suspend fun extractCleanedDomFromAnalyze(
+        analyzeObj: org.json.JSONObject,
+        rawChapTitle: String,
+        detectedHeadings: List<String>
+    ): CleanedWebChapter {
+        val rawHtml = analyzeObj.optString("contentHtml")
+        val fbArr = analyzeObj.optJSONArray("fallbackParagraphs")
+        val fbList = buildList {
+            if (fbArr != null) {
+                for (i in 0 until fbArr.length()) {
+                    val s = fbArr.optString(i).trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+        }
+        return withContext(Dispatchers.Default) {
+            WdeContentCleaner.cleanExtractedChapter(
+                rawChapterTitle = rawChapTitle,
+                rawContentHtml = rawHtml,
+                rawFallbackParagraphs = fbList,
+                chapterIndex = 1,
+                rawDetectedHeadings = detectedHeadings
+            )
+        }
+    }
+
+    suspend fun captureAndOcrWebViewPage(
+        webView: WebView,
+        allowDomFallback: Boolean = true
+    ): String {
         val bitmap = captureCroppedScaledBitmap(webView)
         var ocrResult = ""
         if (bitmap != null) {
@@ -1372,11 +1543,12 @@ object WdeLiveReaderEngine {
             }
         }
 
-        // Dự phòng trích xuất văn bản DOM đang hiển thị nếu trang thuần HTML mà ảnh chụp ít chữ
-        if (ocrResult.length < 18) {
+        // Dự phòng trích xuất văn bản DOM đang hiển thị nếu được yêu cầu và ảnh chụp ít chữ
+        if (allowDomFallback && ocrResult.length < 18) {
             val domRaw = WdePageTurnController.evaluateJsSuspend(
-                webView,
-                WdeDomExtractorJs.EXTRACT_VISIBLE_VIEWPORT_TEXT_JS
+                webView = webView,
+                script = WdeDomExtractorJs.EXTRACT_VISIBLE_VIEWPORT_TEXT_JS,
+                timeoutMs = 2_000L
             )
             val domText = decodeJsString(domRaw).trim()
             if (domText.length > ocrResult.length) {
@@ -1386,65 +1558,378 @@ object WdeLiveReaderEngine {
         return ocrResult
     }
 
-    private suspend fun captureCroppedScaledBitmap(webView: WebView): Bitmap? = withContext(Dispatchers.Main) {
+    /**
+     * Chụp khung nhìn thực của WebView cho ML Kit OCR:
+     * 1. Ưu tiên `PixelCopy` (API 26+) khi WebView đang hiển thị trên màn hình & không bật Màn hình đen:
+     *    - Tạm ẩn lớp phủ nổi trong ~60ms (`isCapturingScreenshot = true`) để không bao giờ quét nhầm nút/pill nổi.
+     *    - Bắt chính xác 100% điểm ảnh GPU (Chromium compositor, HTML5 `<canvas>`, ảnh truyện, `<iframe>` cross-origin).
+     * 2. Dự phòng `webView.draw(canvas)` ở tỷ lệ 1:1 KHÔNG dịch ngược `scrollX/scrollY` lần 2 (sửa triệt để lỗi ảnh trắng
+     *    khi trang đã cuộn xuống), sau đó mới cắt lề nhẹ 2% và thu gọn tối đa 1280px giữ sắc nét dấu tiếng Việt.
+     */
+    private suspend fun captureCroppedScaledBitmap(webView: WebView): Bitmap? {
+        val blackScreenOn = _state.value.isBlackScreenSaver
+        val canTryPixelCopy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !blackScreenOn
+
+        if (canTryPixelCopy) {
+            _state.update { it.copy(isCapturingScreenshot = true) }
+            try {
+                // Đợi 2 khung hình (~60ms) để Compose ẩn sạch lớp phủ trước khi PixelCopy chụp bề mặt GPU
+                delay(65L)
+                val gpuBmp = captureViaPixelCopy(webView)
+                if (gpuBmp != null) {
+                    if (hasMeaningfulVisualContent(gpuBmp)) {
+                        return cropAndScaleForOcr(gpuBmp)
+                    } else {
+                        gpuBmp.recycle()
+                    }
+                }
+            } finally {
+                _state.update { it.copy(isCapturingScreenshot = false) }
+            }
+        }
+
+        // Dự phòng phần mềm (khi bật Màn hình đen, API < 26, hoặc PixelCopy trả ảnh trống)
+        val swBmp = captureViaSoftwareDraw(webView) ?: return null
+        return cropAndScaleForOcr(swBmp)
+    }
+
+    private suspend fun captureViaPixelCopy(webView: WebView): Bitmap? = withContext(Dispatchers.Main) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@withContext null
+        if (!webView.isAttachedToWindow || webView.width < 64 || webView.height < 64) return@withContext null
+        val activity = unwrapActivity(webView.context) ?: return@withContext null
+        val window = activity.window ?: return@withContext null
+        val decor = window.decorView
+        val decorW = decor.width
+        val decorH = decor.height
+        if (decorW < 64 || decorH < 64) return@withContext null
+
+        val loc = IntArray(2)
+        webView.getLocationInWindow(loc)
+        val left = loc[0].coerceIn(0, decorW - 1)
+        val top = loc[1].coerceIn(0, decorH - 1)
+        val right = (loc[0] + webView.width).coerceIn(left + 1, decorW)
+        val bottom = (loc[1] + webView.height).coerceIn(top + 1, decorH)
+        val copyW = right - left
+        val copyH = bottom - top
+        if (copyW < 64 || copyH < 64) return@withContext null
+
+        val rawBmp = runCatching {
+            Bitmap.createBitmap(copyW, copyH, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return@withContext null
+
+        val copyOk = withTimeoutOrNull(1_600L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                try {
+                    PixelCopy.request(
+                        window,
+                        Rect(left, top, right, bottom),
+                        rawBmp,
+                        { resultCode ->
+                            if (cont.isActive) cont.resume(resultCode == PixelCopy.SUCCESS)
+                        },
+                        Handler(Looper.getMainLooper())
+                    )
+                } catch (t: Throwable) {
+                    Log.w(LIVE_READER_TAG, "PixelCopy request failed: ${t.message}")
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+        } ?: false
+
+        if (copyOk) {
+            rawBmp
+        } else {
+            if (!rawBmp.isRecycled) rawBmp.recycle()
+            null
+        }
+    }
+
+    private suspend fun captureViaSoftwareDraw(webView: WebView): Bitmap? = withContext(Dispatchers.Main) {
         val rawW = webView.width
         val rawH = webView.height
         if (rawW < 64 || rawH < 64) return@withContext null
-
-        val cropTop = rawH * CROP_MARGIN_FRACTION
-        val cropHeight = (rawH * (1f - 2f * CROP_MARGIN_FRACTION)).coerceAtLeast(32f)
-        val scale = if (rawW > MAX_OCR_WIDTH_PX) MAX_OCR_WIDTH_PX.toFloat() / rawW.toFloat() else 1f
-        val outW = (rawW * scale).roundToInt().coerceAtLeast(64)
-        val outH = (cropHeight * scale).roundToInt().coerceAtLeast(64)
-
         runCatching {
-            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(rawW, rawH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             canvas.drawColor(
                 if (WdeScraperEngine.isActiveWebReaderDarkPaper()) Color.rgb(20, 20, 22)
                 else Color.WHITE
             )
-            canvas.scale(scale, scale)
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat() - cropTop)
+            // KHÔNG dịch ngược -scrollX/-scrollY vì Chromium WebView.draw() đã tự ánh xạ theo vị trí cuộn hiện tại
             webView.draw(canvas)
             bmp
+        }.onFailure { err ->
+            Log.w(LIVE_READER_TAG, "Software WebView capture failed: ${err.message}")
+        }.getOrNull()
+    }
+
+    private fun cropAndScaleForOcr(source: Bitmap): Bitmap {
+        val srcW = source.width
+        val srcH = source.height
+        val cropTop = (srcH * CROP_MARGIN_FRACTION).roundToInt().coerceIn(0, srcH / 6)
+        val cropBottom = (srcH * CROP_MARGIN_FRACTION).roundToInt().coerceIn(0, srcH / 6)
+        val croppedH = (srcH - cropTop - cropBottom).coerceAtLeast(64)
+
+        val cropped = if (cropTop > 0 || croppedH < srcH) {
+            runCatching { Bitmap.createBitmap(source, 0, cropTop, srcW, croppedH) }.getOrNull() ?: source
+        } else {
+            source
+        }
+        if (cropped !== source && !source.isRecycled) {
+            source.recycle()
+        }
+
+        if (cropped.width <= MAX_OCR_WIDTH_PX) return cropped
+
+        val scale = MAX_OCR_WIDTH_PX.toFloat() / cropped.width.toFloat()
+        val outW = MAX_OCR_WIDTH_PX
+        val outH = (cropped.height * scale).roundToInt().coerceAtLeast(64)
+        val scaled = runCatching { Bitmap.createScaledBitmap(cropped, outW, outH, true) }.getOrNull() ?: cropped
+        if (scaled !== cropped && !cropped.isRecycled) {
+            cropped.recycle()
+        }
+        return scaled
+    }
+
+    private fun unwrapActivity(context: Context): Activity? {
+        var cur: Context? = context
+        var guard = 0
+        while (cur is ContextWrapper && guard++ < 12) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+        }
+        return cur as? Activity
+    }
+
+    private fun hasMeaningfulVisualContent(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 32 || h < 32) return false
+        var minLum = 255
+        var maxLum = 0
+        val cols = 14
+        val rows = 18
+        for (r in 1..rows) {
+            val y = (h * r) / (rows + 1)
+            for (c in 1..cols) {
+                val x = (w * c) / (cols + 1)
+                val px = bitmap.getPixel(x, y)
+                val lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000
+                if (lum < minLum) minLum = lum
+                if (lum > maxLum) maxLum = lum
+                if (maxLum - minLum >= 28) return true
+            }
+        }
+        return (maxLum - minLum) >= 28
+    }
+
+    private fun isDarkBitmap(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 16 || h < 16) return false
+        var sum = 0L
+        var count = 0
+        val cols = 10
+        val rows = 12
+        for (r in 1..rows) {
+            val y = (h * r) / (rows + 1)
+            for (c in 1..cols) {
+                val x = (w * c) / (cols + 1)
+                val px = bitmap.getPixel(x, y)
+                val lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000
+                sum += lum
+                count++
+            }
+        }
+        return count > 0 && (sum / count) < 110L
+    }
+
+    private fun createInvertedHighContrastBitmap(source: Bitmap): Bitmap? {
+        return runCatching {
+            val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            // Đảo nền tối thành giấy trắng chữ đen sắc nét để ML Kit nhận dấu tiếng Việt chuẩn hơn
+            val cm = ColorMatrix(
+                floatArrayOf(
+                    -1.15f, 0f, 0f, 0f, 270f,
+                    0f, -1.15f, 0f, 0f, 270f,
+                    0f, 0f, -1.15f, 0f, 270f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            paint.colorFilter = ColorMatrixColorFilter(cm)
+            canvas.drawBitmap(source, 0f, 0f, paint)
+            out
         }.getOrNull()
     }
 
     private suspend fun runMlKitOcr(bitmap: Bitmap): String = withContext(Dispatchers.Default) {
-        try {
+        val darkPage = isDarkBitmap(bitmap)
+        var bestResult = ""
+
+        if (darkPage) {
+            val inverted = createInvertedHighContrastBitmap(bitmap)
+            if (inverted != null) {
+                try {
+                    bestResult = runMlKitOcrSinglePass(inverted)
+                } finally {
+                    if (!inverted.isRecycled) inverted.recycle()
+                }
+            }
+        }
+
+        if (bestResult.length < 30) {
+            val rawResult = runMlKitOcrSinglePass(bitmap)
+            if (rawResult.length > bestResult.length) {
+                bestResult = rawResult
+            }
+        }
+        bestResult
+    }
+
+    private suspend fun runMlKitOcrSinglePass(bitmap: Bitmap): String {
+        return try {
             val recognizer = textRecognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
                 textRecognizer = it
             }
             val image = InputImage.fromBitmap(bitmap, 0)
-            suspendCancellableCoroutine { cont ->
-                recognizer.process(image)
-                    .addOnSuccessListener { visionText ->
-                        val sortedBlocks = visionText.textBlocks
-                            .sortedWith(
-                                compareBy<com.google.mlkit.vision.text.Text.TextBlock> { it.boundingBox?.top ?: 0 }
-                                    .thenBy { it.boundingBox?.left ?: 0 }
-                            )
-                        val cleanedParagraphs = sortedBlocks.mapNotNull { block ->
-                            val merged = block.lines
-                                .map { it.text.trim() }
-                                .filter { it.isNotEmpty() }
-                                .joinToString(" ")
-                                .replace(Regex("-\\s+"), "")
-                                .replace(Regex("\\s+"), " ")
-                                .trim()
-                            if (isNoiseOcrLine(merged)) null else merged
+            withTimeoutOrNull(OCR_PROCESS_TIMEOUT_MS) {
+                suspendCancellableCoroutine<String> { cont ->
+                    recognizer.process(image)
+                        .addOnSuccessListener { visionText ->
+                            val extractedLines = formatVisionTextToReadableLines(visionText)
+                            if (cont.isActive) cont.resume(extractedLines.joinToString("\n"))
                         }
-                        if (cont.isActive) cont.resume(cleanedParagraphs.joinToString("\n"))
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume("")
-                    }
-            }
+                        .addOnFailureListener { err ->
+                            Log.w(LIVE_READER_TAG, "ML Kit OCR failed: ${err.message}")
+                            if (cont.isActive) cont.resume("")
+                        }
+                }
+            }.orEmpty()
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(LIVE_READER_TAG, "ML Kit OCR threw exception: ${t.message}")
             ""
+        }
+    }
+
+    /**
+     * Sắp xếp khối và dòng chữ OCR đúng thứ tự đọc từ trên xuống dưới, giữ ranh giới đoạn tự nhiên
+     * để đổ sạch vào Hộp thoại OCR ẩn cho giọng VieNeu đọc trôi chảy.
+     */
+    private fun formatVisionTextToReadableLines(
+        visionText: com.google.mlkit.vision.text.Text
+    ): List<String> {
+        val sortedBlocks = visionText.textBlocks
+            .sortedWith(
+                compareBy<com.google.mlkit.vision.text.Text.TextBlock> { it.boundingBox?.top ?: 0 }
+                    .thenBy { it.boundingBox?.left ?: 0 }
+            )
+
+        val paragraphs = ArrayList<String>(sortedBlocks.size * 2)
+        for (block in sortedBlocks) {
+            val sortedLines = block.lines
+                .sortedWith(
+                    compareBy<com.google.mlkit.vision.text.Text.Line> { it.boundingBox?.top ?: 0 }
+                        .thenBy { it.boundingBox?.left ?: 0 }
+                )
+            if (sortedLines.isEmpty()) continue
+
+            val heights = sortedLines.mapNotNull { it.boundingBox?.height()?.takeIf { h -> h > 4 } }
+            val avgLineH = if (heights.isNotEmpty()) heights.average().toFloat() else 28f
+
+            val currentBuf = StringBuilder()
+            var prevBottom: Int? = null
+            var prevText = ""
+
+            fun flushCurrent() {
+                val cleaned = currentBuf.toString()
+                    .replace(Regex("-\\s+"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (cleaned.isNotEmpty() && !isNoiseOcrLine(cleaned)) {
+                    paragraphs.add(cleaned)
+                }
+                currentBuf.setLength(0)
+            }
+
+            for (line in sortedLines) {
+                val text = line.text.replace(Regex("\\s+"), " ").trim()
+                if (text.isEmpty() || isNoiseOcrLine(text)) continue
+
+                val box = line.boundingBox
+                val verticalGap = if (prevBottom != null && box != null) (box.top - prevBottom!!) else 0
+                val startsNewParagraph = currentBuf.isNotEmpty() && (
+                    verticalGap > (avgLineH * 0.72f) ||
+                        (prevText.lastOrNull() in setOf('.', '!', '?', '…', ':') &&
+                            text.firstOrNull()?.isUpperCase() == true &&
+                            currentBuf.length >= 42)
+                    )
+
+                if (startsNewParagraph) {
+                    flushCurrent()
+                }
+                if (currentBuf.isNotEmpty()) currentBuf.append(' ')
+                currentBuf.append(text)
+                prevBottom = box?.bottom ?: prevBottom
+                prevText = text
+            }
+            flushCurrent()
+        }
+        return paragraphs
+    }
+
+    private fun extractCleanDialogLines(captured: WdeCapturedPageContent): List<String> {
+        val base = if (captured.paragraphs.isNotEmpty()) {
+            captured.paragraphs
+        } else {
+            captured.rawText.split('\n')
+        }
+        return base
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.length >= 2 && !isNoiseOcrLine(it) }
+    }
+
+    /**
+     * Khi cuộn dọc ~80% khung nhìn để OCR phần tiếp theo, loại bỏ các dòng ở đỉnh khung mới
+     * trùng khớp với các dòng ở đáy khung trước đó để giọng VieNeu không đọc lặp lại.
+     */
+    private fun deduplicateScrollOverlapLines(
+        prevLines: List<String>,
+        newLines: List<String>
+    ): List<String> {
+        if (prevLines.isEmpty() || newLines.isEmpty()) return newLines
+        val prevTailFps = prevLines.takeLast(8).map { buildNormalizedFingerprint(it) }.filter { it.length >= 8 }
+        if (prevTailFps.isEmpty()) return newLines
+
+        var dropCount = 0
+        val maxCheck = min(newLines.size, 8)
+        for (i in 0 until maxCheck) {
+            val candFp = buildNormalizedFingerprint(newLines[i])
+            if (candFp.length < 8) {
+                dropCount = i + 1
+                continue
+            }
+            val matchedPrev = prevTailFps.any { prevFp ->
+                prevFp == candFp ||
+                    (candFp.length >= 16 && prevFp.contains(candFp)) ||
+                    (prevFp.length >= 16 && candFp.contains(prevFp)) ||
+                    isDuplicateTextContent(prevFp, candFp)
+            }
+            if (matchedPrev) {
+                dropCount = i + 1
+            } else {
+                break
+            }
+        }
+        return if (dropCount in 1 until newLines.size) {
+            newLines.drop(dropCount)
+        } else if (dropCount >= newLines.size) {
+            emptyList()
+        } else {
+            newLines
         }
     }
 
@@ -1452,6 +1937,7 @@ object WdeLiveReaderEngine {
         if (line.length < 2) return true
         if (Regex("^\\d{1,4}\\s*[/|:]\\s*\\d{1,4}$").matches(line)) return true
         if (Regex("^\\d{1,3}%$").matches(line)) return true
+        if (Regex("^\\d{1,2}:\\d{2}$").matches(line)) return true
         if (Regex("^[\\p{Punct}\\s]+$").matches(line)) return true
         return false
     }
@@ -1545,16 +2031,18 @@ object WdeLiveReaderEngine {
         }
     }
 
-    private fun planPageSpeechPhrases(appCtx: Context, rawText: String): List<SpeechPhrase> {
-        val paragraphs = rawText
-            .split('\n')
-            .map { it.replace(Regex("\\s+"), " ").trim() }
-            .filter { it.length >= 2 }
+    /**
+     * Lập lịch từng cụm câu cho giọng VieNeu đọc TRỰC TIẾP từ danh sách dòng trong Hộp thoại OCR ẩn,
+     * gắn kèm `dialogLineIndex` để đồng bộ sáng dòng đang đọc.
+     */
+    private fun planDialogLinesToSpeechPhrases(appCtx: Context, dialogLines: List<String>): List<SpeechPhrase> {
+        if (dialogLines.isEmpty()) return emptyList()
 
-        if (paragraphs.isEmpty()) return emptyList()
+        val result = ArrayList<SpeechPhrase>(dialogLines.size * 2)
+        dialogLines.forEachIndexed { lineIndex, rawLine ->
+            val paragraph = rawLine.replace(Regex("\\s+"), " ").trim()
+            if (paragraph.length < 2) return@forEachIndexed
 
-        val result = ArrayList<SpeechPhrase>(paragraphs.size * 2)
-        for (paragraph in paragraphs) {
             val semanticPlan = runCatching {
                 VietnameseSemanticPhraser.planParagraph(
                     fullParagraphText = paragraph,
@@ -1574,6 +2062,7 @@ object WdeLiveReaderEngine {
                     if (ttsInput.isNotEmpty()) {
                         result.add(
                             SpeechPhrase(
+                                dialogLineIndex = lineIndex,
                                 displayText = display,
                                 ttsInputText = ttsInput,
                                 pauseTier = phrase.pauseTier
@@ -1595,6 +2084,7 @@ object WdeLiveReaderEngine {
                     if (ttsInput.isNotEmpty()) {
                         result.add(
                             SpeechPhrase(
+                                dialogLineIndex = lineIndex,
                                 displayText = trimmed,
                                 ttsInputText = ttsInput,
                                 pauseTier = PhrasePauseTier.SENTENCE_END

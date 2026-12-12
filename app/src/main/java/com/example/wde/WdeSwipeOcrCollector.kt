@@ -712,21 +712,18 @@ internal object WdeSwipeOcrCollector {
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit
     ): Bitmap? {
-        val blackScreenOn = WdeLiveReaderEngine.state.value.isBlackScreenSaver
-        if (!blackScreenOn) {
-            onCapturingScreenshotChanged(true)
-            try {
-                delay(85L)
-                val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
-                if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
-                    return pixelCopyBmp
-                }
-                if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
-                    pixelCopyBmp.recycle()
-                }
-            } finally {
-                onCapturingScreenshotChanged(false)
+        onCapturingScreenshotChanged(true)
+        try {
+            delay(85L)
+            val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
+            if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
+                return pixelCopyBmp
             }
+            if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
+                pixelCopyBmp.recycle()
+            }
+        } finally {
+            onCapturingScreenshotChanged(false)
         }
         return captureViaSoftwareDraw(webView)
     }

@@ -690,7 +690,6 @@ object WdeScraperEngine {
                         )
                     }
                     if (isActive) {
-                        WdeLiveReaderEngine.onExternalUrlOrPageNavigation(safeUrl, isReloadOrStart = true)
                         isPageCurrentlyLoading = true
                         lastMainFrameError = null
                         if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
@@ -717,9 +716,6 @@ object WdeScraperEngine {
 
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
-                    if (tabId == activeTabId) {
-                        WdeLiveReaderEngine.onExternalUrlOrPageNavigation(url.orEmpty(), isReloadOrStart = isReload)
-                    }
                 }
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -1390,7 +1386,6 @@ object WdeScraperEngine {
         activeScanConfig = WdeScanConfig()
         WdeCheckpointManager.clearCheckpoint(ctx)
         WebScanForegroundService.stop(ctx)
-        WdeLiveReaderEngine.resetCollectionState()
         _state.update {
             it.copy(
                 phase = WdeScrapePhase.IDLE,
@@ -1549,7 +1544,7 @@ object WdeScraperEngine {
             WdeCheckpointManager.clearCheckpoint(ctx)
         }
 
-        val liveMode = WdeLiveReaderEngine.state.value.pageTurnMode
+        val liveMode = WdeWebPageCaptureHelper.preferredPageTurnMode
         val mappedTurnMode = if (liveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) {
             WdePageTurnMode.TAP_RIGHT_EDGE
         } else {
@@ -1569,7 +1564,7 @@ object WdeScraperEngine {
             runInBackground = false,
             appendTarget = appendTarget,
             maxBackgroundMinutes = 0,
-            minPageDelayMs = WdeLiveReaderEngine.PAGE_SETTLE_DELAY_MS,
+            minPageDelayMs = WdeWebPageCaptureHelper.PAGE_SETTLE_DELAY_MS,
             turboModeEnabled = false
         )
 
@@ -2075,7 +2070,6 @@ object WdeScraperEngine {
         visitedUrls.clear()
         seenContentFingerprints.clear()
         WdeCheckpointManager.clearCheckpoint(context.applicationContext)
-        WdeLiveReaderEngine.resetCollectionState()
         _state.update {
             it.copy(
                 scrapedChapterCount = 0,
@@ -3370,7 +3364,6 @@ object WdeScraperEngine {
         activeScanConfig = WdeScanConfig()
         WdeCheckpointManager.clearCheckpoint(ctx)
         WebScanForegroundService.stop(ctx)
-        WdeLiveReaderEngine.resetCollectionState()
         _state.update {
             it.copy(
                 phase = WdeScrapePhase.IDLE,
@@ -3571,7 +3564,7 @@ object WdeScraperEngine {
                 }
 
                 // Dự phòng khi WebView đang ở chế độ chạy ngầm không vẽ bitmap được
-                val fallback = WdeLiveReaderEngine.captureWebViewPageContent(wv, liveTurnMode)
+                val fallback = WdeWebPageCaptureHelper.captureWebViewPageContent(wv, liveTurnMode)
                 val cleanTitle = fallback.chapterTitle.trim()
                 val dedupedParas = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
                     paragraphs = fallback.paragraphs,
@@ -3626,12 +3619,12 @@ object WdeScraperEngine {
                         waitForPageSettled(maxWaitMs = 9_000L)
                     }
                 }
-                delay(WdeLiveReaderEngine.PAGE_SETTLE_DELAY_MS)
+                delay(WdeWebPageCaptureHelper.PAGE_SETTLE_DELAY_MS)
             }
 
             try {
                 var lastNormalizedFp = collectedChapters.lastOrNull()?.let { ch ->
-                    WdeLiveReaderEngine.buildNormalizedFingerprint(ch.paragraphs.joinToString("\n"))
+                    WdeWebPageCaptureHelper.buildNormalizedFingerprint(ch.paragraphs.joinToString("\n"))
                 }.orEmpty()
 
                 // Nếu vừa bấm "Quét tiếp" từ mục Lưu tạm -> chờ mạng tải xong đúng URL lịch sử đã dừng trước khi quét!
@@ -3643,9 +3636,9 @@ object WdeScraperEngine {
                     )
                     // Nếu trang vừa mở đúng là chương/trang cuối đã có trong bản lưu tạm -> tự lật sang trang kế tiếp trước
                     if (lastNormalizedFp.isNotBlank()) {
-                        val landed = WdeLiveReaderEngine.captureWebViewPageContent(wv, liveTurnMode)
-                        val landedFp = WdeLiveReaderEngine.buildNormalizedFingerprint(landed.rawText)
-                        if (landedFp.isNotBlank() && WdeLiveReaderEngine.isDuplicateTextContent(lastNormalizedFp, landedFp)) {
+                        val landed = WdeWebPageCaptureHelper.captureWebViewPageContent(wv, liveTurnMode)
+                        val landedFp = WdeWebPageCaptureHelper.buildNormalizedFingerprint(landed.rawText)
+                        if (landedFp.isNotBlank() && WdeWebPageCaptureHelper.isDuplicateTextContent(lastNormalizedFp, landedFp)) {
                             _state.update {
                                 it.copy(statusMessage = "Đã vào đúng điểm dừng cũ • Đang lật sang $unitLabel kế tiếp…")
                             }
@@ -3673,10 +3666,10 @@ object WdeScraperEngine {
                     // 1. Quét & lọc trọn chương/trang qua WdeEpubChapterScanFilter (cả Roll & Swipe)
                     var unitCapture = captureFilteredUnit()
                     var captured = unitCapture.captured
-                    var curFp = WdeLiveReaderEngine.buildNormalizedFingerprint(captured.rawText)
+                    var curFp = WdeWebPageCaptureHelper.buildNormalizedFingerprint(captured.rawText)
                     var isDupOrBlank = captured.rawText.isBlank() ||
                         captured.paragraphs.isEmpty() ||
-                        (lastNormalizedFp.isNotBlank() && WdeLiveReaderEngine.isDuplicateTextContent(lastNormalizedFp, curFp))
+                        (lastNormalizedFp.isNotBlank() && WdeWebPageCaptureHelper.isDuplicateTextContent(lastNormalizedFp, curFp))
 
                     // 2. Nếu nội dung trùng trang trước hoặc trang đang tải chậm -> Chờ tải xong & thử lật lại an toàn
                     if (isDupOrBlank && collectedChapters.isNotEmpty()) {
@@ -3732,10 +3725,10 @@ object WdeScraperEngine {
                             }
                             unitCapture = captureFilteredUnit()
                             captured = unitCapture.captured
-                            curFp = WdeLiveReaderEngine.buildNormalizedFingerprint(captured.rawText)
+                            curFp = WdeWebPageCaptureHelper.buildNormalizedFingerprint(captured.rawText)
                             isDupOrBlank = captured.rawText.isBlank() ||
                                 captured.paragraphs.isEmpty() ||
-                                (lastNormalizedFp.isNotBlank() && WdeLiveReaderEngine.isDuplicateTextContent(lastNormalizedFp, curFp))
+                                (lastNormalizedFp.isNotBlank() && WdeWebPageCaptureHelper.isDuplicateTextContent(lastNormalizedFp, curFp))
                             if (!isDupOrBlank) break
                         }
                     }
@@ -4110,7 +4103,6 @@ object WdeScraperEngine {
             visitedUrls.clear()
             seenContentFingerprints.clear()
             WdeCheckpointManager.clearCheckpoint(ctx)
-            WdeLiveReaderEngine.resetCollectionState()
             activeScanConfig = WdeScanConfig()
 
             val doneMsg = if (stoppedEarly) {
@@ -4242,7 +4234,6 @@ object WdeScraperEngine {
             collectedChapters.clear()
             visitedUrls.clear()
             seenContentFingerprints.clear()
-            WdeLiveReaderEngine.resetCollectionState()
             activeScanConfig = WdeScanConfig()
 
             val added = chaptersSnapshot.size

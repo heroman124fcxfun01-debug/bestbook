@@ -115,7 +115,7 @@ import com.example.wde.WdeCustomNextTarget
 import com.example.wde.WdeDetectedPageType
 import com.example.wde.WdeDetectedStory
 import com.example.wde.WdeLivePageTurnMode
-import com.example.wde.WdeLiveReaderEngine
+import com.example.wde.WdeWebPageCaptureHelper
 import com.example.wde.WdePageTurnMode
 import com.example.wde.WdeScanCheckpoint
 import com.example.wde.WdeScanConfig
@@ -260,31 +260,6 @@ fun WdeContinueScanFlowDialog(
                 )
             }
         }
-    }
-}
-
-/**
- * Hộp thoại chọn tệp EPUB đích cho nút "Gom tiếp" bên cạnh "Gom EPUB" trong chế độ Đọc sách (Live Reader OCR).
- */
-@Composable
-fun WdeLiveReaderAppendBookPickerDialog(
-    recentWebBooks: List<LibraryBook>,
-    otherEpubBooks: List<LibraryBook>,
-    onSelectBook: (LibraryBook) -> Unit,
-    onDismiss: () -> Unit
-) {
-    WdeSpringRaisedDialogFrame(
-        onDismissRequest = onDismiss,
-        testTag = "wde_live_reader_append_picker_dialog"
-    ) {
-        WdeRecentWebBooksPickerStep(
-            recentWebBooks = recentWebBooks,
-            otherEpubBooks = otherEpubBooks,
-            headerTitle = "Chọn file EPUB để gom tiếp",
-            headerSubtitle = "Chọn sách đã lưu — sau đó bấm Nghe đọc (OCR) để vừa nghe VieNeu vừa lưu tiếp vào sách này",
-            onSelectBook = onSelectBook,
-            onDismiss = onDismiss
-        )
     }
 }
 
@@ -1094,7 +1069,7 @@ private fun WdeScanConfigPanelContent(
     // 1. Vuốt ngang (WebView — dùng chung Đọc sách)
     // 2. Tìm nút chương (WebView — dùng chung Đọc sách)
     // 3. Quét HTML (Thuần Jsoup 100%, không WebView + đóng gói EPUB bằng ZipOutputStream)
-    var selectedLiveMode by remember { mutableStateOf(WdeLiveReaderEngine.state.value.pageTurnMode) }
+    var selectedLiveMode by remember { mutableStateOf(WdeWebPageCaptureHelper.preferredPageTurnMode) }
     var isPureHtmlMode by remember(initialSelectPureHtml) { mutableStateOf(initialSelectPureHtml) }
     var selectedUnit by remember {
         mutableStateOf(
@@ -1113,8 +1088,7 @@ private fun WdeScanConfigPanelContent(
         ?: initialBookTitle.ifBlank { "Truyện Web đang mở" }
 
     fun launchWithBackground(runInBackground: Boolean) {
-        // Đồng bộ chế độ sang trang sang Live Reader để 2 tính năng luôn đồng nhất
-        WdeLiveReaderEngine.setPageTurnMode(selectedLiveMode)
+        WdeWebPageCaptureHelper.preferredPageTurnMode = selectedLiveMode
         val mappedTurnMode = if (selectedLiveMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) {
             WdePageTurnMode.TAP_RIGHT_EDGE
         } else {
@@ -1134,7 +1108,7 @@ private fun WdeScanConfigPanelContent(
                 )
             },
             maxBackgroundMinutes = parsedMaxBgMinutes,
-            minPageDelayMs = WdeLiveReaderEngine.PAGE_SETTLE_DELAY_MS,
+            minPageDelayMs = WdeWebPageCaptureHelper.PAGE_SETTLE_DELAY_MS,
             turboModeEnabled = false
         )
         onStartScan(cfg, effectiveBookTitle)

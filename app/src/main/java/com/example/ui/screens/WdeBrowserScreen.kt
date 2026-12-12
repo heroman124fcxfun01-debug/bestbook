@@ -72,10 +72,10 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.Menu
@@ -87,6 +87,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -116,11 +117,13 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -180,7 +183,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.wde.WdeAutoTocItem
 import com.example.wde.WdeBrowserTab
 import com.example.wde.WdeCustomNextTarget
-import com.example.wde.WdeLiveReaderEngine
 import com.example.wde.WdeScanCheckpoint
 import com.example.wde.WdeScrapePhase
 import com.example.wde.WdeScrapedChapterSummary
@@ -242,14 +244,13 @@ fun WdeBrowserScreen(
     var showScanConfigDialog by remember { mutableStateOf(false) }
     var openScanDialogInPureHtml by remember { mutableStateOf(false) }
     var showContinueScanDialog by remember { mutableStateOf(false) }
-    var showLiveAppendPickerDialog by remember { mutableStateOf(false) }
+    var isPickingNextButton by remember { mutableStateOf(false) }
     var resumeDialogAfterPickNext by remember { mutableStateOf<String?>(null) }
     var showWebReaderPopover by remember { mutableStateOf(false) }
     var showTabSwitcherDialog by remember { mutableStateOf(false) }
     var pendingBookTitle by remember { mutableStateOf("") }
     var exitCheckpointPrompt by remember { mutableStateOf<WdeScanCheckpoint?>(null) }
     var exitPromptShouldCloseWde by remember { mutableStateOf(false) }
-    var exitPromptTriggeredByLiveReader by remember { mutableStateOf(false) }
 
     // Recent web-scraped EPUB books from Library (PHẦN 1) for "Quét tiếp"
     val recentRecordMap = remember(wdeState.recentBooks) {
@@ -273,12 +274,8 @@ fun WdeBrowserScreen(
     // Khi bấm sáng nút Home ảo -> xổ dọc icon + hạ thanh web; khi ẩn nút Home ảo -> ẩn thanh web
     var isAssistiveMenuOpen by remember { mutableStateOf(false) }
     var showResultsPopup by remember { mutableStateOf(false) }
-    val liveReaderState by WdeLiveReaderEngine.state.collectAsStateWithLifecycle()
     val pureHtmlState by com.example.wde.WdePureHtmlJsoupScraper.state.collectAsStateWithLifecycle()
-    val isDiscreetLiveListening = liveReaderState.isLiveReaderActive &&
-        liveReaderState.isSpeaking &&
-        !liveReaderState.areControlsVisible
-    val showVirtualHomeButton = !liveReaderState.isBlackScreenSaver && !isDiscreetLiveListening
+    val showVirtualHomeButton = !isPickingNextButton
     val isTopBarVisible = showVirtualHomeButton && isAssistiveMenuOpen
 
     // Sync address bar whenever WebView navigates to a new URL
@@ -323,33 +320,18 @@ fun WdeBrowserScreen(
         }
     }
 
-    fun promptSaveLiveCollectedIfAny(closeWdeOnDefer: Boolean): Boolean {
-        if (!WdeScraperEngine.hasUnsavedCollectedChapters()) return false
-        val checkpoint = WdeScraperEngine.prepareExitCheckpointForPrompt(context)
-        if (checkpoint != null && checkpoint.chapterCount > 0) {
-            exitPromptShouldCloseWde = closeWdeOnDefer
-            exitPromptTriggeredByLiveReader = !closeWdeOnDefer
-            exitCheckpointPrompt = checkpoint
-            return true
-        }
-        return false
-    }
-
     fun requestExitWdeBrowser() {
         focusManager.clearFocus()
         isAssistiveMenuOpen = false
         showWebReaderPopover = false
         showTabSwitcherDialog = false
         showResultsPopup = false
-        showLiveAppendPickerDialog = false
+        isPickingNextButton = false
         resumeDialogAfterPickNext = null
         WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
-        WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
-        WdeLiveReaderEngine.exitLiveReader()
         val checkpoint = WdeScraperEngine.prepareExitCheckpointForPrompt(context)
         if (checkpoint != null && checkpoint.chapterCount > 0) {
             exitPromptShouldCloseWde = true
-            exitPromptTriggeredByLiveReader = false
             exitCheckpointPrompt = checkpoint
         } else {
             if (wdeState.isActiveJob) {
@@ -359,13 +341,12 @@ fun WdeBrowserScreen(
         }
     }
 
-    // Tự động lưu vị trí đọc trang web & vị trí chữ đang nghe khi ẩn ứng dụng (Home / khóa màn hình)
+    // Tự động lưu vị trí đọc trang web khi ẩn ứng dụng (Home / khóa màn hình)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
-                WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -386,13 +367,10 @@ fun WdeBrowserScreen(
         when {
             exitCheckpointPrompt != null -> {
                 exitCheckpointPrompt = null
-                exitPromptTriggeredByLiveReader = false
             }
             showTabSwitcherDialog -> showTabSwitcherDialog = false
-            showLiveAppendPickerDialog -> showLiveAppendPickerDialog = false
-            liveReaderState.isBlackScreenSaver -> WdeLiveReaderEngine.setBlackScreenSaver(false)
-            liveReaderState.isPickingNextButton -> {
-                WdeLiveReaderEngine.setPickingNextButton(false)
+            isPickingNextButton -> {
+                isPickingNextButton = false
                 when (resumeDialogAfterPickNext) {
                     "scan" -> showScanConfigDialog = true
                     "continue_scan" -> showContinueScanDialog = true
@@ -415,16 +393,9 @@ fun WdeBrowserScreen(
         val frame = hostContainer ?: return@LaunchedEffect
         WdeScraperEngine.attachWebView(context, frame)
     }
-    LaunchedEffect(Unit) {
-        WdeLiveReaderEngine.returnFromHiddenBackgroundListening()
-    }
     DisposableEffect(Unit) {
         onDispose {
             WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
-            WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
-            if (!WdeLiveReaderEngine.state.value.isHiddenBackgroundListening) {
-                WdeLiveReaderEngine.exitLiveReader()
-            }
             hostContainer?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
         }
     }
@@ -555,10 +526,6 @@ fun WdeBrowserScreen(
                     WdeCenterTapFrameLayout(ctx).also { frame ->
                         frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
                         frame.onOutsideTap = { currentOnOutsideTap() }
-                        frame.onUserManualScroll = { WdeLiveReaderEngine.onUserManualWebViewScroll() }
-                        frame.onUserManualHorizontalSwipe = { delta ->
-                            WdeLiveReaderEngine.onUserManualWebViewHorizontalSwipe(delta)
-                        }
                         hostContainer = frame
                         WdeScraperEngine.attachWebView(ctx, frame)
                     }
@@ -566,10 +533,6 @@ fun WdeBrowserScreen(
                 update = { frame ->
                     frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
                     frame.onOutsideTap = { currentOnOutsideTap() }
-                    frame.onUserManualScroll = { WdeLiveReaderEngine.onUserManualWebViewScroll() }
-                    frame.onUserManualHorizontalSwipe = { delta ->
-                        WdeLiveReaderEngine.onUserManualWebViewHorizontalSwipe(delta)
-                    }
                     if (hostContainer !== frame) {
                         hostContainer = frame
                     }
@@ -1532,96 +1495,90 @@ fun WdeBrowserScreen(
             }
 
             // =====================================================================
-            // 2g-bis. LỚP ĐỌC TRỰC TIẾP WEBVIEW (LIVE READER + VISION OCR + PHỤ ĐỀ)
+            // 2g-bis. LỚP CHẠM KHÓA "CHỌN NÚT CHUYỂN CHƯƠNG" CHO QUÉT EPUB
             // =====================================================================
-            WdeLiveReaderOverlay(
-                liveState = liveReaderState,
-                savedNextTarget = wdeState.savedNextTargetForHost,
-                isDarkSurface = isDarkDroplet,
-                onTogglePlayPause = { WdeLiveReaderEngine.togglePlayPauseSpeaking(context) },
-                onStopSpeaking = {
-                    WdeLiveReaderEngine.stopSpeaking()
-                    if (liveReaderState.isCollectingEpub && WdeScraperEngine.hasUnsavedCollectedChapters()) {
-                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
-                    }
-                },
-                onToggleCollectNewEpub = {
-                    val turnedOn = WdeLiveReaderEngine.toggleCollectNewEpub(context)
-                    if (!turnedOn && WdeScraperEngine.hasUnsavedCollectedChapters()) {
-                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
-                    }
-                },
-                onOpenAppendBookPicker = {
-                    focusManager.clearFocus()
-                    showWebReaderPopover = false
-                    showResultsPopup = false
-                    isAssistiveMenuOpen = false
-                    showLiveAppendPickerDialog = true
-                },
-                onClearAppendTarget = {
-                    val hadUnsaved = WdeScraperEngine.hasUnsavedCollectedChapters()
-                    WdeLiveReaderEngine.clearAppendTargetBook()
-                    if (hadUnsaved) {
-                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
-                    }
-                },
-                onSelectPageTurnMode = { mode -> WdeLiveReaderEngine.setPageTurnMode(mode) },
-                onStartPickNextButton = {
-                    resumeDialogAfterPickNext = null
-                    WdeLiveReaderEngine.setPickingNextButton(true)
-                },
-                onCancelPickNextButton = {
-                    WdeLiveReaderEngine.setPickingNextButton(false)
-                    when (resumeDialogAfterPickNext) {
-                        "scan" -> showScanConfigDialog = true
-                        "continue_scan" -> showContinueScanDialog = true
-                    }
-                    resumeDialogAfterPickNext = null
-                },
-                onPickNextButtonCoordinate = { relX, relY ->
-                    WdeScraperEngine.inspectPointForNextTarget(context, relX, relY) { target ->
-                        WdeScraperEngine.saveCustomNextTarget(context, target)
-                        WdeLiveReaderEngine.setPickingNextButton(false)
-                        when (resumeDialogAfterPickNext) {
-                            "scan" -> showScanConfigDialog = true
-                            "continue_scan" -> showContinueScanDialog = true
+            if (isPickingNextButton) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(90f)
+                        .background(Color(0x550F172A))
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val w = size.width.coerceAtLeast(1).toFloat()
+                                val h = size.height.coerceAtLeast(1).toFloat()
+                                val relX = (offset.x / w).coerceIn(0.02f, 0.98f)
+                                val relY = (offset.y / h).coerceIn(0.02f, 0.98f)
+                                WdeScraperEngine.inspectPointForNextTarget(context, relX, relY) { target ->
+                                    WdeScraperEngine.saveCustomNextTarget(context, target)
+                                    isPickingNextButton = false
+                                    when (resumeDialogAfterPickNext) {
+                                        "scan" -> showScanConfigDialog = true
+                                        "continue_scan" -> showContinueScanDialog = true
+                                    }
+                                    resumeDialogAfterPickNext = null
+                                }
+                            }
                         }
-                        resumeDialogAfterPickNext = null
-                    }
-                },
-                onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
-                onOpenStylePopover = {
-                    if (!wdeState.webReaderEnabled) {
-                        WdeScraperEngine.setWebReaderEnabled(
-                            context = context,
-                            enabled = true,
-                            readerPrefs = readerPrefs,
-                            customFonts = customFonts
+                        .testTag("wde_next_button_picker_overlay")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .widthIn(max = 480.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xF51E293B))
+                            .border(1.2.dp, IosBlue, RoundedCornerShape(18.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TouchApp,
+                            contentDescription = null,
+                            tint = Color(0xFF60A5FA),
+                            modifier = Modifier.size(20.dp)
                         )
+                        Text(
+                            text = "Chạm chính xác vào nút Chuyển chương ở cuối trang web để khóa vị trí",
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(IosRed.copy(alpha = 0.24f))
+                                .clickable {
+                                    isPickingNextButton = false
+                                    when (resumeDialogAfterPickNext) {
+                                        "scan" -> showScanConfigDialog = true
+                                        "continue_scan" -> showContinueScanDialog = true
+                                    }
+                                    resumeDialogAfterPickNext = null
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("wde_picker_cancel_button")
+                        ) {
+                            Text(
+                                text = "Hủy",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFF9A9A)
+                            )
+                        }
                     }
-                    showWebReaderPopover = !showWebReaderPopover
-                },
-                onSetControlsVisible = { visible -> WdeLiveReaderEngine.setControlsVisible(visible) },
-                onSetBlackScreenSaver = { enabled -> WdeLiveReaderEngine.setBlackScreenSaver(enabled) },
-                onExitLiveReader = {
-                    val hadUnsaved = WdeScraperEngine.hasUnsavedCollectedChapters()
-                    WdeLiveReaderEngine.exitLiveReader()
-                    if (hadUnsaved) {
-                        promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
-                    }
-                },
-                onToggleOcrDialogVisible = { WdeLiveReaderEngine.toggleOcrDialogVisible() },
-                onRescanCurrentPageOcr = { WdeLiveReaderEngine.rescanCurrentPageOcr(context) },
-                onCancelChapterScan = { WdeLiveReaderEngine.cancelChapterScan() },
-                onReturnToListeningPosition = { WdeLiveReaderEngine.returnToCurrentListeningPosition() },
-                onHideToAppHome = {
-                    WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
-                    WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
-                    WdeLiveReaderEngine.enterHiddenBackgroundListening()
-                    onMinimizeToBackground()
-                },
-                isImmersiveTopEdge = isImmersiveWebReader
-            )
+                }
+            }
 
             // =====================================================================
             // 2h. LỚP PHỦ CHẠM NGOÀI ĐỂ ĐÓNG MENU DỌC & ẨN THANH WEB
@@ -1854,15 +1811,10 @@ fun WdeBrowserScreen(
     val hasCollectedChapters = wdeState.scrapedChapterCount > 0
     val canSaveNow = hasCollectedChapters && !isScanningOrPaused && !isBusyBuilding
     val readerActive = wdeState.webReaderEnabled
-    val liveReaderActive = liveReaderState.isLiveReaderActive
     val scanAccent = if (isScanningOrPaused) IosRed else IosBlue
 
     if (showVirtualHomeButton) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(if (liveReaderState.isCapturingScreenshot) 0f else 1f)
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         AssistiveFloatingButton(
             isControlsVisible = isAssistiveMenuOpen,
             onClick = {
@@ -2001,45 +1953,7 @@ fun WdeBrowserScreen(
                         }
                     )
 
-                    // 5. Nghe web (đổi tên từ Đọc sách)
-                    WdeAssistiveVerticalIconItem(
-                        icon = Icons.Rounded.Headphones,
-                        label = if (liveReaderActive) "Nghe web ✓" else "Nghe web",
-                        contentDescription = "Nghe web trực tiếp WebView (Live Reader + Vision OCR)",
-                        accentColor = if (liveReaderActive) IosGreen else IosBlue,
-                        isDarkDroplet = isDarkAssistive,
-                        dropletInk = assistiveDropletInk,
-                        isSnappedRight = isSnappedRight,
-                        testTagName = "wde_live_reader_button",
-                        onClick = {
-                            focusManager.clearFocus()
-                            isAssistiveMenuOpen = false
-                            showResultsPopup = false
-                            showWebReaderPopover = false
-                            if (!liveReaderActive) {
-                                // Giữ nguyên 1 WebView hiển thị trực tiếp: KHÔNG bật chế độ Đọc web đè lên WebView
-                                if (readerActive) {
-                                    WdeScraperEngine.setWebReaderEnabled(
-                                        context = context,
-                                        enabled = false,
-                                        readerPrefs = readerPrefs,
-                                        customFonts = customFonts
-                                    )
-                                }
-                                WdeLiveReaderEngine.setLiveReaderActive(true)
-                            } else if (!liveReaderState.areControlsVisible) {
-                                WdeLiveReaderEngine.setControlsVisible(true)
-                            } else {
-                                val hadUnsaved = WdeScraperEngine.hasUnsavedCollectedChapters()
-                                WdeLiveReaderEngine.exitLiveReader()
-                                if (hadUnsaved) {
-                                    promptSaveLiveCollectedIfAny(closeWdeOnDefer = false)
-                                }
-                            }
-                        }
-                    )
-
-                    // 6. Thoát WDE
+                    // 5. Thoát WDE
                     WdeAssistiveVerticalIconItem(
                         icon = Icons.Rounded.Close,
                         label = "Thoát",
@@ -2056,13 +1970,6 @@ fun WdeBrowserScreen(
         )
         }
     }
-
-    // Chế độ "Màn hình đen tiết kiệm pin" (#000000 OLED) phủ toàn màn hình
-    WdeBlackBatterySaverOverlay(
-        liveState = liveReaderState,
-        onTogglePlayPause = { WdeLiveReaderEngine.togglePlayPauseSpeaking(context) },
-        onUnlock = { WdeLiveReaderEngine.setBlackScreenSaver(false) }
-    )
     }
 
     // =========================================================================
@@ -2080,7 +1987,7 @@ fun WdeBrowserScreen(
             onStartPickNextButton = {
                 resumeDialogAfterPickNext = "scan"
                 showScanConfigDialog = false
-                WdeLiveReaderEngine.setPickingNextButton(true)
+                isPickingNextButton = true
             },
             onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
             onPureHtmlBookImported = {
@@ -2127,7 +2034,7 @@ fun WdeBrowserScreen(
             onStartPickNextButton = {
                 resumeDialogAfterPickNext = "continue_scan"
                 showContinueScanDialog = false
-                WdeLiveReaderEngine.setPickingNextButton(true)
+                isPickingNextButton = true
             },
             onClearSavedNextTarget = { WdeScraperEngine.clearCustomNextTarget(context) },
             onPureHtmlBookImported = {
@@ -2150,26 +2057,6 @@ fun WdeBrowserScreen(
                     onMinimizeToBackground()
                 }
             }
-        )
-    }
-
-    // =========================================================================
-    // 3c. LIVE READER "GOM TIẾP" BOOK PICKER DIALOG (Chọn file EPUB để lưu tiếp khi nghe đọc OCR)
-    // =========================================================================
-    if (showLiveAppendPickerDialog) {
-        WdeLiveReaderAppendBookPickerDialog(
-            recentWebBooks = recentWebBooks,
-            otherEpubBooks = otherEpubBooks,
-            onSelectBook = { book ->
-                showLiveAppendPickerDialog = false
-                WdeLiveReaderEngine.selectAppendTargetBook(
-                    context = context,
-                    bookId = book.id,
-                    bookTitle = book.title,
-                    existingChapterCount = book.chapterCount
-                )
-            },
-            onDismiss = { showLiveAppendPickerDialog = false }
         )
     }
 
@@ -2201,36 +2088,27 @@ fun WdeBrowserScreen(
     }
 
     // =========================================================================
-    // 5. EXIT / LIVE READER CHECKPOINT PROMPT ("Tiếp tục" / "Lưu" / "Để sau")
+    // 5. EXIT CHECKPOINT PROMPT ("Tiếp tục" / "Lưu" / "Để sau")
     // =========================================================================
     val exitCheckpoint = exitCheckpointPrompt
     if (exitCheckpoint != null) {
         WdeCheckpointRecoveryDialog(
             checkpoint = exitCheckpoint,
             onResumeScan = {
-                val fromLiveReader = exitPromptTriggeredByLiveReader
                 exitCheckpointPrompt = null
-                exitPromptTriggeredByLiveReader = false
-                if (fromLiveReader) {
-                    WdeLiveReaderEngine.setLiveReaderActive(true)
-                    WdeLiveReaderEngine.startSpeaking(context)
-                } else {
-                    ensureNotificationPermission()
-                    WdeScraperEngine.resumeFromCheckpoint(context)
-                    if (exitCheckpoint.config.runInBackground) {
-                        onMinimizeToBackground()
-                    }
+                ensureNotificationPermission()
+                WdeScraperEngine.resumeFromCheckpoint(context)
+                if (exitCheckpoint.config.runInBackground) {
+                    onMinimizeToBackground()
                 }
             },
             onSaveNow = {
                 exitCheckpointPrompt = null
-                exitPromptTriggeredByLiveReader = false
                 WdeScraperEngine.openSaveDialogFromCheckpoint(context)
             },
             onDeferForLater = {
                 val shouldClose = exitPromptShouldCloseWde
                 exitCheckpointPrompt = null
-                exitPromptTriggeredByLiveReader = false
                 if (shouldClose) {
                     onCloseBrowser()
                 }
@@ -2238,7 +2116,6 @@ fun WdeBrowserScreen(
             onDiscardCheckpoint = {
                 val shouldClose = exitPromptShouldCloseWde
                 exitCheckpointPrompt = null
-                exitPromptTriggeredByLiveReader = false
                 WdeScraperEngine.discardPendingCheckpoint(context)
                 if (shouldClose) {
                     onCloseBrowser()
@@ -2246,7 +2123,6 @@ fun WdeBrowserScreen(
             },
             onDismiss = {
                 exitCheckpointPrompt = null
-                exitPromptTriggeredByLiveReader = false
             }
         )
     }

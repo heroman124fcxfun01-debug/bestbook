@@ -114,7 +114,8 @@ internal object WdeSwipeOcrCollector {
                     webView = webView,
                     resolveActivity = resolveActivity,
                     onCapturingScreenshotChanged = onCapturingScreenshotChanged,
-                    retryMlKitIfEmpty = (step == 0)
+                    retryMlKitIfEmpty = (step == 0),
+                    isFirstPageOfChapter = (step == 0)
                 ) ?: break
 
                 if (isCancelled() || !coroutineContext.isActive) return null
@@ -238,7 +239,8 @@ internal object WdeSwipeOcrCollector {
             webView = webView,
             resolveActivity = resolveActivity,
             onCapturingScreenshotChanged = onCapturingScreenshotChanged,
-            retryMlKitIfEmpty = true
+            retryMlKitIfEmpty = true,
+            isFirstPageOfChapter = true
         ) ?: return null
 
         val page = WdeSwipeCapturePage(
@@ -303,7 +305,8 @@ internal object WdeSwipeOcrCollector {
                     webView = webView,
                     resolveActivity = resolveActivity,
                     onCapturingScreenshotChanged = onCapturingScreenshotChanged,
-                    retryMlKitIfEmpty = (step == 0)
+                    retryMlKitIfEmpty = (step == 0),
+                    isFirstPageOfChapter = (step == 0)
                 ) ?: break
 
                 if (isCancelled() || !coroutineContext.isActive) return null
@@ -616,7 +619,8 @@ internal object WdeSwipeOcrCollector {
         webView: WebView,
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit,
-        retryMlKitIfEmpty: Boolean = false
+        retryMlKitIfEmpty: Boolean = false,
+        isFirstPageOfChapter: Boolean = false
     ): SwipeFrameSnapshot? {
         val isAttached = withContext(Dispatchers.Main) { webView.isAttachedToWindow && webView.width >= 64 && webView.height >= 64 }
         val fallbackVpW = withContext(Dispatchers.Main) { webView.width.coerceAtLeast(360).toFloat() }
@@ -672,6 +676,14 @@ internal object WdeSwipeOcrCollector {
         if (rawBmp == null && blocks.isEmpty()) {
             return null
         }
+
+        if (isFirstPageOfChapter) {
+            WdeOcrBlockNormalizer.logRawFirstPageBlocks(TAG, blocks, usedDomFallback)
+        }
+        blocks = WdeOcrBlockNormalizer.normalizeOcrBlocks(
+            blocks = blocks,
+            isFirstPageOfChapter = isFirstPageOfChapter
+        )
 
         return SwipeFrameSnapshot(
             readingRect = WdeOcrRect(0f, 0f, rawW, rawH),

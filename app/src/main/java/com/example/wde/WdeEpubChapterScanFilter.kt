@@ -177,6 +177,7 @@ object WdeEpubChapterScanFilter {
                         val nextBlk = belowOrAtTitle.getOrNull(newAnchorIdx + 1)
                         val verticalGap = if (nextBlk != null) nextBlk.rect.top - titleBlk.rect.bottom else Float.MAX_VALUE
                         val shouldMergeSubtitle = nextBlk != null &&
+                            WdeOcrBlockNormalizer.isBareChapterHeading(titleBlk.text) &&
                             verticalGap >= -titleHeight * 0.25f &&
                             verticalGap <= 1.2f * titleHeight &&
                             !CHAPTER_ANCHOR_REGEX.matches(nextBlk.text) &&
@@ -669,6 +670,7 @@ object WdeEpubChapterScanFilter {
         val nextBlk = belowOrAtTitle.getOrNull(newAnchorIdx + 1)
         val verticalGap = if (nextBlk != null) nextBlk.rect.top - titleBlk.rect.bottom else Float.MAX_VALUE
         val shouldMergeSubtitle = nextBlk != null &&
+            WdeOcrBlockNormalizer.isBareChapterHeading(titleBlk.text) &&
             verticalGap >= -titleHeight * 0.25f &&
             verticalGap <= 1.2f * titleHeight &&
             !CHAPTER_ANCHOR_REGEX.matches(nextBlk.text) &&

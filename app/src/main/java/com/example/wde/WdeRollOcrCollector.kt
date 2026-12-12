@@ -170,7 +170,8 @@ internal object WdeRollOcrCollector {
                     webView = webView,
                     resolveActivity = resolveActivity,
                     onCapturingScreenshotChanged = onCapturingScreenshotChanged,
-                    retryMlKitIfEmpty = (stepIdx == 0)
+                    retryMlKitIfEmpty = (stepIdx == 0),
+                    isFirstPageOfChapter = (stepIdx == 0)
                 ) ?: break
 
                 if (isCancelled() || !coroutineContext.isActive) return null
@@ -240,8 +241,14 @@ internal object WdeRollOcrCollector {
                     viewportHeightPx = lastStep.viewportHeight
                 )
                 if (emergencyBlocks.isNotEmpty()) {
+                    WdeOcrBlockNormalizer.logRawFirstPageBlocks(TAG, emergencyBlocks, usedDomFallback = true)
                     anyDomFallbackUsed = true
-                    steps[steps.lastIndex] = lastStep.copy(blocks = emergencyBlocks)
+                    steps[steps.lastIndex] = lastStep.copy(
+                        blocks = WdeOcrBlockNormalizer.normalizeOcrBlocks(
+                            blocks = emergencyBlocks,
+                            isFirstPageOfChapter = true
+                        )
+                    )
                 }
             }
 
@@ -393,7 +400,8 @@ internal object WdeRollOcrCollector {
         webView: WebView,
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit,
-        retryMlKitIfEmpty: Boolean = false
+        retryMlKitIfEmpty: Boolean = false,
+        isFirstPageOfChapter: Boolean = false
     ): FrameSnapshot? {
         val metrics = WdePageTurnController.readVerticalScrollMetrics(webView)
         val isAttached = withContext(Dispatchers.Main) { webView.isAttachedToWindow && webView.width >= 64 && webView.height >= 64 }
@@ -450,6 +458,14 @@ internal object WdeRollOcrCollector {
         if (rawBmp == null && blocks.isEmpty()) {
             return null
         }
+
+        if (isFirstPageOfChapter) {
+            WdeOcrBlockNormalizer.logRawFirstPageBlocks(TAG, blocks, usedDomFallback)
+        }
+        blocks = WdeOcrBlockNormalizer.normalizeOcrBlocks(
+            blocks = blocks,
+            isFirstPageOfChapter = isFirstPageOfChapter
+        )
 
         return FrameSnapshot(
             scrollY = metrics.scrollY,

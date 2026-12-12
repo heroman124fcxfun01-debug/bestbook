@@ -3622,77 +3622,86 @@ object WdeScraperEngine {
                 }
             }
 
-            /** Dấu nhận biết nội dung đang hiển thị, để biết bấm nút xong trang có thật sự đổi không. */
-            suspend fun pageSignature(): String = withContext(Dispatchers.Main) {
-                WdePageTurnController.evaluateJsSuspend(
+            /** Địa chỉ và các dòng chữ dài đang có trên trang, để biết bấm nút xong trang có đổi thật không. */
+            suspend fun pageSnapshot(): Pair<String, Set<String>> = withContext(Dispatchers.Main) {
+                val raw = WdePageTurnController.evaluateJsSuspend(
                     wv,
                     "(function(){var t=document.body?document.body.innerText:'';" +
-                        "return location.href+'|'+t.length+'|'+t.substring(0,1500)})()"
-                ).orEmpty()
+                        "var l=t.split('\\n').map(function(x){return x.trim()}).filter(function(x){return x.length>40}).slice(0,80);" +
+                        "return JSON.stringify({u:location.href.split('#')[0],l:l})})()"
+                )
+                val obj = parseJsonObject(raw.orEmpty())
+                val lines = HashSet<String>()
+                obj?.optJSONArray("l")?.let { arr -> for (i in 0 until arr.length()) lines.add(arr.optString(i)) }
+                obj?.optString("u").orEmpty() to lines
             }
 
-            suspend fun pageChangedSince(signature: String, scrollY: Int): Boolean {
+            /** Đổi trang = đổi địa chỉ, hoặc quá nửa nội dung cũ không còn (quảng cáo/bộ đếm đổi không tính). */
+            suspend fun pageChangedSince(before: Pair<String, Set<String>>): Boolean {
                 repeat(8) {
-                    delay(450L)
+                    delay(400L)
                     if (isPageCurrentlyLoading) return true
-                    if (pageSignature() != signature) return true
-                    if (WdePageTurnController.readVerticalScrollMetrics(wv).scrollY < scrollY - 200) return true
+                    val now = pageSnapshot()
+                    if (now.first.isNotBlank() && before.first.isNotBlank() && now.first != before.first) return true
+                    if (before.second.isNotEmpty() && now.second.isNotEmpty() &&
+                        before.second.count { line -> line in now.second } * 2 < before.second.size
+                    ) return true
                 }
                 return false
             }
 
-            /** Trả về false khi ở kiểu cuộn mà không tìm được cách sang chương. */
+            /**
+             * Kiểu cuộn: bấm thẳng nút "Chương sau" trong trang (không cần cuộn ngược tới chỗ OCR thấy nút),
+             * chỉ khi trang không đổi mới thử bấm theo toạ độ. Trả về false nếu không sang được chương.
+             */
+            suspend fun advanceVertical(trigger: NextChapterTrigger, hostKey: String): Boolean {
+                val before = pageSnapshot()
+                val result = WdePageTurnController.performPageTurn(
+                    webView = wv,
+                    mode = liveTurnMode,
+                    customTarget = customNextTargetsByHost[hostKey]
+                )
+                var changed = result != "NOT_FOUND" && pageChangedSince(before)
+                if (!changed && trigger is NextChapterTrigger.ClickPoint) {
+                    WdePageTurnController.scrollVerticalToY(wv, trigger.bottomScrollY, smooth = false)
+                    delay(220L)
+                    changed = WdePageTurnController.dispatchTapAtRelativeCoord(wv, trigger.relX, trigger.relY) &&
+                        pageChangedSince(before)
+                }
+                if (!changed) return false
+                delay(380L)
+                if (isPageCurrentlyLoading) {
+                    waitForPageSettled(maxWaitMs = 9_000L)
+                }
+                // Trang đổi tại chỗ có thể vẫn nằm ở đáy -> về đầu chương trước khi quét
+                WdePageTurnController.scrollVerticalToY(wv, 0, smooth = false)
+                delay(WdeWebPageCaptureHelper.PAGE_SETTLE_DELAY_MS)
+                waitAfterTurnUntilStatic()
+                return true
+            }
+
+            /** Trả về false khi ở kiểu cuộn mà không sang được chương. */
             suspend fun advanceToNextUnit(trigger: NextChapterTrigger, hostKey: String): Boolean {
-                var turned = true
-                when (trigger) {
-                    is NextChapterTrigger.AlreadyAtNextBoundary -> {
-                        // WebView đã đứng đúng trang đầu của chương N+1 -> chờ khung hình ổn định, không vuốt thêm
-                        waitAfterTurnUntilStatic()
-                        return true
-                    }
-                    is NextChapterTrigger.ClickPoint -> {
-                        val vertical = liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
-                        if (vertical) {
-                            WdePageTurnController.scrollVerticalToY(wv, trigger.bottomScrollY, smooth = false)
-                            delay(220L)
-                        }
-                        val signature = if (vertical) pageSignature() else ""
-                        val scrollY = if (vertical) WdePageTurnController.readVerticalScrollMetrics(wv).scrollY else 0
-                        val tapped = WdePageTurnController.dispatchTapAtRelativeCoord(
-                            webView = wv,
-                            relX = trigger.relX,
-                            relY = trigger.relY
-                        )
-                        // Bấm theo toạ độ mà trang không đổi -> tìm nút "Chương sau" trong trang
-                        if (!tapped || (vertical && !pageChangedSince(signature, scrollY))) {
-                            val result = WdePageTurnController.performPageTurn(
-                                webView = wv,
-                                mode = liveTurnMode,
-                                customTarget = customNextTargetsByHost[hostKey]
-                            )
-                            if (vertical && result == "NOT_FOUND") turned = false
-                        }
-                    }
-                    is NextChapterTrigger.HorizontalSwipe -> {
-                        val vertical = liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
-                        val signature = if (vertical) pageSignature() else ""
-                        val result = WdePageTurnController.performPageTurn(
-                            webView = wv,
-                            mode = liveTurnMode,
-                            customTarget = customNextTargetsByHost[hostKey]
-                        )
-                        if (vertical && result == "NOT_FOUND" && pageSignature() == signature) turned = false
-                    }
+                if (trigger is NextChapterTrigger.AlreadyAtNextBoundary) {
+                    // WebView đã đứng đúng trang đầu của chương N+1 -> chờ khung hình ổn định, không vuốt thêm
+                    waitAfterTurnUntilStatic()
+                    return true
                 }
                 if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
-                    delay(380L)
-                    if (isPageCurrentlyLoading) {
-                        waitForPageSettled(maxWaitMs = 9_000L)
-                    }
+                    return advanceVertical(trigger, hostKey)
+                }
+                val tapped = trigger is NextChapterTrigger.ClickPoint &&
+                    WdePageTurnController.dispatchTapAtRelativeCoord(wv, trigger.relX, trigger.relY)
+                if (!tapped) {
+                    WdePageTurnController.performPageTurn(
+                        webView = wv,
+                        mode = liveTurnMode,
+                        customTarget = customNextTargetsByHost[hostKey]
+                    )
                 }
                 delay(WdeWebPageCaptureHelper.PAGE_SETTLE_DELAY_MS)
                 waitAfterTurnUntilStatic()
-                return turned
+                return true
             }
 
             try {
@@ -3772,7 +3781,13 @@ object WdeScraperEngine {
                         )
                         val waitStartMs = SystemClock.elapsedRealtime()
 
-                        for (step in retryPlan) {
+                        // Kiểu cuộn quét lại cả chương rất lâu -> chỉ chờ rồi quét lại 1 lần
+                        val attempts = if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                            retryPlan.take(1)
+                        } else {
+                            retryPlan
+                        }
+                        for (step in attempts) {
                             _state.update {
                                 it.copy(
                                     statusMessage = if (step.shouldReTurn && !isPageCurrentlyLoading) {

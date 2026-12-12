@@ -245,7 +245,7 @@ fun FloatingWdeStatusBanner(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Dừng",
+                            text = "Lưu",
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
@@ -413,7 +413,7 @@ fun FloatingWdeStatusBanner(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Dừng",
+                        text = "Tạm dừng",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,

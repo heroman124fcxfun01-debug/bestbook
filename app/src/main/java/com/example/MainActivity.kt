@@ -809,6 +809,7 @@ private fun EpubCleanNavHost(
                     FrameLayout(ctx).also { frame ->
                         frame.isClickable = false
                         frame.isFocusable = false
+                        frame.tag = com.example.wde.WDE_HIDDEN_HOST_TAG
                         hiddenHost = frame
                         WdeScraperEngine.attachWebView(ctx, frame)
                     }

@@ -658,7 +658,7 @@ object WdePageTurnController {
         webView: WebView,
         stepFraction: Float = 0.78f
     ): WdeVerticalScrollMetrics = withContext(Dispatchers.Main) {
-        val clamped = stepFraction.coerceIn(0.65f, 0.82f)
+        val clamped = stepFraction.coerceIn(0.65f, 0.86f)
         val script = """
             (function() {
                 $RESOLVE_VERTICAL_SCROLL_HOST_JS

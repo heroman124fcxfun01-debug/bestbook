@@ -23,6 +23,7 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -762,7 +763,10 @@ internal object WdeSwipeOcrCollector {
         }
 
         return try {
-            runMlKitOcrBlocks(ocrBmp, inverseScale = if (scale > 0f) 1f / scale else 1f)
+            // Không huỷ giữa chừng: thu hồi ảnh khi ML Kit còn đang đọc sẽ làm văng app lúc bấm Tạm dừng
+            withContext(NonCancellable) {
+                runMlKitOcrBlocks(ocrBmp, inverseScale = if (scale > 0f) 1f / scale else 1f)
+            }
         } finally {
             if (!ocrBmp.isRecycled) ocrBmp.recycle()
         }
@@ -794,6 +798,10 @@ internal object WdeSwipeOcrCollector {
     ): Bitmap? = withContext(Dispatchers.Main) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@withContext null
         if (!webView.isAttachedToWindow || webView.width < 64 || webView.height < 64) return@withContext null
+        // Khung chạy ẩn trong suốt: chụp cửa sổ sẽ dính chữ của app -> để vẽ thẳng từ WebView
+        if (generateSequence(webView.parent) { it.parent }.any { (it as? android.view.View)?.tag == WDE_HIDDEN_HOST_TAG }) {
+            return@withContext null
+        }
         val activity = resolveActivity(webView) ?: return@withContext null
         val window = activity.window ?: return@withContext null
         val decor = window.decorView

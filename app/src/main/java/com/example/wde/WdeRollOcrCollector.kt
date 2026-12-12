@@ -22,6 +22,7 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -31,6 +32,9 @@ import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/** Đánh dấu khung WebView trong suốt dùng khi quét ẩn. */
+const val WDE_HIDDEN_HOST_TAG = "wde_hidden_host"
 
 /**
  * Bộ quét OCR trọn chương theo chế độ cuộn xuống (Roll) trên ĐÚNG 1 WebView trực tiếp:
@@ -45,11 +49,11 @@ internal object WdeRollOcrCollector {
     private const val TAG = "WdeRollOcrCollector"
     private const val MAX_OCR_WIDTH_PX = 1280
     private const val OCR_TIMEOUT_MS = 6_000L
-    private const val STEP_SCROLL_FRACTION = 0.78f // gối đầu 22% (trong khoảng 20–25%)
+    private const val STEP_SCROLL_FRACTION = 0.85f // gối đầu 15%
     private const val MAX_ROLL_STEPS = 160
     private const val MAX_CHAPTER_SCAN_MS = 180_000L
     private const val MAX_UNCHANGED_STEPS = 6
-    private const val SCROLL_SETTLE_MS = 260L
+    private const val SCROLL_SETTLE_MS = 180L
     private const val CONFIRM_BOTTOM_SETTLE_MS = 320L
 
     @Volatile
@@ -458,11 +462,11 @@ internal object WdeRollOcrCollector {
         }
     }
 
-    /** Đợi tối đa ~2,7 giây xem trang có nối thêm nội dung ở đáy không. */
+    /** Đợi tối đa ~1 giây xem trang có nối thêm nội dung ở đáy không. */
     private suspend fun waitForMoreContent(webView: WebView, oldHeight: Int, isCancelled: () -> Boolean): Boolean {
-        repeat(6) {
+        repeat(3) {
             if (isCancelled()) return false
-            delay(450L)
+            delay(350L)
             if (WdePageTurnController.readVerticalScrollMetrics(webView).scrollHeight > oldHeight + 4) return true
         }
         return false
@@ -567,7 +571,10 @@ internal object WdeRollOcrCollector {
         }
 
         return try {
-            runMlKitOcrBlocks(ocrBmp, inverseScale = if (scale > 0f) 1f / scale else 1f)
+            // Không huỷ giữa chừng: thu hồi ảnh khi ML Kit còn đang đọc sẽ làm văng app lúc bấm Tạm dừng
+            withContext(NonCancellable) {
+                runMlKitOcrBlocks(ocrBmp, inverseScale = if (scale > 0f) 1f / scale else 1f)
+            }
         } finally {
             if (!ocrBmp.isRecycled) ocrBmp.recycle()
         }
@@ -599,6 +606,10 @@ internal object WdeRollOcrCollector {
     ): Bitmap? = withContext(Dispatchers.Main) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@withContext null
         if (!webView.isAttachedToWindow || webView.width < 64 || webView.height < 64) return@withContext null
+        // Khung chạy ẩn trong suốt: chụp cửa sổ sẽ dính chữ của app -> để vẽ thẳng từ WebView
+        if (generateSequence(webView.parent) { it.parent }.any { (it as? android.view.View)?.tag == WDE_HIDDEN_HOST_TAG }) {
+            return@withContext null
+        }
         val activity = resolveActivity(webView) ?: return@withContext null
         val window = activity.window ?: return@withContext null
         val decor = window.decorView

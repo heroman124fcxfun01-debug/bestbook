@@ -551,6 +551,9 @@ fun WdeBrowserScreen(
                         frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
                         frame.onOutsideTap = { currentOnOutsideTap() }
                         frame.onUserManualScroll = { WdeLiveReaderEngine.onUserManualWebViewScroll() }
+                        frame.onUserManualHorizontalSwipe = { delta ->
+                            WdeLiveReaderEngine.onUserManualWebViewHorizontalSwipe(delta)
+                        }
                         hostContainer = frame
                         WdeScraperEngine.attachWebView(ctx, frame)
                     }
@@ -559,6 +562,9 @@ fun WdeBrowserScreen(
                     frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
                     frame.onOutsideTap = { currentOnOutsideTap() }
                     frame.onUserManualScroll = { WdeLiveReaderEngine.onUserManualWebViewScroll() }
+                    frame.onUserManualHorizontalSwipe = { delta ->
+                        WdeLiveReaderEngine.onUserManualWebViewHorizontalSwipe(delta)
+                    }
                     if (hostContainer !== frame) {
                         hostContainer = frame
                     }
@@ -2245,6 +2251,7 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     var shouldDismissOnTap: Boolean = false
     var onOutsideTap: (() -> Unit)? = null
     var onUserManualScroll: (() -> Unit)? = null
+    var onUserManualHorizontalSwipe: ((deltaDirection: Int) -> Unit)? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -2252,24 +2259,34 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     private var downTime = 0L
     private var moved = false
     private var multiTouch = false
-    private var scrollDownY = 0f
-    private var reportedScrollForGesture = false
+    private var gestureDownX = 0f
+    private var gestureDownY = 0f
+    private var reportedGestureForTouch = false
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        // Theo dõi thao tác tay người dùng kéo dọc WebView để nhường tay khi đang nghe chế độ Roll
+        // Theo dõi thao tác tay người dùng kéo dọc (Roll) hoặc vuốt ngang (Swipe) để nhường tay khi đang nghe
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                scrollDownY = ev.y
-                reportedScrollForGesture = false
+                gestureDownX = ev.x
+                gestureDownY = ev.y
+                reportedGestureForTouch = false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!reportedScrollForGesture && kotlin.math.abs(ev.y - scrollDownY) > touchSlop) {
-                    reportedScrollForGesture = true
-                    onUserManualScroll?.invoke()
+                if (!reportedGestureForTouch) {
+                    val dx = ev.x - gestureDownX
+                    val dy = ev.y - gestureDownY
+                    if (kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                        reportedGestureForTouch = true
+                        // Vuốt phải -> trái (dx < 0) tương ứng sang trang kế (+1); trái -> phải (dx > 0) lùi trang (-1)
+                        onUserManualHorizontalSwipe?.invoke(if (dx < 0f) 1 else -1)
+                    } else if (kotlin.math.abs(dy) > touchSlop) {
+                        reportedGestureForTouch = true
+                        onUserManualScroll?.invoke()
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                reportedScrollForGesture = false
+                reportedGestureForTouch = false
             }
         }
 

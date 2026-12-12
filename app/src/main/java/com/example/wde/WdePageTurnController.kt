@@ -270,6 +270,157 @@ object WdePageTurnController {
     }
 
     /**
+     * Vuốt ngang ngược từ trái sang phải (`28% -> 72%` tại `55%` chiều cao trong `300ms`)
+     * để lùi lại trang trước (khi chạm mốc chương N+1 hoặc đưa WebView về đúng `sourcePageIndex`).
+     */
+    suspend fun dispatchReverseHorizontalSwipe(
+        webView: WebView
+    ) = withContext(Dispatchers.Main) {
+        val w = webView.width
+        val h = webView.height
+        if (w < 80 || h < 80 || !webView.isAttachedToWindow) {
+            runCatching {
+                val now = SystemClock.uptimeMillis()
+                webView.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, 0))
+                delay(35L)
+                webView.dispatchKeyEvent(KeyEvent(now, now + 35L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT, 0))
+            }
+            delay(280L)
+            return@withContext
+        }
+
+        val safePlan = computeSafeSwipePlan(webView)
+        val density = webView.resources?.displayMetrics?.density?.coerceAtLeast(1f) ?: 1f
+        val minDragPx = (160f * density).coerceAtMost(w * 0.64f)
+
+        var startX = (w * safePlan.endRelX).coerceIn(w * 0.16f, w * 0.80f)
+        var endX = (w * safePlan.startRelX).coerceIn(w * 0.20f, w * 0.84f)
+        if (endX - startX < minDragPx) {
+            endX = startX + minDragPx
+            if (endX > w * 0.84f) {
+                endX = w * 0.84f
+                startX = (endX - minDragPx).coerceAtLeast(w * 0.16f)
+            }
+        }
+        val baseY = (h * safePlan.relY).coerceIn(h * 0.20f, h * 0.80f)
+
+        val steps = 8
+        val stepDelayMs = 34L
+
+        val pointerProps = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        )
+        val pointerCoords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                x = startX
+                y = baseY
+                pressure = 0.8f
+                size = 0.2f
+            }
+        )
+
+        val downTime = SystemClock.uptimeMillis()
+        var finishedUp = false
+        val downEv = MotionEvent.obtain(
+            downTime,
+            downTime,
+            MotionEvent.ACTION_DOWN,
+            1,
+            pointerProps,
+            pointerCoords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0
+        )
+        webView.dispatchTouchEvent(downEv)
+        downEv.recycle()
+
+        try {
+            for (s in 1..steps) {
+                delay(stepDelayMs)
+                val t = s / steps.toFloat()
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                pointerCoords[0].x = startX + (endX - startX) * eased
+                pointerCoords[0].y = baseY + sin(t * Math.PI).toFloat() * 2.5f
+                pointerCoords[0].pressure = 0.75f
+                val moveEv = MotionEvent.obtain(
+                    downTime,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_MOVE,
+                    1,
+                    pointerProps,
+                    pointerCoords,
+                    0,
+                    0,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    InputDevice.SOURCE_TOUCHSCREEN,
+                    0
+                )
+                webView.dispatchTouchEvent(moveEv)
+                moveEv.recycle()
+            }
+
+            delay(28L)
+            pointerCoords[0].x = endX
+            pointerCoords[0].y = baseY
+            pointerCoords[0].pressure = 0f
+            val upEv = MotionEvent.obtain(
+                downTime,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP,
+                1,
+                pointerProps,
+                pointerCoords,
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
+            webView.dispatchTouchEvent(upEv)
+            upEv.recycle()
+            finishedUp = true
+        } finally {
+            if (!finishedUp) {
+                runCatching {
+                    val cancelEv = MotionEvent.obtain(
+                        downTime,
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_CANCEL,
+                        1,
+                        pointerProps,
+                        pointerCoords,
+                        0,
+                        0,
+                        1f,
+                        1f,
+                        0,
+                        0,
+                        InputDevice.SOURCE_TOUCHSCREEN,
+                        0
+                    )
+                    webView.dispatchTouchEvent(cancelEv)
+                    cancelEv.recycle()
+                }
+            }
+        }
+    }
+
+    /**
      * Ưu tiên phím mũi tên phải (Zero-Touch ArrowRight):
      * - Chỉ gửi sự kiện bàn phím `ArrowRight` vào `window`, `document` và bên trong `<iframe>` đang hiển thị
      *   mà KHÔNG chạm vào màn hình (không bao giờ đụng nhầm icon hay thanh công cụ).

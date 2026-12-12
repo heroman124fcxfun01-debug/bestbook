@@ -780,24 +780,24 @@ fun WdeLiveReaderOverlay(
         }
 
         // =====================================================================
-        // 3. THANH PHỤ ĐỀ & TIẾN ĐỘ CHƯƠNG GỌN DƯỚI ĐÁY
-        //    - Chế độ Roll (VERTICAL_SCROLL_NEXT): luôn hiện gọn 1 dòng phụ đề + tên chương + i+1/total
-        //    - Chế độ Vuốt ngang: giữ nguyên hành vi hiện khi mở thanh điều khiển
+        // 3. THANH PHỤ ĐỀ & TIẾN ĐỘ CHƯƠNG GỌN DƯỚI ĐÁY (CẢ CHẾ ĐỘ CUỘN DỌC ROLL & VUỐT NGANG)
+        //    Luôn hiện gọn tên chương + i+1/total + 1 dòng phụ đề câu đang phát
         // =====================================================================
-        val isRollModeActive = liveState.pageTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+        val isChapterModeActive = liveState.pageTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT ||
+            liveState.pageTurnMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE
         val showBottomSubtitleBar = liveState.isLiveReaderActive &&
             liveState.isSpeaking &&
             !liveState.isScanningChapter &&
             !liveState.isOcrDialogVisible &&
             !liveState.isBlackScreenSaver &&
             !liveState.isPickingNextButton &&
-            (isRollModeActive || liveState.areControlsVisible) &&
+            (isChapterModeActive || liveState.areControlsVisible) &&
             (liveState.currentSubtitle.isNotBlank() || liveState.isOcrBusy || liveState.isWaitingNextChapter)
 
-        // Nút nhỏ "Về đoạn đang nghe" khi người dùng tự kéo WebView trong lúc TTS vẫn chạy
+        // Nút nhỏ "Về đoạn đang nghe" khi người dùng tự kéo/vuốt xem lại WebView trong lúc TTS vẫn chạy
         AnimatedVisibility(
             visible = liveState.isLiveReaderActive &&
-                isRollModeActive &&
+                isChapterModeActive &&
                 liveState.isSpeaking &&
                 liveState.isUserManuallyScrolled &&
                 !liveState.isScanningChapter &&
@@ -863,7 +863,7 @@ fun WdeLiveReaderOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (isRollModeActive) {
+                    if (isChapterModeActive) {
                         val chapLabel = liveState.currentChapterTitle.ifBlank {
                             "Chương ${liveState.currentReadingPageNumber.coerceAtLeast(1)}"
                         }
@@ -1001,16 +1001,16 @@ fun WdeLiveReaderOverlay(
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color.White,
-                    maxLines = if (isRollModeActive) 1 else 3,
+                    maxLines = if (isChapterModeActive) 1 else 3,
                     overflow = TextOverflow.Ellipsis,
-                    softWrap = !isRollModeActive
+                    softWrap = !isChapterModeActive
                 )
             }
         }
 
         // =====================================================================
-        // 3a-bis. TẤM CHẮN CHẠM TRONG SUỐT KHI ĐANG QUÉT TRỌN CHƯƠNG (ROLL OCR)
-        //         Chặn mọi chạm xuống WebView trong lúc cuộn tự động + nhãn "Đang quét chương…" + nút "Hủy"
+        // 3a-bis. TẤM CHẮN CHẠM TRONG SUỐT KHI ĐANG QUÉT TRỌN CHƯƠNG (ROLL & VUỐT NGANG)
+        //         Lớp chắn phủ WebView (zIndex 25) + nhãn "Đang quét chương…" & nút "Hủy" nằm PHÍA TRÊN lớp chắn (zIndex 26)
         // =====================================================================
         if (liveState.isScanningChapter && !liveState.isBlackScreenSaver && !liveState.isPickingNextButton) {
             Box(
@@ -1026,13 +1026,18 @@ fun WdeLiveReaderOverlay(
                             }
                         }
                     }
-                    .testTag("wde_roll_chapter_scan_touch_shield"),
-                contentAlignment = Alignment.TopCenter
+                    .testTag("wde_roll_chapter_scan_touch_shield")
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(26f)
+                    .then(if (isImmersiveTopEdge) Modifier.statusBarsPadding() else Modifier)
+                    .padding(top = 14.dp, start = 16.dp, end = 16.dp)
             ) {
                 Row(
                     modifier = Modifier
-                        .then(if (isImmersiveTopEdge) Modifier.statusBarsPadding() else Modifier)
-                        .padding(top = 14.dp, start = 16.dp, end = 16.dp)
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xEB151922))
                         .border(1.2.dp, IosBlue.copy(alpha = 0.70f), RoundedCornerShape(50))

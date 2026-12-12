@@ -238,6 +238,24 @@ object WdeLiveReaderEngine {
     @Volatile
     private var programmaticScrollGuardUntilMs: Long = 0L
 
+    // Trạng thái riêng (tách biệt hoàn toàn với chế độ Roll) cho chế độ Vuốt ngang sang chương sau
+    private val swipeTransitionGuard = WdeChapterTransitionGuard()
+    private val spokenSwipeChapterKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val swipeHeaderCutCache = WdeSwipeHeaderCutCache()
+    private val swipePageNavMutex = Mutex()
+    @Volatile
+    private var swipeTransitionJob: Job? = null
+    @Volatile
+    private var swipeAutoFlipJob: Job? = null
+    @Volatile
+    private var activeSwipeChapterUrl: String = ""
+    @Volatile
+    private var currentSwipeWebViewPageIndex: Int = 0
+    @Volatile
+    private var currentSwipeSentencePageIndex: Int = 0
+    @Volatile
+    private var programmaticSwipeGuardUntilMs: Long = 0L
+
     private data class VieNeuPagePlaybackResult(
         val totalWrittenFrames: Long,
         val spokenPhraseCount: Int
@@ -353,8 +371,12 @@ object WdeLiveReaderEngine {
         programmaticScrollGuardUntilMs = SystemClock.elapsedRealtime() + durationMs
     }
 
+    private fun markProgrammaticSwipeGesture(durationMs: Long = 950L) {
+        programmaticSwipeGuardUntilMs = SystemClock.elapsedRealtime() + durationMs
+    }
+
     /**
-     * Gọi khi người dùng dùng tay kéo/cuộn WebView trong lúc nghe chế độ Roll:
+     * Gọi khi người dùng dùng tay kéo/cuộn dọc WebView trong lúc nghe chế độ Roll:
      * tạm ngừng tự cuộn theo TTS và hiện nút nhỏ "Về đoạn đang nghe". TTS vẫn đọc bình thường.
      */
     fun onUserManualWebViewScroll() {
@@ -368,12 +390,51 @@ object WdeLiveReaderEngine {
     }
 
     /**
-     * Nút nhỏ "Về đoạn đang nghe": bật lại chế độ tự cuộn theo TTS và nhảy WebView về `sourceScrollY` câu hiện tại.
+     * Gọi khi người dùng tự vuốt ngang xem lại/lật trang trên WebView trong lúc nghe chế độ Vuốt ngang:
+     * tạm ngừng tự lật theo TTS và hiện nút nhỏ "Về đoạn đang nghe". TTS vẫn chạy bình thường.
+     */
+    fun onUserManualWebViewHorizontalSwipe(deltaDirection: Int) {
+        val st = _state.value
+        if (!st.isSpeaking || st.isScanningChapter) return
+        if (st.pageTurnMode != WdeLivePageTurnMode.HORIZONTAL_SWIPE) return
+        if (SystemClock.elapsedRealtime() < programmaticSwipeGuardUntilMs) return
+        if (deltaDirection != 0) {
+            currentSwipeWebViewPageIndex = (currentSwipeWebViewPageIndex + deltaDirection).coerceAtLeast(0)
+        }
+        if (!st.isUserManuallyScrolled) {
+            _state.update { it.copy(isUserManuallyScrolled = true) }
+        }
+    }
+
+    /**
+     * Nút nhỏ "Về đoạn đang nghe":
+     * - Chế độ Roll: bật lại tự cuộn và nhảy WebView về `sourceScrollY` câu hiện tại.
+     * - Chế độ Vuốt ngang: bật lại tự lật và đưa WebView về đúng `sourcePageIndex` câu hiện tại.
      */
     fun returnToCurrentListeningPosition() {
         val wv = WdeScraperEngine.getActiveWebView() ?: return
-        val targetY = currentRollSentenceScrollY.coerceAtLeast(0)
+        val mode = _state.value.pageTurnMode
         _state.update { it.copy(isUserManuallyScrolled = false) }
+
+        if (mode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) {
+            val targetPage = currentSwipeSentencePageIndex.coerceAtLeast(0)
+            swipeAutoFlipJob?.cancel()
+            swipeAutoFlipJob = scope.launch(Dispatchers.Default) {
+                swipePageNavMutex.withLock {
+                    if (stopFlag.get() || swipeTransitionGuard.isTransitioningToNextChapter) return@withLock
+                    currentSwipeWebViewPageIndex = WdeSwipeOcrCollector.navigateToPageIndex(
+                        webView = wv,
+                        fromPageIndex = currentSwipeWebViewPageIndex,
+                        toPageIndex = targetPage,
+                        isCancelled = { stopFlag.get() },
+                        onMarkProgrammaticGesture = { markProgrammaticSwipeGesture(950L) }
+                    )
+                }
+            }
+            return
+        }
+
+        val targetY = currentRollSentenceScrollY.coerceAtLeast(0)
         lastAutoRollScrolledY = targetY
         markProgrammaticRollScroll(1_100L)
         scope.launch(Dispatchers.Main) {
@@ -384,25 +445,40 @@ object WdeLiveReaderEngine {
     /**
      * Gọi từ WebViewClient (`onPageStarted` / `doUpdateVisitedHistory`) khi trang web tải lại hoặc đổi URL:
      * Nếu KHÔNG phải do cờ chuyển chương chủ động `isTransitioningToNextChapter` của engine,
-     * hủy ngay trạng thái chuyển chương cũ và dừng TTS chương N.
+     * hủy ngay trạng thái chuyển chương cũ và dừng TTS chương N (hỗ trợ cả Roll và Vuốt ngang).
      */
     fun onExternalUrlOrPageNavigation(newUrl: String, isReloadOrStart: Boolean = true) {
         val st = _state.value
-        if (!st.isSpeaking || st.pageTurnMode != WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) return
-        if (rollTransitionGuard.isTransitioningToNextChapter) return
-        if (st.isScanningChapter) return
+        if (!st.isSpeaking || st.isScanningChapter) return
 
+        val isRoll = st.pageTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+        val isSwipe = st.pageTurnMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE
+        if (!isRoll && !isSwipe) return
+
+        val isTransitioning = if (isRoll) {
+            rollTransitionGuard.isTransitioningToNextChapter
+        } else {
+            swipeTransitionGuard.isTransitioningToNextChapter
+        }
+        if (isTransitioning) return
+
+        val activeUrl = if (isRoll) activeRollChapterUrl else activeSwipeChapterUrl
         val normalizedNew = newUrl.trim().substringBefore('#').trimEnd('/')
-        val normalizedActive = activeRollChapterUrl.trim().substringBefore('#').trimEnd('/')
+        val normalizedActive = activeUrl.trim().substringBefore('#').trimEnd('/')
         val urlChanged = normalizedNew.isNotBlank() &&
             normalizedActive.isNotBlank() &&
             normalizedNew != normalizedActive
 
         if (urlChanged || isReloadOrStart) {
-            Log.d(LIVE_READER_TAG, "External page navigation detected (url=$newUrl) -> canceling transition & stopping chapter TTS")
+            Log.d(LIVE_READER_TAG, "External page navigation detected (mode=${st.pageTurnMode}, url=$newUrl) -> canceling transition & stopping chapter TTS")
             rollTransitionJob?.cancel()
             rollTransitionJob = null
             rollTransitionGuard.resetForNewChapter()
+            swipeTransitionJob?.cancel()
+            swipeTransitionJob = null
+            swipeAutoFlipJob?.cancel()
+            swipeAutoFlipJob = null
+            swipeTransitionGuard.resetForNewChapter()
             stopSpeaking()
         }
     }
@@ -659,6 +735,11 @@ object WdeLiveReaderEngine {
         rollTransitionJob?.cancel()
         rollTransitionJob = null
         rollTransitionGuard.resetForNewChapter()
+        swipeTransitionJob?.cancel()
+        swipeTransitionJob = null
+        swipeAutoFlipJob?.cancel()
+        swipeAutoFlipJob = null
+        swipeTransitionGuard.resetForNewChapter()
         readingJob?.cancel()
         readingJob = null
         stopActiveAudioPlaybackOnly()
@@ -694,6 +775,8 @@ object WdeLiveReaderEngine {
         persistCurrentAudioPositionNow()
         stopSpeaking()
         spokenRollChapterKeys.clear()
+        spokenSwipeChapterKeys.clear()
+        swipeHeaderCutCache.clear()
         lastActiveCapturedPage = null
         _state.value = WdeLiveReaderState()
     }
@@ -821,6 +904,26 @@ object WdeLiveReaderEngine {
                 // =============================================================
                 if (_state.value.pageTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
                     runVerticalRollChapterSession(
+                        appCtx = appCtx,
+                        webView = wv,
+                        libraryManager = libraryManager,
+                        prefs = prefs,
+                        cacheDir = cacheDir,
+                        initialUseVieNeu = useVieNeu,
+                        initialVieNeuEngine = readyVieNeuEngine,
+                        initialVieNeuVoice = vieNeuVoice,
+                        initialVoiceLabel = voiceLabel
+                    )
+                    return@launch
+                }
+
+                // =============================================================
+                // NHÁNH CHẾ ĐỘ VUỐT NGANG SANG CHƯƠNG SAU (TÁCH BIỆT VỚI ROLL):
+                // Gom trọn chương theo từng trang -> Cắt header lặp (headerCutY) & 3 phần ->
+                // Đọc tuần tự -> Theo dõi sourcePageIndex -> Chuyển chương sát đuôi
+                // =============================================================
+                if (_state.value.pageTurnMode == WdeLivePageTurnMode.HORIZONTAL_SWIPE) {
+                    runHorizontalSwipeChapterSession(
                         appCtx = appCtx,
                         webView = wv,
                         libraryManager = libraryManager,
@@ -3162,6 +3265,427 @@ object WdeLiveReaderEngine {
 
             if (idx < phrases.lastIndex && !stopFlag.get()) {
                 delay(sentencePauseMs)
+            }
+        }
+    }
+
+    // =========================================================================
+    // Chế độ Vuốt Ngang Sang Chương Sau (Tách biệt hoàn toàn với Roll):
+    // Gom trọn chương theo trang -> headerCutY -> Đọc -> Theo dõi sourcePageIndex -> Chuyển sát đuôi
+    // =========================================================================
+
+    private suspend fun runHorizontalSwipeChapterSession(
+        appCtx: Context,
+        webView: WebView,
+        libraryManager: LibraryManager,
+        prefs: ReaderPreferences,
+        cacheDir: File,
+        initialUseVieNeu: Boolean,
+        initialVieNeuEngine: VieNeuTurboOnnxEngine?,
+        initialVieNeuVoice: VieNeuTurboVoiceData?,
+        initialVoiceLabel: String
+    ) {
+        var useVieNeu = initialUseVieNeu
+        val readyVieNeuEngine = initialVieNeuEngine
+        val vieNeuVoice = initialVieNeuVoice
+        var voiceLabel = initialVoiceLabel
+
+        val readingSpeed = (if (prefs.advancedCustomEnabled) prefs.customSpeechRate else prefs.speechRate)
+            .coerceIn(0.70f, 1.80f)
+
+        val sharedTrack: AudioTrack? = if (useVieNeu) {
+            createPersistentVieNeuTrack().also { activeAudioTrack = it }
+        } else {
+            null
+        }
+        val scheduledSubtitles = ConcurrentLinkedQueue<ScheduledSubtitleSpan>()
+        var totalWrittenFrames = 0L
+
+        var currentChapterNumber = 1
+        var prefetchedResult: WdeSwipeOcrCollector.GatheredSwipeChapterResult? = null
+        var ambientStarted = false
+
+        var activeChapterRef: WdeAssembledSwipeChapter? = null
+        var activeChapterSentencesRef: List<WdeSwipeSentence> = emptyList()
+        var activeNextChapterDeferred: CompletableDeferred<WdeSwipeOcrCollector.GatheredSwipeChapterResult?>? = null
+        var lastHandledSentenceIdx = -1
+
+        suspend fun resolveCurrentFontSignature(): String {
+            val latestPrefs = runCatching { libraryManager.getReaderPreferences() }.getOrDefault(prefs)
+            val textZoom = withContext(Dispatchers.Main) { runCatching { webView.settings.textZoom }.getOrDefault(100) }
+            return "${latestPrefs.fontId}|${latestPrefs.fontSizeSp}|${latestPrefs.lineHeightMultiplier}|$textZoom"
+        }
+
+        fun triggerSwipeSentenceStart(sentenceIdx: Int) {
+            val chapter = activeChapterRef ?: return
+            val sentences = activeChapterSentencesRef
+            if (sentenceIdx !in sentences.indices) return
+            if (sentenceIdx == lastHandledSentenceIdx) return
+            lastHandledSentenceIdx = sentenceIdx
+
+            val sentence = sentences[sentenceIdx]
+            currentSwipeSentencePageIndex = sentence.sourcePageIndex
+
+            val titleLabel = chapter.chapterTitle.ifBlank { "Chương $currentChapterNumber" }
+            _state.update {
+                it.copy(
+                    currentReadingPageNumber = currentChapterNumber,
+                    currentChapterTitle = titleLabel,
+                    currentSentenceIndex = sentenceIdx,
+                    totalSentencesInChapter = sentences.size,
+                    currentSubtitle = sentence.text,
+                    ocrDialogActiveLineIndex = sentenceIdx,
+                    statusMessage = "$titleLabel • ${sentenceIdx + 1}/${sentences.size}"
+                )
+            }
+
+            updateTrackedAudioPosition(
+                url = activeSwipeChapterUrl,
+                dialogLineIndex = sentenceIdx,
+                charOffsetInLine = 0,
+                wordAnchor = WdeReadingPositionStore.extractWordAnchorSnippet(sentence.text, 0),
+                forcePersist = false
+            )
+
+            // Nếu người dùng chưa tự lật trang và chưa vào pha chuyển chương -> đưa WebView về đúng sourcePageIndex của câu i
+            if (!_state.value.isUserManuallyScrolled &&
+                !swipeTransitionGuard.isTransitioningToNextChapter &&
+                currentSwipeWebViewPageIndex != sentence.sourcePageIndex
+            ) {
+                val targetPage = sentence.sourcePageIndex
+                swipeAutoFlipJob?.cancel()
+                swipeAutoFlipJob = scope.launch(Dispatchers.Default) {
+                    swipePageNavMutex.withLock {
+                        if (stopFlag.get() || _state.value.isUserManuallyScrolled || swipeTransitionGuard.isTransitioningToNextChapter) {
+                            return@withLock
+                        }
+                        currentSwipeWebViewPageIndex = WdeSwipeOcrCollector.navigateToPageIndex(
+                            webView = webView,
+                            fromPageIndex = currentSwipeWebViewPageIndex,
+                            toPageIndex = targetPage,
+                            isCancelled = { stopFlag.get() || _state.value.isUserManuallyScrolled || swipeTransitionGuard.isTransitioningToNextChapter },
+                            onMarkProgrammaticGesture = { markProgrammaticSwipeGesture(950L) }
+                        )
+                    }
+                }
+            }
+
+            // Kiểm tra điều kiện chuyển chương sát đuôi (đủ 3 điều kiện & khóa nguyên tử chống bấm/vuốt đúp)
+            if (swipeTransitionGuard.tryAcquireTransitionForSwipe(sentenceIdx, sentences)) {
+                val deferred = CompletableDeferred<WdeSwipeOcrCollector.GatheredSwipeChapterResult?>()
+                activeNextChapterDeferred = deferred
+                val capturedUrl = activeSwipeChapterUrl
+                swipeAutoFlipJob?.cancel()
+                swipeTransitionJob?.cancel()
+                swipeTransitionJob = scope.launch(Dispatchers.Default) {
+                    val nextGathered = try {
+                        swipePageNavMutex.withLock {
+                            val fontSig = resolveCurrentFontSignature()
+                            WdeSwipeOcrCollector.transitionAndGatherNextChapter(
+                                webView = webView,
+                                currentChapter = chapter,
+                                currentChapterUrl = capturedUrl,
+                                currentWebViewPageIndex = currentSwipeWebViewPageIndex,
+                                resolveActivity = { w -> resolveHostActivityForWebView(w) },
+                                spokenChapterKeys = spokenSwipeChapterKeys,
+                                headerCutCache = swipeHeaderCutCache,
+                                fontSignature = fontSig,
+                                isCancelled = { stopFlag.get() },
+                                onMarkProgrammaticGesture = { markProgrammaticSwipeGesture(950L) },
+                                onCapturingScreenshotChanged = { cap ->
+                                    _state.update { it.copy(isCapturingScreenshot = cap) }
+                                },
+                                onScanningChanged = { scanning, pageCount ->
+                                    _state.update {
+                                        it.copy(
+                                            isScanningChapter = scanning,
+                                            scanningStepCount = pageCount,
+                                            isOcrBusy = scanning
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        deferred.complete(null)
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(LIVE_READER_TAG, "Horizontal swipe next-chapter transition failed: ${t.message}")
+                        null
+                    }
+                    deferred.complete(nextGathered)
+                }
+            }
+        }
+
+        val subtitleTicker: Job? = if (sharedTrack != null) {
+            scope.launch(Dispatchers.Default) {
+                while (isActive && !stopFlag.get()) {
+                    val headFrame = runCatching {
+                        sharedTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    }.getOrDefault(0L)
+
+                    while (true) {
+                        val peek = scheduledSubtitles.peek() ?: break
+                        if (headFrame >= peek.pauseEndFrame && scheduledSubtitles.size > 1) {
+                            scheduledSubtitles.poll()
+                        } else {
+                            break
+                        }
+                    }
+
+                    val activeSpan = scheduledSubtitles.peek()
+                    if (activeSpan != null && headFrame >= activeSpan.spokenStartFrame) {
+                        triggerSwipeSentenceStart(activeSpan.dialogLineIndex)
+                    }
+                    delay(SUBTITLE_TICK_MS)
+                }
+            }
+        } else {
+            null
+        }
+
+        try {
+            while (!stopFlag.get()) {
+                // Đặt lại khóa ở đầu mỗi chương
+                swipeTransitionGuard.resetForNewChapter()
+                swipeTransitionJob?.cancel()
+                swipeTransitionJob = null
+                swipeAutoFlipJob?.cancel()
+                swipeAutoFlipJob = null
+                activeNextChapterDeferred = null
+                lastHandledSentenceIdx = -1
+
+                val gathered: WdeSwipeOcrCollector.GatheredSwipeChapterResult? = if (prefetchedResult != null) {
+                    val ready = prefetchedResult
+                    prefetchedResult = null
+                    ready
+                } else {
+                    val fontSig = resolveCurrentFontSignature()
+                    WdeSwipeOcrCollector.gatherFullChapter(
+                        webView = webView,
+                        resolveActivity = { w -> resolveHostActivityForWebView(w) },
+                        spokenChapterKeys = spokenSwipeChapterKeys,
+                        headerCutCache = swipeHeaderCutCache,
+                        fontSignature = fontSig,
+                        isCancelled = { stopFlag.get() },
+                        onMarkProgrammaticGesture = { markProgrammaticSwipeGesture(950L) },
+                        onCapturingScreenshotChanged = { cap ->
+                            _state.update { it.copy(isCapturingScreenshot = cap) }
+                        },
+                        onScanningChanged = { scanning, pageCount ->
+                            _state.update {
+                                it.copy(
+                                    isScanningChapter = scanning,
+                                    scanningStepCount = pageCount,
+                                    isOcrBusy = scanning,
+                                    statusMessage = if (scanning) "Đang quét chương…" else it.statusMessage
+                                )
+                            }
+                        }
+                    )
+                }
+
+                if (stopFlag.get()) break
+
+                val chapter = gathered?.chapter
+                if (chapter == null || chapter.sentences.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isSpeaking = false,
+                            isPaused = false,
+                            isOcrBusy = false,
+                            isScanningChapter = false,
+                            isWaitingNextChapter = false,
+                            areControlsVisible = true,
+                            currentSubtitle = "",
+                            statusMessage = "Không quét được nội dung chương trên màn hình này."
+                        )
+                    }
+                    ambientEngine.stop()
+                    break
+                }
+
+                val currentUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
+                activeSwipeChapterUrl = currentUrl
+                activeChapterRef = chapter
+                activeChapterSentencesRef = chapter.sentences
+                currentSwipeWebViewPageIndex = gathered.currentWebViewPageIndex
+                currentSwipeSentencePageIndex = chapter.sentences.first().sourcePageIndex
+
+                val chapterLines = chapter.sentences.map { it.text }
+                val chapterTitleDisplay = chapter.chapterTitle.ifBlank { "Chương $currentChapterNumber" }
+
+                val capturedForCollection = WdeCapturedPageContent(
+                    rawText = chapterLines.joinToString("\n"),
+                    paragraphs = chapterLines,
+                    pageUrl = currentUrl,
+                    bookTitle = WdeScraperEngine.state.value.bookTitle.ifBlank { chapterTitleDisplay },
+                    chapterTitle = chapterTitleDisplay,
+                    detectedHeadings = listOfNotNull(chapter.chapterTitle.takeIf { it.isNotBlank() }),
+                    usedOcr = true
+                )
+                lastActiveCapturedPage = capturedForCollection
+                recordPageIfCollecting(appCtx, capturedForCollection)
+
+                val phrases = planDialogLinesToSpeechPhrases(appCtx, chapterLines)
+                if (phrases.isEmpty()) break
+
+                // Gỡ tấm chắn chạm ngay và đưa chương N vào hàng đợi TTS
+                _state.update {
+                    it.copy(
+                        isScanningChapter = false,
+                        scanningStepCount = 0,
+                        isOcrBusy = false,
+                        isUserManuallyScrolled = false,
+                        isWaitingNextChapter = false,
+                        currentReadingPageNumber = currentChapterNumber,
+                        currentChapterTitle = chapterTitleDisplay,
+                        currentSentenceIndex = 0,
+                        totalSentencesInChapter = chapter.sentences.size,
+                        ocrDialogLines = chapterLines,
+                        ocrDialogPageNumber = currentChapterNumber,
+                        ocrDialogActiveLineIndex = 0,
+                        ocrDialogSourceLabel = "OCR vuốt ngang trọn chương",
+                        statusMessage = "$chapterTitleDisplay • 1/${chapter.sentences.size}"
+                    )
+                }
+
+                if (!ambientStarted) {
+                    ambientStarted = true
+                    startAmbientIfEnabled(appCtx, libraryManager, prefs)
+                }
+
+                // Khởi chạy câu 0 ngay (đưa WebView về sourcePageIndex của câu 0 & cập nhật tiến độ)
+                triggerSwipeSentenceStart(0)
+
+                val firstPhraseStarted = CompletableDeferred<Unit>()
+                val pageSynthDone = CompletableDeferred<Unit>()
+
+                if (useVieNeu && sharedTrack != null && readyVieNeuEngine != null && vieNeuVoice != null) {
+                    val playRes = playPageWithVieNeuStreaming(
+                        pageNumber = currentChapterNumber,
+                        phrases = phrases,
+                        engine = readyVieNeuEngine,
+                        voice = vieNeuVoice,
+                        speed = readingSpeed,
+                        track = sharedTrack,
+                        startTotalWrittenFrames = totalWrittenFrames,
+                        scheduledSubtitles = scheduledSubtitles,
+                        firstPhraseStarted = firstPhraseStarted,
+                        pageSynthDone = pageSynthDone
+                    )
+                    totalWrittenFrames = playRes.totalWrittenFrames
+
+                    if (playRes.spokenPhraseCount == 0 && !stopFlag.get()) {
+                        val sysReady = ensureSystemTtsInitialized(appCtx, prefs)
+                        if (sysReady) {
+                            useVieNeu = false
+                            voiceLabel = "TTS Hệ thống"
+                            _state.update { it.copy(activeVoiceLabel = voiceLabel) }
+                            playRollChapterWithSystemTts(
+                                phrases = phrases,
+                                prefs = prefs,
+                                cacheDir = cacheDir,
+                                onSentenceStarted = ::triggerSwipeSentenceStart
+                            )
+                        }
+                    } else if (!stopFlag.get()) {
+                        waitUntilTrackReachesFrame(
+                            track = sharedTrack,
+                            targetFrame = (totalWrittenFrames - (VIENEU_SAMPLE_RATE / 8L)).coerceAtLeast(0L)
+                        )
+                    }
+                } else {
+                    playRollChapterWithSystemTts(
+                        phrases = phrases,
+                        prefs = prefs,
+                        cacheDir = cacheDir,
+                        onSentenceStarted = ::triggerSwipeSentenceStart
+                    )
+                }
+
+                if (stopFlag.get()) break
+
+                if (activeNextChapterDeferred == null) {
+                    triggerSwipeSentenceStart(chapter.sentences.lastIndex)
+                }
+
+                val pendingNext = activeNextChapterDeferred
+                if (pendingNext == null) {
+                    swipeTransitionGuard.unlock()
+                    _state.update {
+                        it.copy(
+                            isSpeaking = false,
+                            isPaused = false,
+                            isScanningChapter = false,
+                            isWaitingNextChapter = false,
+                            areControlsVisible = true,
+                            currentSubtitle = "",
+                            statusMessage = "Đã đọc xong $chapterTitleDisplay."
+                        )
+                    }
+                    ambientEngine.stop()
+                    break
+                }
+
+                // Khi TTS đọc xong câu cuối của N:
+                // - Nếu N+1 đã gom xong: phát nối tiếp ngay.
+                // - Nếu N+1 chưa xong: chờ tối đa 6 giây kèm trạng thái "Đang tải chương tiếp…";
+                //   quá hạn thì mở khóa isTransitioningToNextChapter và dừng để người dùng tự xử lý.
+                val nextGathered: WdeSwipeOcrCollector.GatheredSwipeChapterResult? = if (pendingNext.isCompleted) {
+                    pendingNext.await()
+                } else {
+                    _state.update {
+                        it.copy(
+                            isWaitingNextChapter = true,
+                            statusMessage = "Đang tải chương tiếp…"
+                        )
+                    }
+                    withTimeoutOrNull(6_000L) {
+                        pendingNext.await()
+                    }
+                }
+
+                _state.update { it.copy(isWaitingNextChapter = false) }
+                if (stopFlag.get()) break
+
+                if (nextGathered != null && nextGathered.chapter.sentences.isNotEmpty()) {
+                    prefetchedResult = nextGathered
+                    currentChapterNumber++
+                } else {
+                    swipeTransitionJob?.cancel()
+                    swipeTransitionJob = null
+                    swipeTransitionGuard.unlock()
+                    _state.update {
+                        it.copy(
+                            isSpeaking = false,
+                            isPaused = false,
+                            isOcrBusy = false,
+                            isScanningChapter = false,
+                            isWaitingNextChapter = false,
+                            areControlsVisible = true,
+                            currentSubtitle = "",
+                            statusMessage = "Không tải kịp chương tiếp (quá 6 giây). Bạn có thể tự chuyển chương."
+                        )
+                    }
+                    ambientEngine.stop()
+                    break
+                }
+            }
+        } finally {
+            subtitleTicker?.cancel()
+            swipeTransitionJob?.cancel()
+            swipeTransitionJob = null
+            swipeAutoFlipJob?.cancel()
+            swipeAutoFlipJob = null
+            swipeTransitionGuard.resetForNewChapter()
+            _state.update {
+                it.copy(
+                    isScanningChapter = false,
+                    isWaitingNextChapter = false,
+                    isCapturingScreenshot = false
+                )
             }
         }
     }

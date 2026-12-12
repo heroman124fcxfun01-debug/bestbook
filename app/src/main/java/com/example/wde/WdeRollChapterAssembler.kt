@@ -102,8 +102,28 @@ class WdeChapterTransitionGuard {
         currentSentenceIndex: Int,
         sentences: List<WdeRollSentence>
     ): Boolean {
+        return shouldTriggerTransitionByLengths(
+            currentSentenceIndex = currentSentenceIndex,
+            sentenceLengths = sentences.map { it.text.length }
+        )
+    }
+
+    fun shouldTriggerTransitionForSwipe(
+        currentSentenceIndex: Int,
+        sentences: List<WdeSwipeSentence>
+    ): Boolean {
+        return shouldTriggerTransitionByLengths(
+            currentSentenceIndex = currentSentenceIndex,
+            sentenceLengths = sentences.map { it.text.length }
+        )
+    }
+
+    private fun shouldTriggerTransitionByLengths(
+        currentSentenceIndex: Int,
+        sentenceLengths: List<Int>
+    ): Boolean {
         if (isTransitioningToNextChapter) return false
-        val total = sentences.size
+        val total = sentenceLengths.size
         if (total <= 0) return false
         if (currentSentenceIndex !in 0 until total) return false
 
@@ -117,7 +137,7 @@ class WdeChapterTransitionGuard {
 
         var remainingChars = 0
         for (i in remainingStart until total) {
-            remainingChars += sentences[i].text.length
+            remainingChars += sentenceLengths[i]
         }
         return remainingChars <= 180
     }
@@ -132,6 +152,19 @@ class WdeChapterTransitionGuard {
     ): Boolean {
         synchronized(lock) {
             if (!shouldTriggerTransition(currentSentenceIndex, sentences)) {
+                return false
+            }
+            isTransitioningToNextChapter = true
+            return true
+        }
+    }
+
+    fun tryAcquireTransitionForSwipe(
+        currentSentenceIndex: Int,
+        sentences: List<WdeSwipeSentence>
+    ): Boolean {
+        synchronized(lock) {
+            if (!shouldTriggerTransitionForSwipe(currentSentenceIndex, sentences)) {
                 return false
             }
             isTransitioningToNextChapter = true

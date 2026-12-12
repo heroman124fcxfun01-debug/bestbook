@@ -27,7 +27,7 @@ sealed class NextChapterTrigger {
 
 /**
  * Đầu ra chuẩn tách bạch cho mỗi chương EPUB sau khi lọc sạch phần trên, phần dưới
- * và ghép đoạn theo chuẩn XHTML/EPUB (không tách vụn câu như TTS).
+ * và ghép đoạn theo tọa độ hình học chuẩn XHTML/EPUB (không tách vụn câu như TTS).
  */
 data class ChapterScanResult(
     val chapterKey: String,
@@ -42,11 +42,15 @@ data class ChapterScanResult(
  * - (B) Vuốt sang trang (`filterSwipeChapter`)
  *
  * Đặc điểm:
- * - Loại bỏ tiêu đề lặp trên cùng, rác UI phía trên chương, chân trang số trang/% và dòng điều hướng cuối chương.
- * - Lưu riêng `chapterTitle` (không nhét vào `paragraphs`, khử đoạn đầu nếu trùng tiêu đề/chapterKey).
- * - Bảo toàn `nextTrigger` (tọa độ nút bấm / vuốt ngang / ranh giới chương kế) để quét liên tiếp.
- * - Ghép đoạn chuẩn EPUB: khử trùng gối đầu, nối dòng cuối/đầu chỉ khi dòng trước chưa kết thúc bằng
- *   `. ! ? … " ”`, KHÔNG gộp nhiều đoạn ngắn và KHÔNG tách vụn theo câu.
+ * - Bỏ rác: tiêu đề lặp trên cùng, dòng sát đỉnh trùng tên sách trên MỌI trang (kể cả 1–2 trang),
+ *   rác UI phía trên chương, chân trang số trang / % / "Trang cuối của chương · x%",
+ *   và cụm "Ấn để sang trang/chương" ở vùng đáy MỌI trang (lưu tọa độ `ClickPoint` trước khi xóa).
+ * - Khử trùng tách riêng theo chế độ:
+ *   * Swipe: KHÔNG chạy overlap dòng giữa các trang, chỉ bỏ trang chụp trùng hoàn toàn.
+ *   * Roll : khử trùng theo vị trí tuyệt đối `(scrollY + rect.top)`, giữ nguyên câu trùng chữ ở vị trí khác.
+ * - Chia đoạn theo tọa độ (`WdeOcrRect`): chỉ ngắt đoạn mới khi khoảng cách dọc lớn hơn rõ rệt,
+ *   dòng sau thụt đầu dòng, dòng sau mở lời thoại, hoặc dòng trước kết thúc câu và ngắn hơn hẳn bề rộng cột đọc;
+ *   tự động nối câu bị cắt giữa 2 trang.
  */
 object WdeEpubChapterScanFilter {
 
@@ -61,12 +65,35 @@ object WdeEpubChapterScanFilter {
         "chương sau",
         "chương tiếp",
         "ấn để sang trang",
+        "ấn để sang chương",
+        "chạm để sang trang",
+        "chạm để sang chương",
+        "nhấn để sang trang",
+        "nhấn để sang chương",
+        "bấm để sang trang",
+        "bấm để sang chương",
         "chạm để chuyển",
         "chương kế",
         "tiếp theo",
         "next chapter",
         "chap sau",
         "trang sau"
+    )
+
+    private val TAP_TO_TURN_NORM_PHRASES = listOf(
+        "an de sang trang",
+        "an de sang chuong",
+        "cham de sang trang",
+        "cham de sang chuong",
+        "nhan de sang trang",
+        "nhan de sang chuong",
+        "bam de sang trang",
+        "bam de sang chuong",
+        "cham de chuyen trang",
+        "cham de chuyen chuong",
+        "cham de chuyen",
+        "an de chuyen trang",
+        "an de chuyen chuong"
     )
 
     private val BOTTOM_UI_ONLY_PHRASES = listOf(
@@ -91,24 +118,27 @@ object WdeEpubChapterScanFilter {
         setOf(RegexOption.IGNORE_CASE)
     )
 
+    private val LAST_PAGE_OF_CHAPTER_NORM_REGEX = Regex(
+        """^trang\s+cuoi(\s+cua)?\s+chuong(\s+\d{1,4}(\s+\d{1,4})?)?$"""
+    )
+
+    private data class PositionedOcrLine(
+        val text: String,
+        val rect: WdeOcrRect,
+        val containerIndex: Int,
+        val scrollY: Int,
+        val readingRect: WdeOcrRect
+    )
+
     // =========================================================================
     // (A) CHẾ ĐỘ CUỘN XUỐNG TÌM NÚT CHƯƠNG SAU (ROLL)
     // =========================================================================
 
-    /**
-     * Lọc trọn 1 chương thu được ở chế độ cuộn xuống (`VERTICAL_SCROLL_NEXT`) thành `ChapterScanResult`:
-     * - Nhịp 0: tìm mốc tiêu đề chương (gộp tối đa 1 dòng tên chương ngay dưới nếu gap <= 1.2x),
-     *   xóa mọi block có `rect.bottom <= chapterTitleRect.top`, tách tiêu đề ra `chapterTitle` (không đưa vào `paragraphs`).
-     * - Từ nhịp 1 trở đi: KHÔNG chạy lại luật tìm chương; chỉ cắt dải `stickyHeaderHeight` cố định.
-     * - Nhịp chạm đáy: bỏ footer số trang/% và nhận diện cụm điều hướng cuối trang (1–2 block cuối),
-     *   trích `NextChapterTrigger.ClickPoint` TRƯỚC khi xóa khỏi `paragraphs`.
-     * - Ghép đoạn chuẩn EPUB (khử trùng gối đầu, nối dòng khi chưa kết thúc bằng `. ! ? … " ”`,
-     *   không gộp đoạn ngắn, không tách câu).
-     */
     fun filterRollChapter(
         steps: List<WdeRollCaptureStep>,
         fallbackTitle: String = "",
-        fixedStickyHeaderHeight: Float? = null
+        fixedStickyHeaderHeight: Float? = null,
+        bookTitle: String = ""
     ): ChapterScanResult {
         if (steps.isEmpty()) {
             val cleanFallback = fallbackTitle.trim()
@@ -122,7 +152,8 @@ object WdeEpubChapterScanFilter {
 
         val stickyHeaderHeight = fixedStickyHeaderHeight?.coerceAtLeast(0f)
             ?: detectFixedStickyTopHeaderCutoff(steps)
-        val perStepLines = ArrayList<List<String>>(steps.size)
+        val normBookTitle = normalizeForCompare(bookTitle)
+        val perStepPositioned = ArrayList<List<PositionedOcrLine>>(steps.size)
 
         var detectedChapterTitle = ""
         var detectedChapterKey = ""
@@ -130,6 +161,7 @@ object WdeEpubChapterScanFilter {
         val finalStepIndex = steps.lastIndex
 
         for ((stepIndex, step) in steps.withIndex()) {
+            val readingRect = WdeOcrRect(0f, 0f, step.viewportWidth.coerceAtLeast(1f), step.viewportHeight.coerceAtLeast(1f))
             val sorted = step.blocks
                 .mapNotNull { blk ->
                     val cleaned = cleanOcrLineText(blk.text)
@@ -140,7 +172,9 @@ object WdeEpubChapterScanFilter {
             if (sorted.isEmpty()) continue
             var working = sorted
 
-            // 1. LỌC PHẦN TRÊN
+            // 1. LỌC PHẦN TRÊN (bỏ tên sách sát đỉnh trên MỌI nhịp + mốc tiêu đề chương ở nhịp 0)
+            working = stripTopBookTitleBlocks(working, readingRect, normBookTitle)
+
             if (stepIndex == 0) {
                 val maxTopAnchorY = if (step.viewportHeight > 0f) step.viewportHeight * 0.65f else Float.MAX_VALUE
                 val candidateAnchorIdx = working.indexOfFirst { blk ->
@@ -184,11 +218,10 @@ object WdeEpubChapterScanFilter {
                             nextBlk.text.length <= 80 &&
                             !endsWithSentencePunctuation(nextBlk.text) &&
                             !isExplicitBottomNavPhrase(nextBlk.text) &&
-                            !isPageFooterBlock(nextBlk, WdeOcrRect(0f, 0f, step.viewportWidth, step.viewportHeight))
+                            !isPageFooterBlock(nextBlk, readingRect)
 
                         if (shouldMergeSubtitle && nextBlk != null) {
                             detectedChapterTitle = joinChapterTitleAndSubtitle(titleBlk.text, nextBlk.text)
-                            // Tách tiêu đề (và dòng tên chương đã gộp) ra khỏi body, KHÔNG đưa vào paragraphs
                             belowOrAtTitle.removeAt(newAnchorIdx + 1)
                             belowOrAtTitle.removeAt(newAnchorIdx)
                         } else {
@@ -199,40 +232,69 @@ object WdeEpubChapterScanFilter {
                     }
                     working = belowOrAtTitle
                 } else {
-                    // Nhịp 0 không có mốc "Chương ...": chỉ cắt dải stickyHeaderHeight cố định
                     working = stripFixedStickyTopOnly(working, step.viewportHeight, stickyHeaderHeight)
                 }
             } else {
-                // Từ nhịp 1 trở đi: KHÔNG chạy lại luật tìm chương; chỉ cắt dải stickyHeaderHeight cố định
                 working = stripFixedStickyTopOnly(working, step.viewportHeight, stickyHeaderHeight)
             }
 
-            // 2. LỌC PHẦN DƯỚI (CHỈ XÉT Ở NHỊP CHẠM ĐÁY)
-            if (stepIndex == finalStepIndex && working.isNotEmpty()) {
-                val readingRect = WdeOcrRect(0f, 0f, step.viewportWidth, step.viewportHeight)
-                val withoutFooter = stripBottomFooterBlocks(working, readingRect)
-                val (trimmedBlocks, clickPoint) = extractAndTrimBottomNav(
-                    blocks = withoutFooter,
+            // 2. BỎ FOOTER SỐ TRANG / % / "Trang cuối của chương · x%" Ở MỌI NHỊP
+            working = stripBottomFooterBlocks(working, readingRect)
+
+            // 3. LỌC "Ấn để sang trang/chương" Ở VÙNG ĐÁY MỌI NHỊP (VẪN LƯU TỌA ĐỘ NÚT TRƯỚC KHI XÓA)
+            if (working.isNotEmpty()) {
+                val (afterTapFilter, stepTapClick) = extractAndTrimBottomTapPromptBlocks(
+                    blocks = working,
                     readingRect = readingRect,
                     viewportWidth = step.viewportWidth,
                     viewportHeight = step.viewportHeight,
                     bottomScrollY = step.scrollY,
                     lastPageIndex = 0
                 )
-                savedClickPoint = clickPoint
+                if (stepTapClick != null) {
+                    savedClickPoint = stepTapClick
+                }
+                working = afterTapFilter
+            }
+
+            // 4. LỌC CỤM ĐIỀU HƯỚNG CUỐI CHƯƠNG ĐẦY ĐỦ Ở NHỊP CHẠM ĐÁY
+            if (stepIndex == finalStepIndex && working.isNotEmpty()) {
+                val (trimmedBlocks, clickPoint) = extractAndTrimBottomNav(
+                    blocks = working,
+                    readingRect = readingRect,
+                    viewportWidth = step.viewportWidth,
+                    viewportHeight = step.viewportHeight,
+                    bottomScrollY = step.scrollY,
+                    lastPageIndex = 0
+                )
+                if (clickPoint != null) {
+                    savedClickPoint = clickPoint
+                }
                 working = trimmedBlocks
             }
 
-            val lines = working.map { it.text }.filter { it.isNotBlank() }
-            if (lines.isNotEmpty()) {
-                perStepLines.add(lines)
+            val positioned = working
+                .filter { it.text.isNotBlank() }
+                .map { blk ->
+                    PositionedOcrLine(
+                        text = blk.text,
+                        rect = blk.rect,
+                        containerIndex = stepIndex,
+                        scrollY = step.scrollY,
+                        readingRect = readingRect
+                    )
+                }
+            if (positioned.isNotEmpty()) {
+                perStepPositioned.add(positioned)
             }
         }
 
         val resolvedTitle = detectedChapterTitle.ifBlank { fallbackTitle.trim() }
         val resolvedKey = detectedChapterKey.ifBlank { buildChapterKey(resolvedTitle) }
+        val dedupedRollLines = deduplicateRollStepsByPosition(perStepPositioned)
         val joinedParagraphs = assembleEpubParagraphs(
-            perStepOrPageLines = perStepLines,
+            lines = dedupedRollLines,
+            isRollMode = true,
             chapterTitle = resolvedTitle,
             chapterKey = resolvedKey
         )
@@ -254,26 +316,12 @@ object WdeEpubChapterScanFilter {
     // (B) CHẾ ĐỘ VUỐT SANG TRANG (SWIPE)
     // =========================================================================
 
-    /**
-     * Lọc trọn 1 chương thu được ở chế độ vuốt ngang (`HORIZONTAL_SWIPE`) thành `ChapterScanResult`:
-     * - Nếu trang `i >= 1` xuất hiện mốc mở đầu chương kế tiếp (ví dụ `"Chương 6"`), cắt ranh giới chương hiện tại
-     *   ngay TRƯỚC trang `i` (không gộp hai chương) và trả `NextChapterTrigger.AlreadyAtNextBoundary`.
-     * - Tính `medianBodyHeight` từ thân bài.
-     * - Khi có >= 3 trang: so dải `top <= readingRect.top + 12%` giữa trang 2 và trang 3;
-     *   block trùng chữ chuẩn hóa và `|top2 - top3| <= 6px` -> `headerCutY = max(block2.bottom, block3.bottom)`.
-     * - Trang 1: kiểm tra vùng trên `headerCutY` TRƯỚC; nếu khớp tiêu đề chương thì tách vào `chapterTitle`,
-     *   không khớp thì bỏ. Xóa mọi block phía trên tiêu đề chương.
-     * - Từ trang 2 trở đi: cắt mọi block có `rect.bottom <= headerCutY`.
-     * - Fallback 1–2 trang: bỏ block sát đỉnh khi `rect.height < 0.9 * medianBodyHeight`, dài `<= 45` ký tự,
-     *   không kết thúc bằng `(. ! ? … " ”)`.
-     * - Reset `headerCutY` trong `headerCutCache` khi đổi domain hoặc đổi cỡ chữ/font.
-     * - Bỏ footer số trang / % / `12/30`; ở trang cuối lọc cụm điều hướng cuối trang nhưng lưu `ClickPoint` trước khi xóa.
-     */
     fun filterSwipeChapter(
         rawPages: List<WdeSwipeCapturePage>,
         headerCutCache: WdeSwipeHeaderCutCache? = null,
         cacheKey: WdeHeaderCutCacheKey? = null,
-        fallbackTitle: String = ""
+        fallbackTitle: String = "",
+        bookTitle: String = ""
     ): ChapterScanResult {
         if (rawPages.isEmpty()) {
             val cleanFallback = fallbackTitle.trim()
@@ -290,8 +338,8 @@ object WdeEpubChapterScanFilter {
         }
 
         // Bước 0: Cắt ranh giới nếu danh sách trang có chạm sang đầu chương kế tiếp (ví dụ "Chương 6")
-        val (pages, hitNextBoundary) = trimPagesBeforeNextChapterBoundary(rawPages)
-        if (pages.isEmpty()) {
+        val (boundedPages, hitNextBoundary) = trimPagesBeforeNextChapterBoundary(rawPages)
+        if (boundedPages.isEmpty()) {
             val cleanFallback = fallbackTitle.trim()
             return ChapterScanResult(
                 chapterKey = buildChapterKey(cleanFallback),
@@ -304,6 +352,10 @@ object WdeEpubChapterScanFilter {
                 }
             )
         }
+
+        // Khử trang bị chụp trùng hoàn toàn TRƯỚC khi tính headerCutY giữa trang 2 và trang 3
+        // để tránh 2 ảnh chụp trùng của cùng 1 trang bị hiểu nhầm là header lặp ở đỉnh trang!
+        val pages = dropExactDuplicateRawSwipePages(boundedPages)
 
         val medianBodyHeight = computeMedianBodyHeight(pages)
         val detectedHeaderCutY = detectRepeatedTopHeaderCutY(pages)
@@ -318,7 +370,8 @@ object WdeEpubChapterScanFilter {
             0f
         }
 
-        val perPageLines = ArrayList<List<String>>(pages.size)
+        val normBookTitle = normalizeForCompare(bookTitle)
+        val perPagePositioned = ArrayList<List<PositionedOcrLine>>(pages.size)
         var detectedChapterTitle = ""
         var detectedChapterKey = ""
         var savedClickPoint: NextChapterTrigger.ClickPoint? = null
@@ -336,14 +389,15 @@ object WdeEpubChapterScanFilter {
             if (sorted.isEmpty()) continue
             var working = sorted
 
-            // 1. LỌC PHẦN TRÊN THEO TỪNG TRANG
+            // 1. LỌC PHẦN TRÊN THEO TỪNG TRANG (bao gồm bỏ dòng sát đỉnh trùng tên sách ở MỌI trang kể cả 1–2 trang)
             if (pagePos == 0) {
                 val topResult = filterSwipeFirstPageTop(
                     sorted = working,
                     readingRect = readingRect,
                     headerCutY = effectiveHeaderCutY,
                     medianBodyHeight = medianBodyHeight,
-                    totalPages = pages.size
+                    totalPages = pages.size,
+                    normBookTitle = normBookTitle
                 )
                 working = topResult.remainingBlocks
                 if (topResult.chapterTitle.isNotBlank()) {
@@ -358,14 +412,31 @@ object WdeEpubChapterScanFilter {
                     medianBodyHeight = medianBodyHeight,
                     totalPages = pages.size,
                     chapterKey = detectedChapterKey,
-                    chapterTitle = detectedChapterTitle
+                    chapterTitle = detectedChapterTitle,
+                    normBookTitle = normBookTitle
                 )
             }
 
-            // 2. BỎ FOOTER SỐ TRANG / % / `12/30` Ở MỌI TRANG
+            // 2. BỎ FOOTER SỐ TRANG / % / `12/30` / "Trang cuối của chương · x%" Ở MỌI TRANG
             working = stripBottomFooterBlocks(working, readingRect)
 
-            // 3. LỌC DÒNG ĐIỀU HƯỚNG CUỐI CHƯƠNG (CHỈ XÉT Ở TRANG CUỐI) & LƯU TỌA ĐỘ TRƯỚC KHI XÓA
+            // 3. LỌC "Ấn để sang trang/chương" Ở VÙNG ĐÁY MỌI TRANG (LƯU TỌA ĐỘ NÚT TRƯỚC KHI XÓA)
+            if (working.isNotEmpty()) {
+                val (afterTapFilter, pageTapClick) = extractAndTrimBottomTapPromptBlocks(
+                    blocks = working,
+                    readingRect = readingRect,
+                    viewportWidth = page.viewportWidth.coerceAtLeast(readingRect.right),
+                    viewportHeight = page.viewportHeight.coerceAtLeast(readingRect.bottom),
+                    bottomScrollY = 0,
+                    lastPageIndex = page.pageIndex
+                )
+                if (pageTapClick != null) {
+                    savedClickPoint = pageTapClick
+                }
+                working = afterTapFilter
+            }
+
+            // 4. LỌC DÒNG ĐIỀU HƯỚNG CUỐI CHƯƠNG ĐẦY ĐỦ Ở TRANG CUỐI & LƯU TỌA ĐỘ TRƯỚC KHI XÓA
             if (pagePos == finalPagePos && working.isNotEmpty()) {
                 val (trimmedBlocks, clickPoint) = extractAndTrimBottomNav(
                     blocks = working,
@@ -376,20 +447,35 @@ object WdeEpubChapterScanFilter {
                     lastPageIndex = page.pageIndex,
                     medianBodyHeightOverride = medianBodyHeight
                 )
-                savedClickPoint = clickPoint
+                if (clickPoint != null) {
+                    savedClickPoint = clickPoint
+                }
                 working = trimmedBlocks
             }
 
-            val lines = working.map { it.text }.filter { it.isNotBlank() }
-            if (lines.isNotEmpty()) {
-                perPageLines.add(lines)
+            val positioned = working
+                .filter { it.text.isNotBlank() }
+                .map { blk ->
+                    PositionedOcrLine(
+                        text = blk.text,
+                        rect = blk.rect,
+                        containerIndex = pagePos,
+                        scrollY = 0,
+                        readingRect = readingRect
+                    )
+                }
+            if (positioned.isNotEmpty()) {
+                perPagePositioned.add(positioned)
             }
         }
 
         val resolvedTitle = detectedChapterTitle.ifBlank { fallbackTitle.trim() }
         val resolvedKey = detectedChapterKey.ifBlank { buildChapterKey(resolvedTitle) }
+        // Chế độ lướt ngang: KHÔNG chạy findLineOverlapCount giữa các trang; chỉ bỏ trang chụp trùng hoàn toàn!
+        val dedupedSwipeLines = deduplicateSwipePagesExactOnly(perPagePositioned)
         val joinedParagraphs = assembleEpubParagraphs(
-            perStepOrPageLines = perPageLines,
+            lines = dedupedSwipeLines,
+            isRollMode = false,
             chapterTitle = resolvedTitle,
             chapterKey = resolvedKey
         )
@@ -452,6 +538,30 @@ object WdeEpubChapterScanFilter {
     }
 
     /**
+     * Nhận diện dòng chân trang báo kết thúc chương dạng `"Trang cuối của chương · x%"` (chấp nhận OCR mất dấu).
+     */
+    fun isLastPageOfChapterMarker(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 64) return false
+        val norm = normalizeForCompare(trimmed)
+        return LAST_PAGE_OF_CHAPTER_NORM_REGEX.matches(norm)
+    }
+
+    /**
+     * Kiểm tra trang vuốt ngang hiện tại có hiển thị `"Trang cuối của chương · x%"` ở vùng đáy không.
+     * Khi gặp dòng này ở chế độ lướt ngang -> coi như hết chương, dừng lật trong chương để bước chuyển chương
+     * sau đó chỉ lật tiếp đúng 1 lần sang đầu chương kế tiếp.
+     */
+    fun hasLastPageOfChapterMarker(page: WdeSwipeCapturePage): Boolean {
+        val readingRect = resolveReadingRect(page)
+        val bottomBandTop = readingRect.bottom - readingRect.height * 0.22f
+        return page.blocks.any { blk ->
+            val inBottom = readingRect.height <= 0f || blk.rect.top >= bottomBandTop
+            inBottom && isLastPageOfChapterMarker(blk.text)
+        }
+    }
+
+    /**
      * Kiểm tra trang `page` có phải trang mở đầu chương kế tiếp (ví dụ `"Chương 6"`) hay không,
      * dựa vào `currentChapterKey` của chương hiện tại.
      */
@@ -478,8 +588,6 @@ object WdeEpubChapterScanFilter {
             if (newKey == currentChapterKey) return false
             return true
         }
-        // Khi trang đầu chương N không có tiêu đề rõ ràng:
-        // chỉ coi là mốc sang chương mới nếu block tiêu đề nằm rõ dưới dải header nhỏ (hoặc cỡ chữ bình thường trở lên)
         val topBandLimit = readingRect.top + readingRect.height * 0.08f
         val medianH = computeTypicalLineHeight(sorted)
         val isLikelySmallRunningHeader = anchor.rect.top <= topBandLimit && anchor.rect.height < medianH * 0.9f
@@ -490,23 +598,28 @@ object WdeEpubChapterScanFilter {
     // CHỐNG LẶP TIÊU ĐỀ KHI ĐÓNG GÓI EPUB (Dùng chung với WdeEpubBuilder)
     // =========================================================================
 
-    /**
-     * Khử đoạn mở đầu (nếu có) trùng `chapterTitle` hoặc `chapterKey` sau chuẩn hóa
-     * để đảm bảo mỗi file XHTML chỉ có đúng 1 thẻ `<h1>{chapterTitle}</h1>` và không bị lặp trong `<p>`.
-     */
     fun stripLeadingDuplicateTitle(
         paragraphs: List<String>,
         chapterTitle: String,
         chapterKey: String = buildChapterKey(chapterTitle)
     ): List<String> {
-        if (paragraphs.isEmpty()) return emptyList()
+        val dropCount = countLeadingDuplicateTitleLines(paragraphs, chapterTitle, chapterKey)
+        return if (dropCount == 0) paragraphs else paragraphs.drop(dropCount)
+    }
+
+    private fun countLeadingDuplicateTitleLines(
+        lines: List<String>,
+        chapterTitle: String,
+        chapterKey: String = buildChapterKey(chapterTitle)
+    ): Int {
+        if (lines.isEmpty()) return 0
         val normTitle = normalizeForCompare(chapterTitle)
         val normKey = normalizeForCompare(chapterKey.ifBlank { buildChapterKey(chapterTitle) })
-        if (normTitle.isEmpty() && normKey.isEmpty()) return paragraphs
+        if (normTitle.isEmpty() && normKey.isEmpty()) return 0
 
         var startIdx = 0
-        while (startIdx < paragraphs.size) {
-            val candidate = paragraphs[startIdx].trim()
+        while (startIdx < lines.size) {
+            val candidate = lines[startIdx].trim()
             val normCand = normalizeForCompare(candidate)
             if (normCand.isEmpty()) {
                 startIdx++
@@ -527,7 +640,7 @@ object WdeEpubChapterScanFilter {
                 break
             }
         }
-        return if (startIdx == 0) paragraphs else paragraphs.drop(startIdx)
+        return startIdx
     }
 
     fun buildChapterKey(title: String): String {
@@ -563,8 +676,46 @@ object WdeEpubChapterScanFilter {
     }
 
     // =========================================================================
-    // INTERNAL: SWIPE BOUNDARY & TOP FILTER HELPERS
+    // INTERNAL: TOP BOOK TITLE & SWIPE BOUNDARY / TOP FILTER HELPERS
     // =========================================================================
+
+    private fun stripTopBookTitleBlocks(
+        blocks: List<WdeOcrBlock>,
+        readingRect: WdeOcrRect,
+        normBookTitle: String
+    ): List<WdeOcrBlock> {
+        if (normBookTitle.length < 2 || blocks.isEmpty()) return blocks
+        return blocks.filterNot { isTopEdgeBookTitleMatch(it, readingRect, normBookTitle) }
+    }
+
+    private fun isTopEdgeBookTitleMatch(
+        block: WdeOcrBlock,
+        readingRect: WdeOcrRect,
+        normBookTitle: String
+    ): Boolean {
+        if (normBookTitle.length < 2) return false
+        val inTopBand = readingRect.height <= 0f ||
+            block.rect.top <= readingRect.top + readingRect.height * 0.14f
+        if (!inTopBand) return false
+        if (CHAPTER_ANCHOR_REGEX.matches(block.text)) return false
+        if (endsWithSentencePunctuation(block.text)) return false
+
+        val normBlock = normalizeForCompare(block.text)
+        if (normBlock.length < 2) return false
+        if (normBlock == normBookTitle) return true
+
+        val minLen = min(normBlock.length, normBookTitle.length)
+        val maxLen = max(normBlock.length, normBookTitle.length)
+        if (minLen >= 6 && minLen.toFloat() / maxLen.toFloat() >= 0.55f) {
+            if (normBookTitle.startsWith(normBlock) || normBlock.startsWith(normBookTitle)) {
+                return true
+            }
+            if (computeTokenSimilarity(normBlock, normBookTitle) >= 0.85f) {
+                return true
+            }
+        }
+        return false
+    }
 
     private data class FirstPageTopResult(
         val chapterTitle: String,
@@ -603,13 +754,18 @@ object WdeEpubChapterScanFilter {
         readingRect: WdeOcrRect,
         headerCutY: Float,
         medianBodyHeight: Float,
-        totalPages: Int
+        totalPages: Int,
+        normBookTitle: String
     ): FirstPageTopResult {
         if (sorted.isEmpty()) return FirstPageTopResult("", "", emptyList())
 
+        // Luôn bỏ dòng sát đỉnh trùng tên sách ở trang 1 (kể cả chương chỉ có 1–2 trang)
+        val withoutTopBookTitle = stripTopBookTitleBlocks(sorted, readingRect, normBookTitle)
+        if (withoutTopBookTitle.isEmpty()) return FirstPageTopResult("", "", emptyList())
+
         val maxTopAnchorY = readingRect.top + readingRect.height * 0.65f
         val aboveHeaderBlocks = if (headerCutY > 0f) {
-            sorted.filter { it.rect.bottom <= headerCutY + 0.5f }
+            withoutTopBookTitle.filter { it.rect.bottom <= headerCutY + 0.5f }
         } else {
             emptyList()
         }
@@ -620,15 +776,12 @@ object WdeEpubChapterScanFilter {
         }
 
         val workingAfterHeaderCut = if (aboveAnchor != null) {
-            // Khớp tiêu đề chương ngay trong vùng trên headerCutY -> giữ lại từ anchor trở xuống để tách tiêu đề
-            sorted.filter { it.rect.bottom > aboveAnchor.rect.top + 0.5f }
+            withoutTopBookTitle.filter { it.rect.bottom > aboveAnchor.rect.top + 0.5f }
         } else if (headerCutY > 0f) {
-            // Vùng trên headerCutY KHÔNG khớp tiêu đề chương -> cắt bỏ
-            sorted.filter { it.rect.bottom > headerCutY + 0.5f }
+            withoutTopBookTitle.filter { it.rect.bottom > headerCutY + 0.5f }
         } else if (totalPages <= 2) {
-            // Fallback 1–2 trang: kiểm tra từng block sát đỉnh; nếu không khớp tiêu đề chương mà thỏa điều kiện header lặp thì bỏ
             val topBandLimit = readingRect.top + readingRect.height * 0.12f
-            sorted.filter { blk ->
+            withoutTopBookTitle.filter { blk ->
                 val inTopBand = blk.rect.top <= topBandLimit
                 if (!inTopBand) {
                     true
@@ -639,7 +792,7 @@ object WdeEpubChapterScanFilter {
                 }
             }
         } else {
-            sorted
+            withoutTopBookTitle
         }
 
         // Bước 2: Tìm mốc tiêu đề chương trên trang 1
@@ -702,12 +855,17 @@ object WdeEpubChapterScanFilter {
         medianBodyHeight: Float,
         totalPages: Int,
         chapterKey: String,
-        chapterTitle: String
+        chapterTitle: String,
+        normBookTitle: String
     ): List<WdeOcrBlock> {
         val topBandLimit = readingRect.top + readingRect.height * 0.12f
         val normTitle = normalizeForCompare(chapterTitle)
 
         return sorted.filter { blk ->
+            // Luôn bỏ dòng sát đỉnh trùng tên sách ở MỌI trang (kể cả chương chỉ có 1–2 trang)
+            if (isTopEdgeBookTitleMatch(blk, readingRect, normBookTitle)) {
+                return@filter false
+            }
             // Từ trang 2 trở đi: cắt mọi block có rect.bottom <= headerCutY
             if (headerCutY > 0f && blk.rect.bottom <= headerCutY + 0.5f) {
                 return@filter false
@@ -845,11 +1003,65 @@ object WdeEpubChapterScanFilter {
 
     private fun isPageFooterBlock(block: WdeOcrBlock, readingRect: WdeOcrRect): Boolean {
         val text = block.text.trim()
-        if (text.isEmpty() || text.length > 28) return false
+        if (text.isEmpty()) return false
+        val inLastChapterFooterBand = readingRect.height <= 0f ||
+            block.rect.top >= readingRect.bottom - readingRect.height * 0.22f
+        if (inLastChapterFooterBand && isLastPageOfChapterMarker(text)) {
+            return true
+        }
+        if (text.length > 28) return false
         val inBottomBand = readingRect.height <= 0f ||
             block.rect.top >= readingRect.bottom - readingRect.height * 0.14f
         if (!inBottomBand) return false
         return PAGE_FOOTER_REGEX.matches(text)
+    }
+
+    /**
+     * Lọc cụm `"Ấn để sang trang/chương"` (và các biến thể chạm/nhấn/bấm) ở vùng đáy MỌI trang/nhịp,
+     * đồng thời lưu tọa độ nút (`ClickPoint`) TRƯỚC khi xóa khỏi danh sách khối.
+     */
+    private fun extractAndTrimBottomTapPromptBlocks(
+        blocks: List<WdeOcrBlock>,
+        readingRect: WdeOcrRect,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        bottomScrollY: Int,
+        lastPageIndex: Int
+    ): Pair<List<WdeOcrBlock>, NextChapterTrigger.ClickPoint?> {
+        if (blocks.isEmpty()) return blocks to null
+        val bottomBandTop = readingRect.bottom - readingRect.height * 0.18f
+        var capturedClick: NextChapterTrigger.ClickPoint? = null
+        val kept = ArrayList<WdeOcrBlock>(blocks.size)
+
+        val safeVpW = viewportWidth.coerceAtLeast(readingRect.right).coerceAtLeast(1f)
+        val safeVpH = viewportHeight.coerceAtLeast(readingRect.bottom).coerceAtLeast(1f)
+
+        for (blk in blocks) {
+            val inBottomBand = readingRect.height <= 0f || blk.rect.top >= bottomBandTop
+            if (inBottomBand && isBottomTapToTurnPrompt(blk.text)) {
+                capturedClick = NextChapterTrigger.ClickPoint(
+                    x = blk.rect.centerX,
+                    y = blk.rect.centerY,
+                    bottomScrollY = bottomScrollY,
+                    lastPageIndex = lastPageIndex,
+                    relX = (blk.rect.centerX / safeVpW).coerceIn(0.05f, 0.95f),
+                    relY = (blk.rect.centerY / safeVpH).coerceIn(0.05f, 0.95f),
+                    labelText = blk.text
+                )
+            } else {
+                kept.add(blk)
+            }
+        }
+        return kept to capturedClick
+    }
+
+    private fun isBottomTapToTurnPrompt(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 52) return false
+        if (endsWithSentencePunctuation(trimmed)) return false
+        val norm = normalizeForCompare(trimmed)
+        if (norm.isEmpty()) return false
+        return TAP_TO_TURN_NORM_PHRASES.any { norm.contains(it) }
     }
 
     private fun extractAndTrimBottomNav(
@@ -875,7 +1087,8 @@ object WdeEpubChapterScanFilter {
         while (idx >= minInspectIdx && inspectedRows < 2) {
             val candidate = blocks[idx]
             val prevBlock = findBlockStrictlyAbove(blocks, idx)
-            val matchesKeyword = isExplicitBottomNavPhrase(candidate.text)
+            val isLikelyNavButtonText = candidate.text.length <= 42 && !endsWithSentencePunctuation(candidate.text)
+            val matchesKeyword = isLikelyNavButtonText && isExplicitBottomNavPhrase(candidate.text)
             val matchesCenteredDetachedShort = isCenteredShortDetachedBottomNav(
                 block = candidate,
                 prevBlockAbove = prevBlock,
@@ -905,7 +1118,6 @@ object WdeEpubChapterScanFilter {
             return blocks to null
         }
 
-        // Trích xuất tọa độ bấm chuyển chương TRƯỚC khi xóa chữ của cụm điều hướng khỏi nội dung EPUB
         val navBlocks = removedIndices.sorted().map { blocks[it] }
         val chosenButton = navBlocks.firstOrNull { isNextChapterActionPhrase(it.text) }
             ?: navBlocks.firstOrNull { !isNonNextUiOnlyPhrase(it.text) }
@@ -968,6 +1180,7 @@ object WdeEpubChapterScanFilter {
     }
 
     private fun isNextChapterActionPhrase(text: String): Boolean {
+        if (isBottomTapToTurnPrompt(text)) return true
         val low = text.lowercase(Locale.ROOT)
         return NEXT_CHAPTER_PHRASES.any { low.contains(it) }
     }
@@ -978,63 +1191,281 @@ object WdeEpubChapterScanFilter {
     }
 
     private fun isExplicitBottomNavPhrase(text: String): Boolean {
+        if (isBottomTapToTurnPrompt(text)) return true
         val low = text.lowercase(Locale.ROOT)
         return ALL_BOTTOM_NAV_PHRASES.any { low.contains(it) }
     }
 
     // =========================================================================
-    // INTERNAL: GHÉP ĐOẠN CHUẨN EPUB (KHÔNG GỘP ĐOẠN NGẮN, KHÔNG TÁCH CÂU)
+    // INTERNAL: KHỬ TRÙNG TÁCH RIÊNG CHO SWIPE & ROLL
+    // =========================================================================
+
+    /**
+     * Khử trang bị chụp trùng hoàn toàn ở tầng raw pages trước khi so khớp `headerCutY`
+     * (chỉ loại trang có toàn bộ các dòng chữ chuẩn hóa khớp 100% với trang liền trước).
+     */
+    private fun dropExactDuplicateRawSwipePages(
+        pages: List<WdeSwipeCapturePage>
+    ): List<WdeSwipeCapturePage> {
+        if (pages.size <= 1) return pages
+        val kept = ArrayList<WdeSwipeCapturePage>(pages.size)
+        var prevNormalizedLines: List<String>? = null
+
+        for (page in pages) {
+            val curNormalizedLines = page.blocks
+                .mapNotNull { blk -> cleanOcrLineText(blk.text).takeIf { it.isNotEmpty() } }
+            val isExactDup = prevNormalizedLines != null &&
+                prevNormalizedLines.size == curNormalizedLines.size &&
+                curNormalizedLines.isNotEmpty() &&
+                prevNormalizedLines.indices.all { i ->
+                    areOcrLinesEquivalent(prevNormalizedLines[i], curNormalizedLines[i])
+                }
+            if (isExactDup) continue
+            kept.add(page)
+            prevNormalizedLines = curNormalizedLines
+        }
+        return kept
+    }
+
+    /**
+     * Lướt ngang (Swipe): KHÔNG chạy `findLineOverlapCount` giữa các trang.
+     * Chỉ bỏ trang bị chụp trùng hoàn toàn so với trang liền trước.
+     */
+    private fun deduplicateSwipePagesExactOnly(
+        perPageLines: List<List<PositionedOcrLine>>
+    ): List<PositionedOcrLine> {
+        if (perPageLines.isEmpty()) return emptyList()
+        val result = ArrayList<PositionedOcrLine>(perPageLines.sumOf { it.size })
+        var prevPage: List<PositionedOcrLine>? = null
+
+        for (page in perPageLines) {
+            if (page.isEmpty()) continue
+            if (prevPage != null && isCompleteDuplicateSwipePage(prevPage, page)) {
+                continue
+            }
+            result.addAll(page)
+            prevPage = page
+        }
+        return result
+    }
+
+    private fun isCompleteDuplicateSwipePage(
+        prevPage: List<PositionedOcrLine>,
+        curPage: List<PositionedOcrLine>
+    ): Boolean {
+        if (prevPage.size != curPage.size || prevPage.isEmpty()) return false
+        for (i in prevPage.indices) {
+            if (!areOcrLinesEquivalent(prevPage[i].text, curPage[i].text)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Cuộn dọc (Roll): khử trùng theo tọa độ tuyệt đối trong tài liệu `(scrollY + rect.top)`,
+     * KHÔNG chỉ so chữ giống nhau — nên hai câu giống hệt nhau ở hai vị trí dọc khác nhau vẫn được giữ lại.
+     */
+    private fun deduplicateRollStepsByPosition(
+        perStepLines: List<List<PositionedOcrLine>>
+    ): List<PositionedOcrLine> {
+        if (perStepLines.isEmpty()) return emptyList()
+        val kept = ArrayList<PositionedOcrLine>(perStepLines.sumOf { it.size })
+        kept.addAll(perStepLines.first())
+
+        var prevStep = perStepLines.first()
+        for (s in 1 until perStepLines.size) {
+            val curStep = perStepLines[s]
+            if (curStep.isEmpty()) continue
+
+            val prevScrollY = prevStep.first().scrollY
+            val curScrollY = curStep.first().scrollY
+
+            if (curScrollY == prevScrollY) {
+                // Trường hợp trang dùng khung cuộn nội bộ làm scrollY không đổi:
+                // bỏ nếu trùng hoàn toàn cả nhịp; nếu nội dung mới hơn thì dùng overlap an toàn.
+                if (isCompleteDuplicateSwipePage(prevStep, curStep)) {
+                    continue
+                }
+                val overlap = findLineOverlapCount(kept.map { it.text }, curStep.map { it.text })
+                val toAdd = if (overlap > 0) curStep.drop(overlap) else curStep
+                kept.addAll(toAdd)
+                prevStep = curStep
+                continue
+            }
+
+            // So khớp theo vị trí tuyệt đối (scrollY + rect.top / centerY)
+            val newlyKept = ArrayList<PositionedOcrLine>(curStep.size)
+            for (curLine in curStep) {
+                val curDocTop = curLine.scrollY + curLine.rect.top
+                val curDocBottom = curLine.scrollY + curLine.rect.bottom
+                val curDocCenterY = (curDocTop + curDocBottom) * 0.5f
+                val lineH = curLine.rect.height.coerceAtLeast(24f)
+                val posTolerance = max(lineH * 1.25f, 38f)
+
+                val overlapsExistingAtSameDocPos = kept.any { prevLine ->
+                    val prevDocTop = prevLine.scrollY + prevLine.rect.top
+                    val prevDocBottom = prevLine.scrollY + prevLine.rect.bottom
+                    val prevDocCenterY = (prevDocTop + prevDocBottom) * 0.5f
+                    val yClose = abs(curDocCenterY - prevDocCenterY) <= posTolerance ||
+                        abs(curDocTop - prevDocTop) <= posTolerance
+                    yClose && areOcrLinesEquivalent(prevLine.text, curLine.text)
+                }
+
+                if (!overlapsExistingAtSameDocPos) {
+                    newlyKept.add(curLine)
+                }
+            }
+
+            if (newlyKept.isNotEmpty()) {
+                kept.addAll(newlyKept)
+            }
+            prevStep = curStep
+        }
+
+        return kept
+    }
+
+    // =========================================================================
+    // INTERNAL: GHÉP ĐOẠN CHUẨN EPUB THEO TỌA ĐỘ HÌNH HỌC
     // =========================================================================
 
     private fun assembleEpubParagraphs(
-        perStepOrPageLines: List<List<String>>,
+        lines: List<PositionedOcrLine>,
+        isRollMode: Boolean,
         chapterTitle: String = "",
         chapterKey: String = ""
     ): List<String> {
-        if (perStepOrPageLines.isEmpty()) return emptyList()
+        if (lines.isEmpty()) return emptyList()
 
-        // Bước 1: Khử trùng dòng gối đầu giữa các nhịp cuộn / trang liên tiếp
-        val dedupedLines = ArrayList<String>(perStepOrPageLines.sumOf { it.size })
-        dedupedLines.addAll(perStepOrPageLines.first())
-
-        for (i in 1 until perStepOrPageLines.size) {
-            val nextLines = perStepOrPageLines[i]
-            if (nextLines.isEmpty()) continue
-
-            val overlapCount = findLineOverlapCount(dedupedLines, nextLines)
-            val remaining = if (overlapCount > 0) nextLines.drop(overlapCount) else nextLines
-            dedupedLines.addAll(remaining)
-        }
-
-        if (dedupedLines.isEmpty()) return emptyList()
-
-        // Khử dòng mở đầu trùng tiêu đề chương TRƯỚC khi nối dòng (tránh tiêu đề không dấu chấm bị dính vào đoạn 1)
-        val sanitizedLines = stripLeadingDuplicateTitle(
-            paragraphs = dedupedLines,
+        // Khử dòng mở đầu trùng tiêu đề chương TRƯỚC khi ghép đoạn (giữ nguyên tọa độ cho các dòng còn lại)
+        val dropCount = countLeadingDuplicateTitleLines(
+            lines = lines.map { it.text },
             chapterTitle = chapterTitle,
             chapterKey = chapterKey
         )
-        if (sanitizedLines.isEmpty()) return emptyList()
+        val sanitized = if (dropCount > 0) lines.drop(dropCount) else lines
+        if (sanitized.isEmpty()) return emptyList()
 
-        // Bước 2: Nối dòng trước với dòng kế tiếp bằng 1 khoảng trắng CHỈ KHI
-        // dòng trước CHƯA kết thúc bằng (. ! ? … " ”).
-        // Không gộp nhiều đoạn ngắn đã kết câu và KHÔNG tách vụn theo câu!
-        val paragraphs = ArrayList<String>(sanitizedLines.size)
-        for (rawLine in sanitizedLines) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
-            if (paragraphs.isEmpty()) {
-                paragraphs.add(line)
+        // Thống kê bố cục cột đọc của chương
+        val heights = sanitized.map { it.rect.height }.filter { it > 1f }.sorted()
+        val typicalLineHeight = if (heights.isNotEmpty()) heights[heights.size / 2] else 24f
+
+        val leftSamples = (sanitized.filter { it.text.length >= 12 }.ifEmpty { sanitized })
+            .map { it.rect.left }
+            .sorted()
+        val bodyLeftEdge = leftSamples[(leftSamples.size * 0.20f).toInt().coerceIn(0, leftSamples.lastIndex)]
+
+        val rightSamples = (sanitized.filter { it.text.length >= 16 }.ifEmpty { sanitized })
+            .map { it.rect.right }
+            .sorted()
+        val bodyRightEdge = rightSamples[(rightSamples.size * 0.80f).toInt().coerceIn(0, rightSamples.lastIndex)]
+        val typicalLineWidth = (bodyRightEdge - bodyLeftEdge).coerceAtLeast(100f)
+
+        // Khoảng cách dòng bình thường trong cùng đoạn (thu thập các gap wrapped bình thường <= 0.58x chiều cao dòng)
+        val intraGaps = ArrayList<Float>(sanitized.size)
+        for (i in 1 until sanitized.size) {
+            val prev = sanitized[i - 1]
+            val cur = sanitized[i]
+            val gap = if (cur.containerIndex == prev.containerIndex) {
+                cur.rect.top - prev.rect.bottom
+            } else if (isRollMode && cur.scrollY != prev.scrollY) {
+                (cur.scrollY + cur.rect.top) - (prev.scrollY + prev.rect.bottom)
+            } else {
                 continue
             }
-            val prev = paragraphs.last()
-            if (!endsWithSentencePunctuation(prev)) {
-                paragraphs[paragraphs.lastIndex] = "${prev.trimEnd()} ${line.trimStart()}"
-            } else {
-                paragraphs.add(line)
+            if (gap >= -typicalLineHeight * 0.2f && gap <= typicalLineHeight * 0.58f) {
+                intraGaps.add(gap.coerceAtLeast(0f))
             }
         }
+        val typicalLineGap = if (intraGaps.isNotEmpty()) {
+            intraGaps.sort()
+            intraGaps[(intraGaps.size * 0.35f).toInt().coerceIn(0, intraGaps.lastIndex)]
+                .coerceIn(2f, typicalLineHeight * 0.55f)
+        } else {
+            typicalLineHeight * 0.35f
+        }
+
+        val largeGapThreshold = max(typicalLineGap * 1.45f, typicalLineHeight * 0.68f)
+        val indentThreshold = max(typicalLineHeight * 0.65f, typicalLineWidth * 0.045f)
+
+        val paragraphs = ArrayList<String>(sanitized.size)
+        var prevLine: PositionedOcrLine? = null
+
+        for (curLine in sanitized) {
+            val text = curLine.text.trim()
+            if (text.isEmpty()) continue
+
+            if (paragraphs.isEmpty() || prevLine == null) {
+                paragraphs.add(text)
+                prevLine = curLine
+                continue
+            }
+
+            val prev = prevLine
+            val prevEndsSentence = endsWithSentencePunctuation(prev.text)
+            val curIsIndented = (curLine.rect.left - bodyLeftEdge) >= indentThreshold
+            val curStartsDialogue = startsWithDialogueDash(text)
+            val prevWidth = prev.rect.width.coerceAtLeast(0f)
+            val prevIsSignificantlyShorter =
+                (prev.rect.right < bodyRightEdge - typicalLineWidth * 0.14f) ||
+                    (prevWidth < typicalLineWidth * 0.84f)
+
+            val shouldStartNewParagraph = if (curLine.containerIndex == prev.containerIndex) {
+                val verticalGap = curLine.rect.top - prev.rect.bottom
+                val hasLargeGap = verticalGap > largeGapThreshold
+                hasLargeGap ||
+                    curIsIndented ||
+                    curStartsDialogue ||
+                    (prevEndsSentence && prevIsSignificantlyShorter)
+            } else if (isRollMode) {
+                // Chuyển nhịp cuộn dọc
+                if (!prevEndsSentence) {
+                    false
+                } else {
+                    val docGap = if (curLine.scrollY != prev.scrollY) {
+                        (curLine.scrollY + curLine.rect.top) - (prev.scrollY + prev.rect.bottom)
+                    } else {
+                        0f
+                    }
+                    val hasLargeDocGap = curLine.scrollY != prev.scrollY && docGap > largeGapThreshold
+                    hasLargeDocGap ||
+                        curIsIndented ||
+                        curStartsDialogue ||
+                        prevIsSignificantlyShorter
+                }
+            } else {
+                // Chuyển sang trang mới (Swipe):
+                // - Câu bị cắt giữa 2 trang (!prevEndsSentence) -> LUÔN nối lại!
+                // - Dòng cuối trang trước đã kết câu: chỉ nối chung đoạn nếu nó chạy sát mép phải ở vùng dưới trang
+                //   và dòng đầu trang sau không thụt đầu dòng / không mở thoại.
+                if (!prevEndsSentence) {
+                    false
+                } else {
+                    val prevEndedEarlyOnPage = prev.readingRect.height > 0f &&
+                        prev.rect.bottom < prev.readingRect.top + prev.readingRect.height * 0.60f
+                    curIsIndented ||
+                        curStartsDialogue ||
+                        prevIsSignificantlyShorter ||
+                        prevEndedEarlyOnPage
+                }
+            }
+
+            if (shouldStartNewParagraph) {
+                paragraphs.add(text)
+            } else {
+                paragraphs[paragraphs.lastIndex] = "${paragraphs.last().trimEnd()} ${text.trimStart()}"
+            }
+            prevLine = curLine
+        }
+
         return paragraphs
+    }
+
+    private fun startsWithDialogueDash(text: String): Boolean {
+        val t = text.trimStart()
+        if (t.isEmpty()) return false
+        return t.startsWith("—") || t.startsWith("–") || t.startsWith("- ")
     }
 
     private fun findLineOverlapCount(prev: List<String>, next: List<String>): Int {

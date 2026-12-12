@@ -118,6 +118,9 @@ object WdeScraperEngine {
     private var scrapeJob: Job? = null
 
     private val collectedChapters = CopyOnWriteArrayList<WdeScrapedChapter>()
+    private val chapterSequenceTracker = WdeChapterSequenceTracker()
+    @Volatile
+    private var pendingSequenceGapBypass: Pair<String, Int>? = null
     private val visitedUrls: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
     private val seenContentFingerprints: MutableSet<Int> = Collections.synchronizedSet(HashSet())
     private val customNextTargetsByHost = LinkedHashMap<String, WdeCustomNextTarget>()
@@ -2356,6 +2359,7 @@ object WdeScraperEngine {
         _state.update {
             it.copy(
                 phase = WdeScrapePhase.PAUSED_OBSTACLE,
+                isCapturingScreenshot = false,
                 obstacleReason = pauseMsg,
                 statusMessage = pauseMsg,
                 errorMessage = null
@@ -3355,6 +3359,8 @@ object WdeScraperEngine {
         scrapeJob = null
         setWebViewTurboMode(webView, false)
         collectedChapters.clear()
+        chapterSequenceTracker.reset()
+        pendingSequenceGapBypass = null
         visitedUrls.clear()
         seenContentFingerprints.clear()
         activeRemainingSourceLinks.clear()
@@ -3368,6 +3374,7 @@ object WdeScraperEngine {
             it.copy(
                 phase = WdeScrapePhase.IDLE,
                 isRunningInBackground = false,
+                isCapturingScreenshot = false,
                 remainingBackgroundSeconds = -1L,
                 scrapedChapterCount = 0,
                 collectTotalTarget = 0,
@@ -3508,11 +3515,14 @@ object WdeScraperEngine {
 
             suspend fun captureFilteredUnit(): FilteredEpubCapture {
                 val fontSig = resolveScraperFontSignature(wv)
+                val bookTitleHint = resolveActiveBookTitleHint()
                 if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
                     val rollRes = WdeRollOcrCollector.gatherChapterForEpub(
                         webView = wv,
                         resolveActivity = { view -> resolveActivityForWebView(view) },
-                        isCancelled = { isManualPauseOrStopRequested }
+                        isCancelled = { isManualPauseOrStopRequested },
+                        bookTitle = bookTitleHint,
+                        onCapturingScreenshotChanged = { capturing -> setCapturingScreenshot(capturing) }
                     )
                     if (rollRes != null && rollRes.scanResult.paragraphs.isNotEmpty()) {
                         val sr = rollRes.scanResult
@@ -3536,14 +3546,18 @@ object WdeScraperEngine {
                             resolveActivity = { view -> resolveActivityForWebView(view) },
                             headerCutCache = epubSwipeHeaderCutCache,
                             fontSignature = fontSig,
-                            isCancelled = { isManualPauseOrStopRequested }
+                            isCancelled = { isManualPauseOrStopRequested },
+                            bookTitle = bookTitleHint,
+                            onCapturingScreenshotChanged = { capturing -> setCapturingScreenshot(capturing) }
                         )
                     } else {
                         WdeSwipeOcrCollector.captureSinglePageForEpub(
                             webView = wv,
                             resolveActivity = { view -> resolveActivityForWebView(view) },
                             headerCutCache = epubSwipeHeaderCutCache,
-                            fontSignature = fontSig
+                            fontSignature = fontSig,
+                            bookTitle = bookTitleHint,
+                            onCapturingScreenshotChanged = { capturing -> setCapturingScreenshot(capturing) }
                         )
                     }
                     if (swipeRes != null && swipeRes.scanResult.paragraphs.isNotEmpty()) {
@@ -3580,11 +3594,36 @@ object WdeScraperEngine {
                 )
             }
 
+            suspend fun waitAfterTurnUntilStatic() {
+                if (isPageCurrentlyLoading) {
+                    waitForPageSettled(maxWaitMs = 9_000L)
+                }
+                if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                    WdeRollOcrCollector.waitUntilViewportSettled(
+                        webView = wv,
+                        resolveActivity = { view -> resolveActivityForWebView(view) },
+                        onCapturingScreenshotChanged = { capturing -> setCapturingScreenshot(capturing) },
+                        isCancelled = { isManualPauseOrStopRequested },
+                        initialDelayMs = 260L,
+                        maxWaitMs = 1_200L
+                    )
+                } else {
+                    WdeSwipeOcrCollector.waitUntilViewportSettled(
+                        webView = wv,
+                        resolveActivity = { view -> resolveActivityForWebView(view) },
+                        onCapturingScreenshotChanged = { capturing -> setCapturingScreenshot(capturing) },
+                        isCancelled = { isManualPauseOrStopRequested },
+                        initialDelayMs = 260L,
+                        maxWaitMs = 1_200L
+                    )
+                }
+            }
+
             suspend fun advanceToNextUnit(trigger: NextChapterTrigger, hostKey: String) {
                 when (trigger) {
                     is NextChapterTrigger.AlreadyAtNextBoundary -> {
-                        // WebView đã đứng đúng trang đầu của chương N+1 -> không vuốt thêm để tránh nhảy cóc
-                        delay(180L)
+                        // WebView đã đứng đúng trang đầu của chương N+1 -> chờ khung hình ổn định, không vuốt thêm
+                        waitAfterTurnUntilStatic()
                         return
                     }
                     is NextChapterTrigger.ClickPoint -> {
@@ -3620,9 +3659,17 @@ object WdeScraperEngine {
                     }
                 }
                 delay(WdeWebPageCaptureHelper.PAGE_SETTLE_DELAY_MS)
+                waitAfterTurnUntilStatic()
             }
 
             try {
+                chapterSequenceTracker.seedFromChapters(collectedChapters)
+                pendingSequenceGapBypass?.let { (partKey, chNum) ->
+                    chapterSequenceTracker.allowResumingAtGapTarget(partKey, chNum)
+                    pendingSequenceGapBypass = null
+                }
+                var consecutiveDuplicateChapterSkips = 0
+
                 var lastNormalizedFp = collectedChapters.lastOrNull()?.let { ch ->
                     WdeWebPageCaptureHelper.buildNormalizedFingerprint(ch.paragraphs.joinToString("\n"))
                 }.orEmpty()
@@ -3651,9 +3698,13 @@ object WdeScraperEngine {
                                 customTarget = customNextTargetsByHost[hostKey]
                             )
                             delay(1_200L)
+                            waitAfterTurnUntilStatic()
                         }
                     }
                 }
+
+                // Chờ trang ban đầu đứng yên trước khi chụp chương đầu tiên
+                waitAfterTurnUntilStatic()
 
                 while (collectedChapters.size < effectiveLimit) {
                     val targetSlot = collectedChapters.size + 1
@@ -3720,9 +3771,7 @@ object WdeScraperEngine {
                                 step.waitMs
                             }
                             delay(effectiveWaitMs)
-                            if (isPageCurrentlyLoading) {
-                                waitForPageSettled(maxWaitMs = 6_000L)
-                            }
+                            waitAfterTurnUntilStatic()
                             unitCapture = captureFilteredUnit()
                             captured = unitCapture.captured
                             curFp = WdeWebPageCaptureHelper.buildNormalizedFingerprint(captured.rawText)
@@ -3747,10 +3796,68 @@ object WdeScraperEngine {
                         break
                     }
 
-                    // 3. Lưu trang/chương mới vào bộ đệm EPUB kèm Mục lục tự động & Checkpoint mỗi 3 trang
+                    // 3. Thẩm định số chương (chống lặp & chống nhảy/sót chương, cho phép đánh số lại theo Phần/Quyển)
                     val pageUrl = captured.pageUrl.ifBlank {
                         getCurrentWebViewUrlMainSafe(_state.value.currentUrl, "")
                     }
+                    val nextSeqNum = (appendTarget?.existingChapterCount ?: 0) + collectedChapters.size + 1
+                    val rawTitle = captured.chapterTitle.trim()
+                    val baseTitle = when {
+                        rawTitle.isNotBlank() -> rawTitle
+                        cfg.unit == WdeScanUnit.PAGES -> "Trang $nextSeqNum"
+                        else -> "Chương $nextSeqNum"
+                    }
+                    val cleanParagraphsPreCheck = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
+                        paragraphs = captured.paragraphs,
+                        chapterTitle = baseTitle,
+                        chapterKey = WdeEpubChapterScanFilter.buildChapterKey(baseTitle)
+                    )
+                    val seqFp = WdeChapterSequenceTracker.buildNormalizedContentFingerprint(
+                        cleanParagraphsPreCheck.joinToString("\n")
+                    )
+
+                    var acceptedChapterRef: ParsedChapterRef? = null
+                    if (cfg.unit == WdeScanUnit.CHAPTERS) {
+                        when (val decision = chapterSequenceTracker.evaluate(
+                            title = baseTitle,
+                            normalizedContentFp = seqFp,
+                            leadingParagraphs = cleanParagraphsPreCheck
+                        )) {
+                            is ChapterSequenceDecision.DuplicateSkip -> {
+                                consecutiveDuplicateChapterSkips++
+                                Log.w(TAG, "Skipped duplicate chapter #${decision.chapterNumber}: '${decision.title}' (count=$consecutiveDuplicateChapterSkips)")
+                                if (consecutiveDuplicateChapterSkips >= 3) {
+                                    _state.update {
+                                        it.copy(statusMessage = "Đã đến cuối sách (bỏ qua chương trùng lặp).")
+                                    }
+                                    break
+                                }
+                                _state.update {
+                                    it.copy(statusMessage = "Bỏ qua chương lặp ($baseTitle) • Đang chuyển tiếp…")
+                                }
+                                val hostKey = normalizeHost(pageUrl.ifBlank { _state.value.currentUrl })
+                                advanceToNextUnit(unitCapture.nextTrigger, hostKey)
+                                continue
+                            }
+                            is ChapterSequenceDecision.SkippedGap -> {
+                                pendingSequenceGapBypass = decision.partOrVolumeKey to decision.currentNumber
+                                Log.w(TAG, "Chapter sequence gap detected: ${decision.previousNumber} -> ${decision.currentNumber}")
+                                pauseForObstacle(ctx, decision.buildUserAlertMessage())
+                                return@launch
+                            }
+                            is ChapterSequenceDecision.AcceptedPartReset -> {
+                                consecutiveDuplicateChapterSkips = 0
+                                acceptedChapterRef = decision.ref
+                                Log.i(TAG, "Chapter numbering reset for new part/volume: '${decision.previousPartKey}' -> '${decision.newPartKey}'")
+                            }
+                            is ChapterSequenceDecision.Accepted -> {
+                                consecutiveDuplicateChapterSkips = 0
+                                acceptedChapterRef = decision.ref
+                            }
+                        }
+                    }
+
+                    // 4. Lưu trang/chương mới vào bộ đệm EPUB kèm Mục lục tự động & Checkpoint mỗi 3 trang
                     if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
                         lastKnownWebUrl = pageUrl
                         persistLastUrl(pageUrl)
@@ -3774,13 +3881,6 @@ object WdeScraperEngine {
                         currentBookTitle
                     }
 
-                    val nextSeqNum = (appendTarget?.existingChapterCount ?: 0) + collectedChapters.size + 1
-                    val rawTitle = captured.chapterTitle.trim()
-                    val baseTitle = when {
-                        rawTitle.isNotBlank() -> rawTitle
-                        cfg.unit == WdeScanUnit.PAGES -> "Trang $nextSeqNum"
-                        else -> "Chương $nextSeqNum"
-                    }
                     val resolvedChapterTitle = if (
                         collectedChapters.isNotEmpty() &&
                         collectedChapters.last().title.equals(baseTitle, ignoreCase = true)
@@ -3791,10 +3891,14 @@ object WdeScraperEngine {
                     }
 
                     val cleanParagraphs = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
-                        paragraphs = captured.paragraphs,
+                        paragraphs = cleanParagraphsPreCheck,
                         chapterTitle = resolvedChapterTitle,
                         chapterKey = WdeEpubChapterScanFilter.buildChapterKey(resolvedChapterTitle)
                     )
+
+                    if (acceptedChapterRef != null) {
+                        chapterSequenceTracker.recordAccepted(acceptedChapterRef, seqFp)
+                    }
 
                     collectedChapters.add(
                         WdeScrapedChapter(
@@ -3835,7 +3939,7 @@ object WdeScraperEngine {
                         break
                     }
 
-                    // 4. Lật sang trang/chương kế tiếp dựa trên NextChapterTrigger đã trích xuất trước khi lọc
+                    // 5. Lật sang trang/chương kế tiếp dựa trên NextChapterTrigger đã trích xuất trước khi lọc
                     val hostKey = normalizeHost(pageUrl.ifBlank { _state.value.currentUrl })
                     advanceToNextUnit(unitCapture.nextTrigger, hostKey)
                 }
@@ -3850,6 +3954,7 @@ object WdeScraperEngine {
                         it.copy(
                             phase = WdeScrapePhase.READY_TO_SAVE,
                             isRunningInBackground = false,
+                            isCapturingScreenshot = false,
                             remainingBackgroundSeconds = -1L,
                             statusMessage = "Đã quét xong ${collectedChapters.size} $unitLabel — đặt tên & chọn bìa để lưu vào Thư viện."
                         )
@@ -3868,8 +3973,27 @@ object WdeScraperEngine {
                     ctx,
                     "Quá trình quét tạm dừng do trang web phản hồi chậm. Hãy kiểm tra trang đọc rồi bấm Tiếp tục quét."
                 )
+            } finally {
+                setCapturingScreenshot(false)
             }
         }
+    }
+
+    private fun setCapturingScreenshot(capturing: Boolean) {
+        _state.update {
+            if (it.isCapturingScreenshot == capturing) it else it.copy(isCapturingScreenshot = capturing)
+        }
+    }
+
+    private fun resolveActiveBookTitleHint(): String {
+        val st = _state.value
+        val detected = st.detectedStory?.bookTitle?.trim().orEmpty()
+        if (detected.isNotBlank()) return detected
+        val current = st.bookTitle.trim()
+        if (current.isNotBlank() && !current.startsWith("Truyện từ")) return current
+        val appendTitle = st.appendTargetBookTitle?.trim().orEmpty()
+        if (appendTitle.isNotBlank()) return appendTitle
+        return ""
     }
 
     private fun resolveActivityForWebView(wv: WebView): Activity? {
@@ -3901,6 +4025,7 @@ object WdeScraperEngine {
         _state.update {
             it.copy(
                 phase = WdeScrapePhase.PAUSED_OBSTACLE,
+                isCapturingScreenshot = false,
                 obstacleReason = reason,
                 statusMessage = "Tạm dừng: $reason"
             )

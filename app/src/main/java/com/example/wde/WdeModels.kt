@@ -364,7 +364,9 @@ data class WdeSessionState(
     /** Mục lục tự động cập nhật theo thời gian thực trong lúc quét (chương, phần, tiêu đề chữ to). */
     val autoTocPreview: List<WdeAutoTocItem> = emptyList(),
     /** Đang phân tích DOM / dò Mục lục theo yêu cầu khi người dùng mở hộp thoại Quét hoặc Quét tiếp. */
-    val isInspectingSourcePage: Boolean = false
+    val isInspectingSourcePage: Boolean = false,
+    /** Đang chụp khung hình OCR của WebView -> ẩn tức thời toàn bộ lớp phủ giao diện ứng dụng để không lọt rác vào EPUB. */
+    val isCapturingScreenshot: Boolean = false
 ) {
     val isAppendSession: Boolean
         get() = !appendTargetBookId.isNullOrBlank()

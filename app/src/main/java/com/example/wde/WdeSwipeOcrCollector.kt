@@ -89,6 +89,7 @@ internal object WdeSwipeOcrCollector {
         headerCutCache: WdeSwipeHeaderCutCache,
         fontSignature: String,
         isCancelled: () -> Boolean,
+        bookTitle: String = "",
         onMarkProgrammaticGesture: () -> Unit = {},
         onCapturingScreenshotChanged: (Boolean) -> Unit = {},
         onScanningChanged: (scanning: Boolean, pageCount: Int) -> Unit = { _, _ -> }
@@ -179,8 +180,11 @@ internal object WdeSwipeOcrCollector {
                     }
                 }
 
-                // Nếu trang hiện tại có nút chuyển chương ở cuối trang -> dừng lật ngay!
-                if (WdeSwipeChapterAssembler.hasBottomNextChapterButton(capturedPage)) {
+                // Nếu trang hiện tại có nút chuyển chương ở cuối trang HOẶC gặp "Trang cuối của chương · x%"
+                // -> coi như hết chương, dừng lật trong chương ngay để bước chuyển chương chỉ lật tiếp đúng 1 lần!
+                if (WdeSwipeChapterAssembler.hasBottomNextChapterButton(capturedPage) ||
+                    WdeEpubChapterScanFilter.hasLastPageOfChapterMarker(capturedPage)
+                ) {
                     break
                 }
 
@@ -199,12 +203,14 @@ internal object WdeSwipeOcrCollector {
             val pageUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
             val pageTitleFallback = withContext(Dispatchers.Main) { webView.title.orEmpty() }
             val cleanFallback = WdeContentCleaner.cleanBookTitle(pageTitleFallback, domain)
+            val effectiveBookTitle = bookTitle.trim().ifBlank { cleanFallback }
 
             val scanResult = WdeEpubChapterScanFilter.filterSwipeChapter(
                 rawPages = pages,
                 headerCutCache = headerCutCache,
                 cacheKey = cacheKey,
-                fallbackTitle = cleanFallback
+                fallbackTitle = cleanFallback,
+                bookTitle = effectiveBookTitle
             )
 
             return GatheredSwipeEpubResult(
@@ -228,6 +234,7 @@ internal object WdeSwipeOcrCollector {
         resolveActivity: (WebView) -> Activity?,
         headerCutCache: WdeSwipeHeaderCutCache,
         fontSignature: String,
+        bookTitle: String = "",
         onCapturingScreenshotChanged: (Boolean) -> Unit = {}
     ): GatheredSwipeEpubResult? {
         val pageUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
@@ -252,12 +259,14 @@ internal object WdeSwipeOcrCollector {
         )
         val pageTitleFallback = withContext(Dispatchers.Main) { webView.title.orEmpty() }
         val cleanFallback = WdeContentCleaner.cleanBookTitle(pageTitleFallback, domain)
+        val effectiveBookTitle = bookTitle.trim().ifBlank { cleanFallback }
 
         val scanResult = WdeEpubChapterScanFilter.filterSwipeChapter(
             rawPages = listOf(page),
             headerCutCache = headerCutCache,
             cacheKey = cacheKey,
-            fallbackTitle = cleanFallback
+            fallbackTitle = cleanFallback,
+            bookTitle = effectiveBookTitle
         )
         return GatheredSwipeEpubResult(
             scanResult = scanResult,
@@ -583,19 +592,33 @@ internal object WdeSwipeOcrCollector {
     // =========================================================================
 
     /**
-     * Chờ hiệu ứng lật trang ngang dừng hẳn trước khi chụp OCR trang tiếp theo.
+     * Chờ hiệu ứng lật trang ngang dừng hẳn và chữ trên vùng đọc đứng yên giữa 2 khung hình liên tiếp.
      */
-    private suspend fun waitForFlipAnimationSettled(
+    suspend fun waitUntilViewportSettled(
         webView: WebView,
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        initialDelayMs: Long = INITIAL_FLIP_SETTLE_MS,
+        maxWaitMs: Long = MAX_ANIM_SETTLE_WAIT_MS
     ) {
-        delay(INITIAL_FLIP_SETTLE_MS)
-        val deadline = SystemClock.elapsedRealtime() + MAX_ANIM_SETTLE_WAIT_MS
+        if (initialDelayMs > 0L) {
+            delay(initialDelayMs)
+        }
+        val isAttached = withContext(Dispatchers.Main) {
+            webView.isAttachedToWindow && webView.width >= 64 && webView.height >= 64
+        }
+        if (!isAttached) return
+
+        val deadline = SystemClock.elapsedRealtime() + maxWaitMs
         var prevGrid: IntArray? = null
 
         while (SystemClock.elapsedRealtime() < deadline && !isCancelled() && coroutineContext.isActive) {
+            if (WdeScraperEngine.state.value.isPageLoading) {
+                prevGrid = null
+                delay(ANIM_POLL_INTERVAL_MS)
+                continue
+            }
             val bmp = captureFullWebViewBitmap(
                 webView = webView,
                 resolveActivity = resolveActivity,
@@ -613,6 +636,22 @@ internal object WdeSwipeOcrCollector {
             prevGrid = curGrid
             delay(ANIM_POLL_INTERVAL_MS)
         }
+    }
+
+    private suspend fun waitForFlipAnimationSettled(
+        webView: WebView,
+        resolveActivity: (WebView) -> Activity?,
+        onCapturingScreenshotChanged: (Boolean) -> Unit,
+        isCancelled: () -> Boolean
+    ) {
+        waitUntilViewportSettled(
+            webView = webView,
+            resolveActivity = resolveActivity,
+            onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+            isCancelled = isCancelled,
+            initialDelayMs = INITIAL_FLIP_SETTLE_MS,
+            maxWaitMs = MAX_ANIM_SETTLE_WAIT_MS
+        )
     }
 
     private suspend fun captureViewportFrame(

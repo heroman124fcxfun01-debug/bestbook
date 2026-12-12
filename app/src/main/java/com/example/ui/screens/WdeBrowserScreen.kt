@@ -542,6 +542,7 @@ fun WdeBrowserScreen(
                     .testTag("wde_native_webview_container")
             )
 
+            if (!wdeState.isCapturingScreenshot) {
             // 2a. Obstacle top hint pill (with immediate Close/Exit button)
             androidx.compose.animation.AnimatedVisibility(
                 visible = wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE,
@@ -1599,12 +1600,14 @@ fun WdeBrowserScreen(
                         .testTag("wde_assistive_menu_scrim")
                 )
             }
+            }
         }
 
         // =====================================================================
         // 2i. THANH WEB NỔI PHÍA TRÊN (GPU OVERLAY — KHÔNG LÀM CO GIÃN WEBVIEW!)
         //     Khi bấm sáng nút Home ảo -> trượt mượt xuống; khi ẩn -> trượt mượt lên
         // =====================================================================
+        if (!wdeState.isCapturingScreenshot) {
         AnimatedVisibility(
             visible = isTopBarVisible,
             enter = slideInVertically(
@@ -1798,6 +1801,7 @@ fun WdeBrowserScreen(
                 }
             }
         }
+        }
 
     // Nút Home ảo AssistiveTouch kính lỏng mờ + 1 dọc icon nhỏ xổ trực tiếp từ nút Home ảo
     val isDarkAssistive = if (wdeState.webReaderEnabled) {
@@ -1813,7 +1817,7 @@ fun WdeBrowserScreen(
     val readerActive = wdeState.webReaderEnabled
     val scanAccent = if (isScanningOrPaused) IosRed else IosBlue
 
-    if (showVirtualHomeButton) {
+    if (showVirtualHomeButton && !wdeState.isCapturingScreenshot) {
         Box(modifier = Modifier.fillMaxSize()) {
         AssistiveFloatingButton(
             isControlsVisible = isAssistiveMenuOpen,

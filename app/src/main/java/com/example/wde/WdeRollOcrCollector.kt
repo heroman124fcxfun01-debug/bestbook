@@ -84,6 +84,7 @@ internal object WdeRollOcrCollector {
         webView: WebView,
         resolveActivity: (WebView) -> Activity?,
         isCancelled: () -> Boolean,
+        bookTitle: String = "",
         onMarkProgrammaticScroll: () -> Unit = {},
         onCapturingScreenshotChanged: (Boolean) -> Unit = {},
         onScanningChanged: (scanning: Boolean, stepCount: Int) -> Unit = { _, _ -> }
@@ -98,9 +99,11 @@ internal object WdeRollOcrCollector {
             onLiveBlocksPreview = null
         ) ?: return null
 
+        val effectiveBookTitle = bookTitle.trim().ifBlank { raw.cleanFallbackTitle }
         val scanResult = WdeEpubChapterScanFilter.filterRollChapter(
             steps = raw.steps,
-            fallbackTitle = raw.cleanFallbackTitle
+            fallbackTitle = raw.cleanFallbackTitle,
+            bookTitle = effectiveBookTitle
         )
         return GatheredRollEpubResult(
             scanResult = scanResult,
@@ -218,7 +221,14 @@ internal object WdeRollOcrCollector {
                     bottomConfirmAttempted = true
                     onMarkProgrammaticScroll()
                     WdePageTurnController.scrollVerticalDownWithOverlap(webView, STEP_SCROLL_FRACTION)
-                    delay(CONFIRM_BOTTOM_SETTLE_MS)
+                    waitUntilViewportSettled(
+                        webView = webView,
+                        resolveActivity = resolveActivity,
+                        onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+                        isCancelled = isCancelled,
+                        initialDelayMs = CONFIRM_BOTTOM_SETTLE_MS,
+                        maxWaitMs = 900L
+                    )
                     continue
                 }
 
@@ -227,7 +237,14 @@ internal object WdeRollOcrCollector {
                 val beforeY = snapshot.scrollY
                 val afterMetrics = WdePageTurnController.scrollVerticalDownWithOverlap(webView, STEP_SCROLL_FRACTION)
                 val scrollDidNotMove = abs(afterMetrics.scrollY - beforeY) <= 2
-                delay(if (scrollDidNotMove) CONFIRM_BOTTOM_SETTLE_MS else SCROLL_SETTLE_MS)
+                waitUntilViewportSettled(
+                    webView = webView,
+                    resolveActivity = resolveActivity,
+                    onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+                    isCancelled = isCancelled,
+                    initialDelayMs = if (scrollDidNotMove) CONFIRM_BOTTOM_SETTLE_MS else SCROLL_SETTLE_MS,
+                    maxWaitMs = 900L
+                )
             }
 
             if (isCancelled() || !coroutineContext.isActive || steps.isEmpty()) return null
@@ -395,6 +412,51 @@ internal object WdeRollOcrCollector {
     // =========================================================================
     // Viewport Capture, Visual Diff & Coordinate-Preserving ML Kit OCR
     // =========================================================================
+
+    /**
+     * Chờ WebView cuộn/tải xong và ảnh vùng đọc đứng yên giữa 2 mẫu liên tiếp trước khi chụp OCR.
+     */
+    suspend fun waitUntilViewportSettled(
+        webView: WebView,
+        resolveActivity: (WebView) -> Activity?,
+        onCapturingScreenshotChanged: (Boolean) -> Unit,
+        isCancelled: () -> Boolean,
+        initialDelayMs: Long = SCROLL_SETTLE_MS,
+        maxWaitMs: Long = 1_100L
+    ) {
+        if (initialDelayMs > 0L) {
+            delay(initialDelayMs)
+        }
+        val isAttached = withContext(Dispatchers.Main) {
+            webView.isAttachedToWindow && webView.width >= 64 && webView.height >= 64
+        }
+        if (!isAttached) return
+
+        val deadline = SystemClock.elapsedRealtime() + maxWaitMs
+        var prevGrid: IntArray? = null
+        while (SystemClock.elapsedRealtime() < deadline && !isCancelled() && coroutineContext.isActive) {
+            if (WdeScraperEngine.state.value.isPageLoading) {
+                prevGrid = null
+                delay(150L)
+                continue
+            }
+            val bmp = captureFullWebViewBitmap(
+                webView = webView,
+                resolveActivity = resolveActivity,
+                onCapturingScreenshotChanged = onCapturingScreenshotChanged
+            ) ?: break
+            val curGrid = try {
+                sampleReadingAreaLuminanceGrid(bmp)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            if (prevGrid != null && isReadingAreaVisuallyStatic(prevGrid, curGrid)) {
+                return
+            }
+            prevGrid = curGrid
+            delay(130L)
+        }
+    }
 
     private suspend fun captureViewportFrame(
         webView: WebView,

@@ -36,7 +36,7 @@ import kotlin.math.roundToInt
  * Bộ quét OCR trọn chương theo chế độ cuộn xuống (Roll) trên ĐÚNG 1 WebView trực tiếp:
  * - Bật tấm chắn chạm trong suốt khi đang gom chương, gỡ ngay khi gom xong.
  * - Cuộn dọc nội bộ theo nhịp gối đầu ~22% (`0.78f` chiều cao vùng đọc).
- * - Dừng cuộn khi ảnh vùng đọc đứng im ở đáy (thử cuộn thêm 1 nhịp xác nhận).
+ * - Chỉ dừng khi vị trí cuộn KHÔNG nhích thêm được, trang không tải thêm nội dung và ảnh vùng đọc đứng im.
  * - Chuyển chương sát đuôi: cuộn về `bottomScrollY` rồi mới bấm tọa độ nút chuyển chương đã lưu,
  *   chờ nội dung đầu trang N+1 khác hẳn đầu chương N rồi bật tấm chắn gom trọn chương N+1.
  */
@@ -46,9 +46,11 @@ internal object WdeRollOcrCollector {
     private const val MAX_OCR_WIDTH_PX = 1280
     private const val OCR_TIMEOUT_MS = 6_000L
     private const val STEP_SCROLL_FRACTION = 0.78f // gối đầu 22% (trong khoảng 20–25%)
-    private const val MAX_ROLL_STEPS = 48
+    private const val MAX_ROLL_STEPS = 160
+    private const val STUCK_CONFIRM_COUNT = 2
+    private const val LAZY_LOAD_WAIT_MS = 2_800L
+    private const val LAZY_LOAD_POLL_MS = 250L
     private const val SCROLL_SETTLE_MS = 260L
-    private const val CONFIRM_BOTTOM_SETTLE_MS = 320L
 
     @Volatile
     private var recognizer: TextRecognizer? = null
@@ -163,10 +165,13 @@ internal object WdeRollOcrCollector {
             val steps = ArrayList<WdeRollCaptureStep>(12)
             var prevVisualGrid: IntArray? = null
             var prevBlocks: List<WdeOcrBlock>? = null
-            var bottomConfirmAttempted = false
+            var stuckCount = 0
+            var scrolledSinceLastStep = false
+            var captureFailures = 0
             var anyDomFallbackUsed = false
 
-            for (stepIdx in 0 until MAX_ROLL_STEPS) {
+            var stepIdx = 0
+            while (stepIdx < MAX_ROLL_STEPS) {
                 if (isCancelled() || !coroutineContext.isActive) return null
 
                 val snapshot = captureViewportFrame(
@@ -175,7 +180,15 @@ internal object WdeRollOcrCollector {
                     onCapturingScreenshotChanged = onCapturingScreenshotChanged,
                     retryMlKitIfEmpty = (stepIdx == 0),
                     isFirstPageOfChapter = (stepIdx == 0)
-                ) ?: break
+                )
+                if (snapshot == null) {
+                    // Chụp hụt 1 khung hình không có nghĩa là hết chương
+                    if (++captureFailures >= 3) break
+                    delay(SCROLL_SETTLE_MS)
+                    continue
+                }
+                captureFailures = 0
+                stepIdx++
 
                 if (isCancelled() || !coroutineContext.isActive) return null
                 if (snapshot.usedDomFallback) anyDomFallbackUsed = true
@@ -188,7 +201,11 @@ internal object WdeRollOcrCollector {
                     else -> false
                 }
 
-                if (stepIdx == 0 || !visualUnchanged) {
+                // Khoảng trắng / ảnh / quảng cáo có thể làm 2 khung giống nhau dù chương còn dài,
+                // nên chỉ coi là hết khi đã thử cuộn nhiều lần mà vị trí không nhích.
+                if (visualUnchanged && !scrolledSinceLastStep) {
+                    if (stuckCount >= STUCK_CONFIRM_COUNT) break
+                } else {
                     steps.add(
                         WdeRollCaptureStep(
                             scrollY = snapshot.scrollY,
@@ -199,7 +216,6 @@ internal object WdeRollOcrCollector {
                     )
                     prevVisualGrid = snapshot.visualGrid
                     prevBlocks = snapshot.blocks
-                    bottomConfirmAttempted = false
                     onScanningChanged(true, steps.size)
                     if (onLiveBlocksPreview != null && snapshot.blocks.isNotEmpty()) {
                         val preview = steps.asSequence()
@@ -213,38 +229,31 @@ internal object WdeRollOcrCollector {
                             onLiveBlocksPreview(preview, anyDomFallbackUsed)
                         }
                     }
-                } else {
-                    // Ảnh vùng đọc đã đứng im ở đáy -> thử cuộn thêm 1 nhịp xác nhận trước khi dừng hẳn
-                    if (bottomConfirmAttempted) {
-                        break
-                    }
-                    bottomConfirmAttempted = true
-                    onMarkProgrammaticScroll()
-                    WdePageTurnController.scrollVerticalDownWithOverlap(webView, STEP_SCROLL_FRACTION)
-                    waitUntilViewportSettled(
-                        webView = webView,
-                        resolveActivity = resolveActivity,
-                        onCapturingScreenshotChanged = onCapturingScreenshotChanged,
-                        isCancelled = isCancelled,
-                        initialDelayMs = CONFIRM_BOTTOM_SETTLE_MS,
-                        maxWaitMs = 900L
-                    )
-                    continue
                 }
 
-                // Kiểm tra đã tới gần sát đáy chưa trước khi cuộn nhịp kế tiếp
                 onMarkProgrammaticScroll()
-                val beforeY = snapshot.scrollY
-                val afterMetrics = WdePageTurnController.scrollVerticalDownWithOverlap(webView, STEP_SCROLL_FRACTION)
-                val scrollDidNotMove = abs(afterMetrics.scrollY - beforeY) <= 2
+                val before = WdePageTurnController.readVerticalScrollMetrics(webView)
+                WdePageTurnController.scrollVerticalDownWithOverlap(webView, STEP_SCROLL_FRACTION)
                 waitUntilViewportSettled(
                     webView = webView,
                     resolveActivity = resolveActivity,
                     onCapturingScreenshotChanged = onCapturingScreenshotChanged,
                     isCancelled = isCancelled,
-                    initialDelayMs = if (scrollDidNotMove) CONFIRM_BOTTOM_SETTLE_MS else SCROLL_SETTLE_MS,
+                    initialDelayMs = SCROLL_SETTLE_MS,
                     maxWaitMs = 900L
                 )
+                // Đo sau khi trang đứng yên (web cuộn mượt trả vị trí cũ nếu đo ngay)
+                val after = WdePageTurnController.readVerticalScrollMetrics(webView)
+                scrolledSinceLastStep = after.scrollY - before.scrollY > 2
+
+                if (scrolledSinceLastStep) {
+                    stuckCount = 0
+                } else if (waitForMoreContent(webView, after.scrollHeight, isCancelled)) {
+                    // Web tải chương theo từng đoạn: đã nối thêm nội dung, cuộn tiếp
+                    stuckCount = 0
+                } else {
+                    stuckCount++
+                }
             }
 
             if (isCancelled() || !coroutineContext.isActive || steps.isEmpty()) return null
@@ -284,6 +293,21 @@ internal object WdeRollOcrCollector {
             onCapturingScreenshotChanged(false)
             onScanningChanged(false, 0)
         }
+    }
+
+    /** Đang ở đáy tạm thời: chờ xem trang có tải thêm (lazy-load) hay không. */
+    private suspend fun waitForMoreContent(
+        webView: WebView,
+        previousHeight: Int,
+        isCancelled: () -> Boolean
+    ): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + LAZY_LOAD_WAIT_MS
+        while (SystemClock.elapsedRealtime() < deadline && !isCancelled() && coroutineContext.isActive) {
+            delay(LAZY_LOAD_POLL_MS)
+            val height = WdePageTurnController.readVerticalScrollMetrics(webView).scrollHeight
+            if (height > previousHeight + 40) return true
+        }
+        return false
     }
 
     /**

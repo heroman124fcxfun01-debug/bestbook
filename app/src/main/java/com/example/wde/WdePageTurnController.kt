@@ -662,7 +662,7 @@ object WdePageTurnController {
                     var sh = (docEl ? docEl.scrollHeight : vh) || vh;
                     var delta = Math.max(120, Math.round(vh * $clamped));
                     var targetY = Math.min(Math.max(0, sh - vh), curY + delta);
-                    window.scrollTo({ top: targetY, behavior: 'auto' });
+                    window.scrollTo({ top: targetY, behavior: 'instant' });
                     var afterY = window.scrollY || (docEl ? docEl.scrollTop : 0) || targetY;
                     return JSON.stringify({
                         scrollY: Math.round(afterY),
@@ -676,7 +676,11 @@ object WdePageTurnController {
                     var sh = host.scrollHeight || vh;
                     var delta = Math.max(120, Math.round(vh * $clamped));
                     var targetY = Math.min(Math.max(0, sh - vh), curY + delta);
-                    host.scrollTop = targetY;
+                    if (host.scrollTo) {
+                        host.scrollTo({ top: targetY, behavior: 'instant' });
+                    } else {
+                        host.scrollTop = targetY;
+                    }
                     return JSON.stringify({
                         scrollY: Math.round(host.scrollTop || targetY),
                         viewportHeight: Math.round(vh),

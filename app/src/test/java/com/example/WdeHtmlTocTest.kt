@@ -59,4 +59,16 @@ class WdeHtmlTocTest {
         assertEquals("https://a.vn/truyen", WdeHtmlToc.findTocLink(doc, "https://a.vn/truyen/chuong-5"))
         assertEquals("Mô tả truyện", WdeHtmlToc.extractDescription(doc))
     }
+
+    @Test
+    fun numberedTocPagesAreAllGenerated() {
+        val doc = Jsoup.parse(
+            """<a href="/truyen/2/#chapterList">2</a><a href="/truyen/161/#chapterList">161</a><a href="/khac/999/">x</a>""",
+            "https://a.vn/truyen/"
+        )
+        val pages = WdeHtmlToc.tocPageUrls(doc, "https://a.vn/truyen/")
+        assertEquals(160, pages.size)
+        assertEquals("https://a.vn/truyen/2/", pages.first())
+        assertEquals("https://a.vn/truyen/161/", pages.last())
+    }
 }

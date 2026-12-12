@@ -71,6 +71,29 @@ object WdeHtmlToc {
         )
     }
 
+    private val TOC_PAGE_SUFFIX = Regex("""(?i)(?:/(?:trang-|page/)?(\d{1,4})(?:\.html?)?/?|[?&](?:page|trang|p)=(\d{1,4}))$""")
+
+    /**
+     * Mọi trang của mục lục khi web chỉ cho link theo số (1, 2, … 161): lấy số lớn nhất thấy được
+     * rồi tự ghép đủ link từ 2 đến số đó.
+     */
+    fun tocPageUrls(doc: Document, tocUrl: String): List<String> {
+        val base = tocUrl.substringBefore('#').replace(TOC_PAGE_SUFFIX, "").trimEnd('/')
+        var template: Pair<String, Int>? = null
+        for (a in doc.select("a[href]")) {
+            val href = a.absUrl("href").substringBefore('#')
+            val match = TOC_PAGE_SUFFIX.find(href) ?: continue
+            if (!href.substring(0, match.range.first).trimEnd('/').equals(base, ignoreCase = true)) continue
+            val group = match.groups[1] ?: match.groups[2] ?: continue
+            val number = group.value.toInt()
+            if (number > (template?.second ?: 1)) template = href to number
+        }
+        val (href, last) = template ?: return emptyList()
+        val match = TOC_PAGE_SUFFIX.find(href)!!
+        val range = (match.groups[1] ?: match.groups[2])!!.range
+        return (2..last).map { href.replaceRange(range, it.toString()) }
+    }
+
     /** Link quay về trang mục lục khi người dùng dán link của một chương. */
     fun findTocLink(doc: Document, currentUrl: String): String? {
         val host = hostOf(currentUrl)

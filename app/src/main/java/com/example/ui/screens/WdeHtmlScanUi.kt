@@ -101,6 +101,13 @@ private fun PlanDialog(plan: WdeHtmlPlan) {
                     Text("Đầu: ${plan.links.first().title}\nCuối: ${plan.links.last().title}", fontSize = 12.sp)
                 }
                 TocWarnings(plan)
+                val incomplete = plan.missingNumbers.isNotEmpty() ||
+                    (plan.declaredTotal ?: 0) > plan.links.size
+                if (!plan.chain && incomplete) {
+                    TextButton(onClick = { WdePureHtmlJsoupScraper.followNextFromFirst(plan) }) {
+                        Text("Lần theo Chương sau từ chương đầu")
+                    }
+                }
                 OutlinedTextField(title, { title = it }, label = { Text("Tên sách") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     description,

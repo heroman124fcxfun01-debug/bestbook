@@ -763,11 +763,17 @@ internal object WdeSwipeOcrCollector {
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit
     ): Bitmap? {
+        // Vẽ thẳng nội dung WebView: không dính thanh công cụ/nút nổi nên không phải ẩn (hết nháy)
+        val drawn = captureViaSoftwareDraw(webView)
+        if (drawn != null && hasMeaningfulVisualContent(drawn)) return drawn
+
+        // Chỉ khi ảnh trắng mới chụp màn hình thật, lúc này mới phải ẩn lớp phủ
         onCapturingScreenshotChanged(true)
         try {
             delay(85L)
             val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
             if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
+                drawn?.recycle()
                 return pixelCopyBmp
             }
             if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
@@ -776,7 +782,7 @@ internal object WdeSwipeOcrCollector {
         } finally {
             onCapturingScreenshotChanged(false)
         }
-        return captureViaSoftwareDraw(webView)
+        return drawn
     }
 
     private suspend fun captureViaPixelCopy(
@@ -844,6 +850,8 @@ internal object WdeSwipeOcrCollector {
                 if (WdeScraperEngine.isActiveWebReaderDarkPaper()) Color.rgb(20, 20, 22)
                 else Color.WHITE
             )
+            // draw() không tự áp vị trí cuộn của WebView
+            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
             webView.draw(canvas)
             bmp
         }.getOrNull()

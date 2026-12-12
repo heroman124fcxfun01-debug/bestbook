@@ -373,8 +373,10 @@ object WdePureHtmlJsoupScraper {
         }
 
         val story = WdeContentCleaner.extractStoryAndTocFromHtml(doc.outerHtml(), pageUrl)
-        val declaredTotal = Regex("""(?iu)(?:số chương|tổng số chương|tổng cộng)\s*[:：]?\s*(\d{1,5})""")
-            .find(doc.text())?.groupValues?.get(1)?.toIntOrNull()
+        val declaredTotal = (
+            Regex("""(?iu)(?:số chương|tổng số chương|tổng cộng)\s*[:：]?\s*(\d{1,5})""").find(doc.text())
+                ?: Regex("""(?iu)\b(\d{2,5})\s+chương\b""").find(doc.text())
+            )?.groupValues?.get(1)?.toIntOrNull()
         val report = if (chapterWithoutToc) WdeTocReport(emptyList()) else WdeHtmlToc.organize(
             collectAllTocLinks(doc, pageUrl, onPage)
         )
@@ -405,6 +407,8 @@ object WdePureHtmlJsoupScraper {
         var doc = firstDoc
         var pageUrl = firstUrl
         var page = 1
+        // Phân trang theo số: biết trước toàn bộ các trang
+        var numbered = WdeHtmlToc.tocPageUrls(firstDoc, firstUrl)
         while (true) {
             val links = extractTocLinksFromDoc(doc, pageUrl)
             var added = 0
@@ -413,7 +417,13 @@ object WdePureHtmlJsoupScraper {
             onPage(page, seen.size)
             if (page > 1 && added == 0) break
             if (page >= MAX_TOC_PAGES_TO_SCAN) break
-            val nextUrl = findNextTocPageUrl(doc, pageUrl, visitedPages) ?: break
+            if (page > 1) {
+                // Một số web chỉ lộ thêm số trang lớn hơn khi đã sang các trang sau
+                val more = WdeHtmlToc.tocPageUrls(doc, firstUrl)
+                if (more.size > numbered.size) numbered = more
+            }
+            val nextUrl = numbered.getOrNull(page - 1)
+                ?: findNextTocPageUrl(doc, pageUrl, visitedPages) ?: break
             visitedPages.add(WdeHtmlToc.normalizeUrl(nextUrl))
             delay(CHAPTER_DELAY_MS)
             // Lỗi một trang mục lục thì báo lỗi luôn, không cắt cụt danh sách chương một cách âm thầm
@@ -422,6 +432,22 @@ object WdePureHtmlJsoupScraper {
             page++
         }
         return raw
+    }
+
+    /** Mục lục thiếu: bỏ mục lục, đi từ chương đầu theo liên kết Chương sau. */
+    fun followNextFromFirst(plan: WdeHtmlPlan) {
+        _state.update {
+            it.copy(
+                pendingPlan = plan.copy(
+                    chain = true,
+                    links = plan.links.take(1),
+                    missingNumbers = emptyList(),
+                    duplicateNumbers = emptyList(),
+                    fromChapter = 1,
+                    toChapter = MAX_AUTO_HTML_CHAPTERS
+                )
+            )
+        }
     }
 
     fun dismissPlan() {

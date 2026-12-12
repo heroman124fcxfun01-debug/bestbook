@@ -21,7 +21,9 @@ data class UnifiedDeepCleanConfig(
     val enableVietnameseProofread: Boolean = true,
     val enablePunctuationNormalize: Boolean = true,
     val enableSemanticLayer2: Boolean = true,
-    val detectSuspiciousSentences: Boolean = false
+    val detectSuspiciousSentences: Boolean = false,
+    /** Đã [BookFrequencyTypoFixer.learn] cả cuốn; null = không sửa theo tần suất. */
+    val bookTypoFixer: BookFrequencyTypoFixer? = null
 )
 
 data class UnifiedDeepCleanResult(
@@ -262,6 +264,22 @@ class UnifiedDeepCleanEngine(
                             )
                         )
                     }
+                }
+            }
+        }
+
+        // Step 8: Tự sửa lỗi theo tần suất trong cả cuốn sách (chạy sau cùng).
+        if (config.enableVietnameseProofread) {
+            config.bookTypoFixer?.fix(working)?.let { fixed ->
+                if (fixed.changes.isNotEmpty()) {
+                    working = fixed.text
+                    proofreadFixes += fixed.changes.size
+                    fixed.changes.forEach { (wrong, right) ->
+                        collectedSpellingChanges.add(
+                            AppliedSpellingChange(wrong, right, SpellingFixSource.AUTO_FIX)
+                        )
+                    }
+                    reasons.add("Sửa chính tả theo tần suất trong sách")
                 }
             }
         }

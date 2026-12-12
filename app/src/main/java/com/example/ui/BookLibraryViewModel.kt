@@ -1009,8 +1009,17 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     emptyList()
                 }
 
+                val typoFixer = com.example.pipeline.BookFrequencyTypoFixer.withAppDictionaries()
+                for (meta in toc) {
+                    ensureActive()
+                    libraryManager.loadChapterContent(book.id, meta).paragraphs.forEach { para ->
+                        if (!ReaderMediaToken.isImageParagraph(para)) typoFixer.learn(para)
+                    }
+                }
+
                 val engine = UnifiedDeepCleanEngine()
                 val config = UnifiedDeepCleanConfig(
+                    bookTypoFixer = typoFixer,
                     customReplaceRules = customRules,
                     errorMemoryRules = errorMemoryRules,
                     enableVietnameseSyllableRepair = true,

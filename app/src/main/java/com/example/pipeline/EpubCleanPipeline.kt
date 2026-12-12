@@ -517,7 +517,9 @@ class EpubCleanPipeline(
         stepStates[PipelineStep.STEP_3_NORMALIZE_WHITESPACE] = StepState.RUNNING
         val activeContext = bookContext
         val diffIndexByKey = HashMap<String, Int>(MAX_PREVIEW_DIFFS)
+        val typoFixer = if (options.fixSpelling) BookFrequencyTypoFixer.withAppDictionaries() else null
         val unifiedParagraphConfig = UnifiedDeepCleanConfig(
+            bookTypoFixer = typoFixer,
             protectedProperNouns = activeContext.properNouns,
             bookContext = activeContext,
             customReplaceRules = customReplaceRules,
@@ -570,6 +572,17 @@ class EpubCleanPipeline(
         // BƯỚC 4: Chạy Bộ lọc làm sạch 2 lớp thống nhất (Lớp 1 Âm tiết + Lớp 2 Ngữ cảnh câu) & Đóng gói EPUB
         // ------------------------------------------------------------------
         stepStates[PipelineStep.STEP_4_AI_PROOFREAD_PACK] = StepState.RUNNING
+
+        // Đếm cụm từ của cả cuốn trước khi sửa từng đoạn.
+        if (typoFixer != null) {
+            workspace.chapters.forEach { chapter ->
+                coroutineContext.ensureActive()
+                val doc = parseXhtml(File(chapter.filePath))
+                TextCleaningEngine.extractEditableParagraphs(doc).forEach { el ->
+                    typoFixer.learn(EpubXhtmlTextExtractor.extractElementText(el))
+                }
+            }
+        }
 
         if (options.fixSpelling || options.fixWhitespace || options.optimizeContent || options.enableSemanticLayer2) {
             workspace.chapters.forEachIndexed { chapIdx, chapter ->

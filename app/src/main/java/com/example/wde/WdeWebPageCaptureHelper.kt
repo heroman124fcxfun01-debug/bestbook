@@ -323,7 +323,6 @@ object WdeWebPageCaptureHelper {
                 if (WdeScraperEngine.isActiveWebReaderDarkPaper()) Color.rgb(20, 20, 22)
                 else Color.WHITE
             )
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
             webView.draw(canvas)
             bmp
         }.getOrNull()

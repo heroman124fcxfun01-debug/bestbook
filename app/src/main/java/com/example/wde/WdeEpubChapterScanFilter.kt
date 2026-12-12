@@ -140,9 +140,6 @@ object WdeEpubChapterScanFilter {
         fixedStickyHeaderHeight: Float? = null,
         bookTitle: String = ""
     ): ChapterScanResult {
-        @Suppress("NAME_SHADOWING")
-        val steps = WdeRepeatedChromeFilter.clean(steps.map { it.blocks }, steps.map { it.viewportHeight })
-            .mapIndexed { i, blocks -> steps[i].copy(blocks = blocks) }
         if (steps.isEmpty()) {
             val cleanFallback = fallbackTitle.trim()
             return ChapterScanResult(
@@ -339,10 +336,6 @@ object WdeEpubChapterScanFilter {
         if (headerCutCache != null && cacheKey != null) {
             headerCutCache.resetIfContextChanged(cacheKey)
         }
-
-        @Suppress("NAME_SHADOWING")
-        val rawPages = WdeRepeatedChromeFilter.clean(rawPages.map { it.blocks }, rawPages.map { it.viewportHeight })
-            .mapIndexed { i, blocks -> rawPages[i].copy(blocks = blocks) }
 
         // Bước 0: Cắt ranh giới nếu danh sách trang có chạm sang đầu chương kế tiếp (ví dụ "Chương 6")
         val (boundedPages, hitNextBoundary) = trimPagesBeforeNextChapterBoundary(rawPages)

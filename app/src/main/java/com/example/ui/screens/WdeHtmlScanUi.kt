@@ -3,27 +3,43 @@ package com.example.ui.screens
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import com.example.ui.components.NeoBrutalistPressBox
+import com.example.ui.components.neoInkBorderColor
+import com.example.ui.components.neoPaperSurfaceColor
+import com.example.ui.theme.IosBlue
+import com.example.ui.theme.IosDarkBlue
+import com.example.ui.theme.LocalIsDarkTheme
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,60 +105,50 @@ private fun PlanDialog(plan: WdeHtmlPlan) {
         }
     }
 
-    AlertDialog(
-        onDismissRequest = { WdePureHtmlJsoupScraper.dismissPlan() },
-        title = { Text(if (plan.chain) "Quét theo Chương sau" else "Tìm thấy ${plan.links.size} chương") },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (!plan.chain) {
-                    Text("Đầu: ${plan.links.first().title}\nCuối: ${plan.links.last().title}", fontSize = 12.sp)
-                }
-                TocWarnings(plan)
-                val incomplete = plan.missingNumbers.isNotEmpty() ||
-                    (plan.declaredTotal ?: 0) > plan.links.size
-                if (!plan.chain && incomplete) {
-                    TextButton(onClick = { WdePureHtmlJsoupScraper.followNextFromFirst(plan) }) {
-                        Text("Lần theo Chương sau từ chương đầu")
-                    }
-                }
-                OutlinedTextField(title, { title = it }, label = { Text("Tên sách") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    description,
-                    { description = it },
-                    label = { Text("Mô tả") },
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    preview?.let { Image(it, "Bìa", modifier = Modifier.size(48.dp, 68.dp)) }
-                    Text(
-                        if (cover != null) "  Bìa từ máy" else if (plan.coverUrl.isNotBlank()) "Bìa: tự lấy từ web" else "Chưa có bìa",
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = pickCover) { Text("Chọn bìa") }
-                }
-                RangeOption("Quét hết", all) { all = true }
-                RangeOption(if (plan.chain) "Giới hạn số chương" else "Từ chương … đến …", !all) { all = false }
-                if (!all) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!plan.chain) NumberField("Từ", from, Modifier.weight(1f)) { from = it }
-                        NumberField(if (plan.chain) "Số chương" else "Đến", to, Modifier.weight(1f)) { to = it }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { start(false) }) { Text("Quét") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { WdePureHtmlJsoupScraper.dismissPlan() }) { Text("Đóng") }
-                TextButton(onClick = { start(true) }) { Text("Chạy ẩn") }
+    NeoSheet(
+        title = if (plan.chain) "Quét theo Chương sau" else "Tìm thấy ${plan.links.size} chương",
+        onDismiss = { WdePureHtmlJsoupScraper.dismissPlan() }
+    ) {
+        if (!plan.chain) {
+            SheetNote("Đầu: ${plan.links.first().title}\nCuối: ${plan.links.last().title}")
+        }
+        TocWarnings(plan)
+        val incomplete = plan.missingNumbers.isNotEmpty() || (plan.declaredTotal ?: 0) > plan.links.size
+        if (!plan.chain && incomplete) {
+            NeoPill("Lần theo Chương sau từ chương đầu", Modifier.fillMaxWidth()) {
+                WdePureHtmlJsoupScraper.followNextFromFirst(plan)
             }
         }
-    )
+        NeoField("Tên sách", title) { title = it }
+        NeoField("Mô tả", description, maxLines = 4) { description = it }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            preview?.let { Image(it, "Bìa", modifier = Modifier.size(44.dp, 62.dp)) }
+            Box(modifier = Modifier.weight(0.84f)) {
+                SheetLabel(if (cover != null) "Bìa từ máy" else if (plan.coverUrl.isNotBlank()) "Bìa lấy từ web" else "Chưa có bìa")
+            }
+            NeoPill("Chọn bìa", Modifier.weight(1.16f), onClick = pickCover)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NeoPill("Quét hết", Modifier.weight(1f), selected = all) { all = true }
+            NeoPill(
+                if (plan.chain) "Giới hạn số chương" else "Chọn khoảng",
+                Modifier.weight(1f),
+                selected = !all
+            ) { all = false }
+        }
+        if (!all) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!plan.chain) {
+                    NeoField("Từ chương", from, Modifier.weight(1f), number = true) { from = it }
+                }
+                NeoField(if (plan.chain) "Số chương" else "Đến chương", to, Modifier.weight(1f), number = true) { to = it }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NeoPill("Chạy ẩn", Modifier.weight(1f)) { start(true) }
+            NeoPill("Quét", Modifier.weight(1f), primary = true) { start(false) }
+        }
+    }
 }
 
 @Composable
@@ -154,32 +160,9 @@ private fun TocWarnings(plan: WdeHtmlPlan) {
         if (!plan.chain && declared != null && declared != plan.links.size) {
             add("Trang ghi $declared chương nhưng tìm được ${plan.links.size}.")
         }
-        if (plan.chain) add("Không tìm thấy mục lục nên chưa biết tổng số chương.")
+        if (plan.chain) add("Không dùng mục lục nên chưa biết tổng số chương.")
     }
-    lines.forEach { Text("⚠ $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
-}
-
-@Composable
-private fun RangeOption(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        RadioButton(selected = selected, onClick = onClick)
-        Text(label, fontSize = 13.sp)
-    }
-}
-
-@Composable
-private fun NumberField(label: String, value: String, modifier: Modifier, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { raw -> onChange(raw.filter { it.isDigit() }.take(5)) },
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier
-    )
+    lines.forEach { SheetNote("⚠ $it", warning = true) }
 }
 
 /** Mục "Gần đây": truyện đang quét / đã quét, chưa tự lưu vào Thư viện. */
@@ -195,14 +178,31 @@ fun WdeHtmlRecentSection(onBookSaved: (String) -> Unit, onOpenBook: (String) -> 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Gần đây — quét HTML (${jobs.size})", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
         jobs.forEach { job ->
-            Card(modifier = Modifier.fillMaxWidth().clickable { openedId = job.id }) {
-                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            NeoBrutalistPressBox(
+                onClick = { openedId = job.id },
+                cornerRadius = 16.dp,
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     JobCover(job)
                     Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
-                        Text(job.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            job.title,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         val date = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(Date(job.createdAtMillis))
-                        Text("${job.doneCount} chương • $date", fontSize = 11.sp)
-                        Text(statusLabel(job, state.activeJobId), fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                        SheetNote("${job.doneCount} chương • $date")
+                        Text(
+                            statusLabel(job, state.activeJobId),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accent()
+                        )
                     }
                 }
             }
@@ -260,102 +260,199 @@ private fun JobDialog(
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Xóa khỏi Gần đây?") },
-            text = { Text("Các chương đã tải của \"${job.title}\" sẽ bị xóa. Sách đã lưu vào Thư viện vẫn giữ nguyên.") },
-            confirmButton = {
-                TextButton(onClick = {
+        NeoSheet(title = "Xóa khỏi Gần đây?", onDismiss = { confirmDelete = false }) {
+            SheetNote("Các chương đã tải của \"${job.title}\" sẽ bị xóa. Sách đã lưu vào Thư viện vẫn giữ nguyên.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NeoPill("Giữ lại", Modifier.weight(1f)) { confirmDelete = false }
+                NeoPill("Xóa", Modifier.weight(1f), primary = true) {
                     WdeHtmlJobStore.delete(job.id)
                     onClose()
-                }) { Text("Xóa") }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Giữ lại") } }
-        )
+                }
+            }
+        }
         return
     }
 
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(statusLabel(job, activeId)) },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    JobCover(job)
-                    TextButton(onClick = pickCover) { Text("Đổi bìa") }
+    NeoSheet(title = statusLabel(job, activeId), onDismiss = onClose) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            JobCover(job)
+            NeoPill("Đổi bìa", Modifier.weight(1f), onClick = pickCover)
+        }
+        NeoField("Tên sách", title) { title = it }
+        NeoField("Mô tả", description, maxLines = 4) { description = it }
+        if (job.message.isNotBlank()) SheetNote(job.message)
+        (job.failed.values + job.warnings).take(30).forEach { SheetNote("⚠ $it", warning = true) }
+        if (running) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NeoPill(if (paused) "Tiếp tục" else "Tạm dừng", Modifier.weight(1f)) {
+                    if (paused) WdePureHtmlJsoupScraper.resumeScraping() else WdePureHtmlJsoupScraper.pauseScraping()
                 }
-                OutlinedTextField(title, { title = it }, label = { Text("Tên sách") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    description,
-                    { description = it },
-                    label = { Text("Mô tả") },
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (job.message.isNotBlank()) Text(job.message, fontSize = 12.sp)
-                (job.failed.values + job.warnings).take(30).forEach {
-                    Text("⚠ $it", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                }
-                if (running) {
-                    Row {
-                        TextButton(onClick = {
-                            if (paused) WdePureHtmlJsoupScraper.resumeScraping() else WdePureHtmlJsoupScraper.pauseScraping()
-                        }) { Text(if (paused) "Tiếp tục" else "Tạm dừng") }
-                        TextButton(onClick = { WdePureHtmlJsoupScraper.cancelScraping() }) { Text("Hủy") }
-                    }
-                } else if (job.status != WdeHtmlJobStatus.DONE) {
-                    TextButton(onClick = {
-                        if (!WdePureHtmlJsoupScraper.startJob(context, job.id)) {
-                            Toast.makeText(context, "Đang quét truyện khác.", Toast.LENGTH_SHORT).show()
-                        }
-                    }) { Text(if (job.failed.isNotEmpty()) "Tải lại chương lỗi" else "Tiếp tục quét") }
-                }
-                Text("Mục lục đã tải (${job.doneCount})", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                val titles = remember(job.id, job.doneCount) {
-                    job.links.indices.mapNotNull { WdeHtmlJobStore.loadChapter(job.id, it)?.title }
-                }
-                Text(
-                    titles.take(100).joinToString("\n") + if (titles.size > 100) "\n… và ${titles.size - 100} chương nữa" else "",
-                    fontSize = 11.sp
-                )
+                NeoPill("Hủy quét", Modifier.weight(1f)) { WdePureHtmlJsoupScraper.cancelScraping() }
             }
-        },
-        confirmButton = {
-            if (job.savedBookId.isNotBlank()) {
-                TextButton(onClick = {
-                    onClose()
-                    onOpenBook(job.savedBookId)
-                }) { Text("Đọc") }
-            } else {
-                TextButton(
-                    enabled = !saving && !running && job.doneCount > 0,
-                    onClick = {
-                        saving = true
-                        scope.launch {
-                            WdePureHtmlJsoupScraper.saveJobToLibrary(context, job.id)
-                                .onSuccess {
-                                    Toast.makeText(context, "Đã lưu vào máy và Thư viện.", Toast.LENGTH_SHORT).show()
-                                    onBookSaved(it)
-                                }
-                                .onFailure {
-                                    Toast.makeText(context, it.message ?: "Lưu không thành công.", Toast.LENGTH_LONG).show()
-                                }
-                            saving = false
-                        }
-                    }
-                ) { Text(if (saving) "Đang lưu..." else "Lưu") }
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(enabled = !running, onClick = { confirmDelete = true }) { Text("Xóa") }
-                TextButton(onClick = onClose) { Text("Đóng") }
+        } else if (job.status != WdeHtmlJobStatus.DONE) {
+            NeoPill(if (job.failed.isNotEmpty()) "Tải lại chương lỗi" else "Tiếp tục quét", Modifier.fillMaxWidth()) {
+                if (!WdePureHtmlJsoupScraper.startJob(context, job.id)) {
+                    Toast.makeText(context, "Đang quét truyện khác.", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+        SheetLabel("Mục lục đã tải (${job.doneCount})")
+        val titles = remember(job.id, job.doneCount) {
+            job.links.indices.mapNotNull { WdeHtmlJobStore.loadChapter(job.id, it)?.title }
+        }
+        SheetNote(titles.take(100).joinToString("\n") + if (titles.size > 100) "\n… và ${titles.size - 100} chương nữa" else "")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NeoPill("Xóa", Modifier.weight(1f), enabled = !running) { confirmDelete = true }
+            if (job.savedBookId.isNotBlank()) {
+                NeoPill("Đọc", Modifier.weight(1f), primary = true) {
+                    onClose()
+                    onOpenBook(job.savedBookId)
+                }
+            } else {
+                NeoPill(
+                    if (saving) "Đang lưu..." else "Lưu vào Thư viện",
+                    Modifier.weight(1f),
+                    primary = true,
+                    enabled = !saving && !running && job.doneCount > 0
+                ) {
+                    saving = true
+                    scope.launch {
+                        WdePureHtmlJsoupScraper.saveJobToLibrary(context, job.id)
+                            .onSuccess {
+                                Toast.makeText(context, "Đã lưu vào máy và Thư viện.", Toast.LENGTH_SHORT).show()
+                                onBookSaved(it)
+                            }
+                            .onFailure {
+                                Toast.makeText(context, it.message ?: "Lưu không thành công.", Toast.LENGTH_LONG).show()
+                            }
+                        saving = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Thành phần giao diện cùng kiểu với bảng "Sắp xếp & Bộ lọc" của Thư viện ----
+
+@Composable
+private fun accent() = if (LocalIsDarkTheme.current) IosDarkBlue else IosBlue
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NeoSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val ink = neoInkBorderColor()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.background,
+        scrimColor = Color(0x66000000),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .size(width = 40.dp, height = 5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(ink.copy(alpha = 0.35f))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)
+        ) {
+            SheetLabel(title)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SheetLabel(text: String) {
+    Text(text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+}
+
+@Composable
+private fun SheetNote(text: String, warning: Boolean = false) {
+    Text(
+        text,
+        fontSize = 11.sp,
+        color = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
     )
+}
+
+@Composable
+private fun NeoPill(
+    label: String,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val filled = primary || selected
+    NeoBrutalistPressBox(
+        onClick = onClick,
+        enabled = enabled,
+        isPill = true,
+        shadowOffset = 2.dp,
+        pressDepth = 1.5.dp,
+        borderWidth = 1.4.dp,
+        containerColor = if (filled) accent() else neoPaperSurfaceColor(),
+        modifier = modifier.height(40.dp).alpha(if (enabled) 1f else 0.45f)
+    ) {
+        Text(
+            label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = if (filled) Color.White else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun NeoField(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+    number: Boolean = false,
+    onChange: (String) -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(neoPaperSurfaceColor())
+            .border(1.4.dp, neoInkBorderColor(), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BasicTextField(
+            value = value,
+            onValueChange = { raw -> onChange(if (number) raw.filter { it.isDigit() }.take(5) else raw) },
+            singleLine = maxLines == 1,
+            maxLines = maxLines,
+            keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text),
+            textStyle = TextStyle(
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            ),
+            cursorBrush = SolidColor(accent()),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
 }
 
 @Composable

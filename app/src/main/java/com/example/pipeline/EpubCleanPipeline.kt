@@ -339,7 +339,7 @@ class EpubCleanPipeline(
                 var chapterFootnotesRemoved = 0
                 var chapterLearnedVocabFixes = 0
 
-                // Xóa số trang đứng độc lập & Header/Footer lặp lại trước khi nối đoạn
+                // Xóa số trang đứng độc lập, tên chương lặp & Header/Footer lặp lại trước khi nối đoạn
                 if (shouldCleanHeaderFooter) {
                     val hfResult = HeaderFooterCleaner.cleanDocument(
                         doc = doc,
@@ -347,6 +347,33 @@ class EpubCleanPipeline(
                     )
                     chapterHeadersFootersRemoved += hfResult.totalRemoved
                     chapterJunkRemoved += hfResult.totalRemoved
+
+                    // Bước 1.1b (Lớp 1): Phát hiện và xóa các dòng tên chương bị lặp lại (khác hoa/thường,
+                    // dấu câu, số La Mã/Ả Rập/chữ, hoặc bản rút gọn giống nhau về cách đọc ngữ nghĩa) — chỉ giữ 1 cái.
+                    val dupHeadingResult = DuplicateChapterHeadingCleaner.cleanDocument(
+                        doc = doc,
+                        chapterTitle = chapter.title
+                    )
+                    if (dupHeadingResult.removedCount > 0) {
+                        chapterHeadersFootersRemoved += dupHeadingResult.removedCount
+                        chapterJunkRemoved += dupHeadingResult.removedCount
+                        for (rem in dupHeadingResult.removals) {
+                            if (diffs.size < MAX_PREVIEW_DIFFS) {
+                                diffs.add(
+                                    DiffEntry(
+                                        id = "dup_heading_${chapter.fileName}_${rem.blockIndex}_${diffs.size}",
+                                        chapterFileName = chapter.fileName,
+                                        chapterTitle = chapter.title,
+                                        paragraphIndex = rem.blockIndex,
+                                        beforeText = rem.removedText,
+                                        afterText = "",
+                                        reason = "Xóa tên chương lặp (Lớp 1)",
+                                        accepted = true
+                                    )
+                                )
+                            }
+                        }
+                    }
 
                     // Bước 1.2 (Upgrade 1.5): Dọn ký hiệu chú thích rác dính chữ ([1], [12], [a], (*), (**), [*])
                     // chạy TRƯỚC nối đoạn (ParagraphMerger) và chuẩn hóa dấu câu (PunctuationFixer)

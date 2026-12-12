@@ -12,6 +12,10 @@
     <string name="storage_permission_banner_desc">Cho phép đọc và lưu đè trực tiếp vào đúng thư mục gốc của sách.</string>
     <string name="storage_permission_action">Cấp quyền</string>
     <string name="storage_permission_granted">Đã cấp quyền đọc/ghi trực tiếp thư mục gốc</string>
+    <string name="storage_permission_dialog_title">Cần cấp quyền truy cập bộ nhớ</string>
+    <string name="storage_permission_dialog_subtitle">Dùng chung cho toàn bộ tính năng nhập tệp</string>
+    <string name="storage_permission_dialog_message_format">Vui lòng cấp quyền truy cập bộ nhớ thiết bị trước khi %1$s. Sau khi bật quyền một lần, tất cả mục nhập tệp (CleanBook, Thư viện sách, Sách nói…) sẽ mở trực tiếp mà không hỏi lại.</string>
+    <string name="storage_permission_dialog_later">Để sau</string>
     <string name="cd_delete_history">Xóa khỏi lịch sử</string>
     <string name="cd_open_file">Mở tệp EPUB</string>
     <string name="cd_empty_illustration">Minh họa thư viện sách điện tử</string>

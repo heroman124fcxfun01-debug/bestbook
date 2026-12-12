@@ -95,6 +95,7 @@ import com.example.ui.components.FloatingWdeStatusBanner
 import com.example.ui.components.LibraryReaderGeneralSettingsSheet
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.SpacingRepairDialog
+import com.example.ui.components.StoragePermissionRequiredDialog
 import com.example.ui.components.TwoTapDeletePillButton
 import com.example.ui.screens.BookLibraryScreen
 import com.example.ui.screens.BookReaderScreen
@@ -323,6 +324,7 @@ private fun EpubCleanNavHost(
     var pickedLibraryEditCoverUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var pendingExportBookSpec by remember { mutableStateOf<com.example.data.ExportableBookSpec?>(null) }
     var pendingCrashReport by remember { mutableStateOf<String?>(null) }
+    var pendingStoragePermissionReason by remember { mutableStateOf<String?>(null) }
 
     // Bộ chọn ảnh nền đọc sách đặt cố định ở cấp màn hình gốc (PHẦN 1) bằng Android Photo Picker (zero-permission)
     // để không bao giờ bị hủy vòng đời hoặc lỗi quyền URI khi hộp thoại Cài đặt đóng/mở.
@@ -601,6 +603,20 @@ private fun EpubCleanNavHost(
                     Manifest.permission.WRITE_EXTERNAL_STORAGE
                 )
             )
+        }
+    }
+
+    /**
+     * Cổng kiểm tra quyền truy cập bộ nhớ thống nhất cho mọi thao tác Import tệp.
+     * Nếu chưa cấp quyền -> luôn hiện thông báo xin quyền (cùng luồng với nút "Cấp quyền" góc phải
+     * trên cùng ở CleanBook). Khi đã cấp quyền -> mở thẳng trình chọn tệp mà không hỏi lại.
+     */
+    fun requireStoragePermissionForImport(featureLabel: String, action: () -> Unit) {
+        viewModel.refreshStoragePermission()
+        if (FilePathResolver.hasAllFilesAccess(context)) {
+            action()
+        } else {
+            pendingStoragePermissionReason = featureLabel
         }
     }
 
@@ -892,26 +908,30 @@ private fun EpubCleanNavHost(
                             batchCleanState = batchCleanState,
                             errorBanner = homeError,
                             onSelectFileClick = {
-                                documentPickerLauncher.launch(
-                                    arrayOf(
-                                        "application/epub+zip",
-                                        "application/pdf",
-                                        "text/plain",
-                                        "application/octet-stream",
-                                        "*/*"
+                                requireStoragePermissionForImport("chọn tệp sách cho CleanBook") {
+                                    documentPickerLauncher.launch(
+                                        arrayOf(
+                                            "application/epub+zip",
+                                            "application/pdf",
+                                            "text/plain",
+                                            "application/octet-stream",
+                                            "*/*"
+                                        )
                                     )
-                                )
+                                }
                             },
                             onBatchCleanClick = {
-                                cleanbookBatchLauncher.launch(
-                                    arrayOf(
-                                        "application/epub+zip",
-                                        "application/pdf",
-                                        "text/plain",
-                                        "application/octet-stream",
-                                        "*/*"
+                                requireStoragePermissionForImport("chọn nhiều tệp sách cho CleanBook") {
+                                    cleanbookBatchLauncher.launch(
+                                        arrayOf(
+                                            "application/epub+zip",
+                                            "application/pdf",
+                                            "text/plain",
+                                            "application/octet-stream",
+                                            "*/*"
+                                        )
                                     )
-                                )
+                                }
                             },
                             onCancelBatchClean = { viewModel.cancelBatchAutoClean() },
                             onDismissBatchClean = { viewModel.dismissBatchCleanState() },
@@ -967,24 +987,28 @@ private fun EpubCleanNavHost(
                             },
                             onOpenReaderGeneralSettingsClick = { showLibraryReaderSettingsSheet = true },
                             onImportBookClick = {
-                                libraryImportLauncher.launch(
-                                    arrayOf(
-                                        "application/epub+zip",
-                                        "application/pdf",
-                                        "text/plain",
-                                        "application/octet-stream",
-                                        "*/*"
+                                requireStoragePermissionForImport("nhập sách vào Thư viện") {
+                                    libraryImportLauncher.launch(
+                                        arrayOf(
+                                            "application/epub+zip",
+                                            "application/pdf",
+                                            "text/plain",
+                                            "application/octet-stream",
+                                            "*/*"
+                                        )
                                     )
-                                )
+                                }
                             },
                             onImportCollectionClick = {
-                                libraryImportCollectionLauncher.launch(
-                                    arrayOf(
-                                        "application/epub+zip",
-                                        "application/octet-stream",
-                                        "*/*"
+                                requireStoragePermissionForImport("nhập bộ sách vào Thư viện") {
+                                    libraryImportCollectionLauncher.launch(
+                                        arrayOf(
+                                            "application/epub+zip",
+                                            "application/octet-stream",
+                                            "*/*"
+                                        )
                                     )
-                                )
+                                }
                             },
                             onConfirmCollectionImportName = { name ->
                                 libraryViewModel.confirmImportCollectionWithName(name)
@@ -1074,7 +1098,9 @@ private fun EpubCleanNavHost(
                             isImportingAudiobook = isImportingAudiobook,
                             externalAudiobookState = externalAudiobookState,
                             onImportAudiobooksClick = {
-                                audiobookImportLauncher.launch(arrayOf("audio/*"))
+                                requireStoragePermissionForImport("nhập tệp sách nói") {
+                                    audiobookImportLauncher.launch(arrayOf("audio/*"))
+                                }
                             },
                             onDismissPendingAudiobookImportPrompt = {
                                 libraryViewModel.dismissPendingAudiobookImportPrompt()
@@ -1209,7 +1235,11 @@ private fun EpubCleanNavHost(
                             onSelectAmbientSound = { track -> libraryViewModel.selectAmbientSound(track) },
                             customAmbientTracks = customAmbientTracks,
                             isImportingAmbient = isImportingAmbient,
-                            onImportCustomAmbientClick = { ambientImportLauncher.launch(arrayOf("audio/*")) },
+                            onImportCustomAmbientClick = {
+                                requireStoragePermissionForImport("nhập âm thanh nền") {
+                                    ambientImportLauncher.launch(arrayOf("audio/*"))
+                                }
+                            },
                             onSelectCustomAmbient = { id -> libraryViewModel.selectCustomAmbientTrack(id) },
                             onDeleteCustomAmbient = { id -> libraryViewModel.deleteCustomAmbientTrack(id) },
                             onChangeAmbientVolume = { vol -> libraryViewModel.setAmbientVolume(vol) },
@@ -1408,8 +1438,8 @@ private fun EpubCleanNavHost(
                 audioPlaybackState = audioPlaybackState,
                 openAudioInterfaceOnLaunch = openReaderDirectlyToAudio,
                 onConsumeOpenAudioInterface = { openReaderDirectlyToAudio = false },
-                onBackClick = { chapIdx, paraIdx ->
-                    libraryViewModel.saveReadingProgress(chapIdx, paraIdx)
+                onBackClick = { chapIdx, paraIdx, charOffset, verticalScrollPx ->
+                    libraryViewModel.saveReadingProgress(chapIdx, paraIdx, charOffset, verticalScrollPx)
                     cloudSyncViewModel.onReaderExitedBook(
                         onLibraryChanged = { libraryViewModel.refreshLibrary() }
                     )
@@ -1422,8 +1452,8 @@ private fun EpubCleanNavHost(
                     )
                 },
                 onConsumeAutoContinueAudio = { libraryViewModel.consumeAutoContinueAudioFlag() },
-                onSaveProgress = { chapIdx, paraIdx ->
-                    libraryViewModel.saveReadingProgress(chapIdx, paraIdx)
+                onSaveProgress = { chapIdx, paraIdx, charOffset, verticalScrollPx ->
+                    libraryViewModel.saveReadingProgress(chapIdx, paraIdx, charOffset, verticalScrollPx)
                     cloudSyncViewModel.onReadingPositionChanged(
                         onLibraryChanged = { libraryViewModel.refreshLibrary() }
                     )
@@ -1474,7 +1504,11 @@ private fun EpubCleanNavHost(
                 onChangeAmbientVolume = { vol -> libraryViewModel.setAmbientVolume(vol) },
                 onToggleAmbientEnabled = { enabled -> libraryViewModel.setAutoPlayAmbientWithAudio(enabled) },
                 customAmbientTracks = customAmbientTracks,
-                onImportCustomAmbientClick = { ambientImportLauncher.launch(arrayOf("audio/*")) },
+                onImportCustomAmbientClick = {
+                    requireStoragePermissionForImport("nhập âm thanh nền") {
+                        ambientImportLauncher.launch(arrayOf("audio/*"))
+                    }
+                },
                 onSelectCustomAmbient = { id -> libraryViewModel.selectCustomAmbientTrack(id) },
                 onDeleteCustomAmbient = { id -> libraryViewModel.deleteCustomAmbientTrack(id) },
                 vieNeuModelState = vieNeuModelState,
@@ -1725,7 +1759,9 @@ private fun EpubCleanNavHost(
                     cloudSyncViewModel.exportBackupToActiveCloud(includeStudioData = includeStudioData)
                 },
                 onImportBackupFromDevice = {
-                    backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                    requireStoragePermissionForImport("nhập tệp sao lưu dữ liệu") {
+                        backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                    }
                 },
                 onSyncGoogleDriveBooksAndData = {
                     if (cloudSyncState.googleDriveConnected) {
@@ -2069,7 +2105,9 @@ private fun EpubCleanNavHost(
             exportErrorLibLauncher.launch(ErrorMemoryManager.DEFAULT_EXPORT_FILENAME)
         },
         onImportErrorMemoryClick = {
-            importErrorLibLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            requireStoragePermissionForImport("nhập thư viện ghi nhớ lỗi") {
+                importErrorLibLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
         },
         onOpenSpacingSelfTests = {
             viewModel.openSpacingRepairDialog(initialTab = 1)
@@ -2103,16 +2141,18 @@ private fun EpubCleanNavHost(
             onSelectFont = { fontId -> libraryViewModel.selectReaderFont(fontId) },
             onSelectFontWeight = { weight -> libraryViewModel.selectReaderFontWeight(weight) },
             onImportFontClick = {
-                fontImportLauncher.launch(
-                    arrayOf(
-                        "font/ttf",
-                        "font/otf",
-                        "application/x-font-ttf",
-                        "application/x-font-otf",
-                        "application/octet-stream",
-                        "*/*"
+                requireStoragePermissionForImport("nhập phông chữ đọc sách") {
+                    fontImportLauncher.launch(
+                        arrayOf(
+                            "font/ttf",
+                            "font/otf",
+                            "application/x-font-ttf",
+                            "application/x-font-otf",
+                            "application/octet-stream",
+                            "*/*"
+                        )
                     )
-                )
+                }
             },
             onDeleteCustomFont = { fontId -> libraryViewModel.deleteCustomFont(fontId) },
             onSetFontSize = { size -> libraryViewModel.setReaderFontSize(size) },
@@ -2193,6 +2233,15 @@ private fun EpubCleanNavHost(
     }
 
     // ==================== PHẦN 1: GIAO DIỆN CHÍNH & THƯ VIỆN SÁCH ====================
+
+    val storagePromptReason = pendingStoragePermissionReason
+    if (storagePromptReason != null) {
+        StoragePermissionRequiredDialog(
+            featureLabel = storagePromptReason,
+            onGrantPermission = ::requestStorageAccess,
+            onDismiss = { pendingStoragePermissionReason = null }
+        )
+    }
 
     // Hộp thoại hiển thị chi tiết stacktrace nếu lần mở trước gặp lỗi chưa bắt được
     val crashLogText = pendingCrashReport

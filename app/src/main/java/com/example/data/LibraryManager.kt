@@ -69,6 +69,11 @@ data class LibraryBook(
     val lastOpenedAtMillis: Long = 0L,
     val lastChapterIndex: Int = 0,
     val lastParagraphIndex: Int = 0,
+    val lastCharOffset: Int = 0,
+    val lastVerticalScrollOffsetPx: Int = 0,
+    val lastAudioChapterIndex: Int = -1,
+    val lastAudioParagraphIndex: Int = 0,
+    val lastAudioCharOffset: Int = 0,
     val readingMode: String = LibraryManager.READING_MODE_TEXT,
     val genre: String = "",
     val isWebScraped: Boolean = false,
@@ -679,6 +684,11 @@ class LibraryManager(
                         lastOpenedAtMillis = obj.optLong("lastOpenedAtMillis", 0L),
                         lastChapterIndex = obj.optInt("lastChapterIndex", 0).coerceAtLeast(0),
                         lastParagraphIndex = obj.optInt("lastParagraphIndex", 0).coerceAtLeast(0),
+                        lastCharOffset = obj.optInt("lastCharOffset", 0).coerceAtLeast(0),
+                        lastVerticalScrollOffsetPx = obj.optInt("lastVerticalScrollOffsetPx", 0).coerceAtLeast(0),
+                        lastAudioChapterIndex = obj.optInt("lastAudioChapterIndex", -1),
+                        lastAudioParagraphIndex = obj.optInt("lastAudioParagraphIndex", 0).coerceAtLeast(0),
+                        lastAudioCharOffset = obj.optInt("lastAudioCharOffset", 0).coerceAtLeast(0),
                         readingMode = obj.optString("readingMode").ifBlank { defaultMode },
                         genre = obj.optString("genre", "").trim(),
                         isWebScraped = obj.optBoolean("isWebScraped", false),
@@ -744,6 +754,11 @@ class LibraryManager(
                     put("lastOpenedAtMillis", book.lastOpenedAtMillis)
                     put("lastChapterIndex", book.lastChapterIndex)
                     put("lastParagraphIndex", book.lastParagraphIndex)
+                    put("lastCharOffset", book.lastCharOffset)
+                    put("lastVerticalScrollOffsetPx", book.lastVerticalScrollOffsetPx)
+                    put("lastAudioChapterIndex", book.lastAudioChapterIndex)
+                    put("lastAudioParagraphIndex", book.lastAudioParagraphIndex)
+                    put("lastAudioCharOffset", book.lastAudioCharOffset)
                     put("readingMode", book.readingMode)
                     put("genre", book.genre)
                     put("isWebScraped", book.isWebScraped)
@@ -1549,11 +1564,18 @@ class LibraryManager(
     }
 
     @Synchronized
+    fun getBookById(bookId: String): LibraryBook? {
+        return loadLibraryIndex().first.firstOrNull { it.id == bookId }
+    }
+
+    @Synchronized
     fun updateReadingProgress(
         bookId: String,
         chapterIndex: Int,
         paragraphIndex: Int,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        charOffset: Int = 0,
+        verticalScrollOffsetPx: Int = 0
     ): List<LibraryBook> {
         val (books, collections) = loadLibraryIndex()
         val updated = books.map { b ->
@@ -1561,8 +1583,52 @@ class LibraryManager(
                 b.copy(
                     lastOpenedAtMillis = nowMillis,
                     lastChapterIndex = chapterIndex.coerceIn(0, (b.chapterCount - 1).coerceAtLeast(0)),
-                    lastParagraphIndex = paragraphIndex.coerceAtLeast(0)
+                    lastParagraphIndex = paragraphIndex.coerceAtLeast(0),
+                    lastCharOffset = charOffset.coerceAtLeast(0),
+                    lastVerticalScrollOffsetPx = verticalScrollOffsetPx.coerceAtLeast(0)
                 )
+            } else {
+                b
+            }
+        }
+        saveLibraryIndex(updated, collections)
+        return sortAllBooks(updated)
+    }
+
+    @Synchronized
+    fun updateAudioProgress(
+        bookId: String,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        charOffset: Int,
+        syncReadingPosition: Boolean = true,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<LibraryBook> {
+        val (books, collections) = loadLibraryIndex()
+        val updated = books.map { b ->
+            if (b.id == bookId) {
+                val safeChap = chapterIndex.coerceIn(0, (b.chapterCount - 1).coerceAtLeast(0))
+                val safePara = paragraphIndex.coerceAtLeast(0)
+                val safeChar = charOffset.coerceAtLeast(0)
+                if (syncReadingPosition) {
+                    b.copy(
+                        lastOpenedAtMillis = nowMillis,
+                        lastChapterIndex = safeChap,
+                        lastParagraphIndex = safePara,
+                        lastCharOffset = safeChar,
+                        lastVerticalScrollOffsetPx = 0,
+                        lastAudioChapterIndex = safeChap,
+                        lastAudioParagraphIndex = safePara,
+                        lastAudioCharOffset = safeChar
+                    )
+                } else {
+                    b.copy(
+                        lastOpenedAtMillis = nowMillis,
+                        lastAudioChapterIndex = safeChap,
+                        lastAudioParagraphIndex = safePara,
+                        lastAudioCharOffset = safeChar
+                    )
+                }
             } else {
                 b
             }

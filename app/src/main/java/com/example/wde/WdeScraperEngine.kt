@@ -688,6 +688,7 @@ object WdeScraperEngine {
                         )
                     }
                     if (isActive) {
+                        WdeLiveReaderEngine.onExternalUrlOrPageNavigation(safeUrl, isReloadOrStart = true)
                         isPageCurrentlyLoading = true
                         lastMainFrameError = null
                         if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
@@ -709,6 +710,13 @@ object WdeScraperEngine {
                         }
                     } else {
                         _state.update { it.copy(tabs = tabMeta.values.toList()) }
+                    }
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    if (tabId == activeTabId) {
+                        WdeLiveReaderEngine.onExternalUrlOrPageNavigation(url.orEmpty(), isReloadOrStart = isReload)
                     }
                 }
 
@@ -770,6 +778,9 @@ object WdeScraperEngine {
                         view.evaluateJavascript(WdeDomExtractorJs.REBIND_ACTIVE_IFRAME_JS, null)
                         if (!isTurboScanActive && isActive) {
                             injectRealtimeObserverAndAutoNext(view)
+                            if (!_state.value.isActiveJob && (safeUrl.startsWith("http://") || safeUrl.startsWith("https://"))) {
+                                restoreReadingPositionIfSaved(view, safeUrl)
+                            }
                         }
                     }
                     if (isActive) {
@@ -1002,7 +1013,58 @@ object WdeScraperEngine {
         wv.resumeTimers()
     }
 
+    fun captureAndSaveCurrentReadingPosition(context: Context? = appContext) {
+        val ctx = context?.applicationContext ?: appContext ?: return
+        if (isTurboScanActive || _state.value.isActiveJob) return
+        val wv = getActiveWebView() ?: return
+        wv.post {
+            val activeUrl = wv.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?: _state.value.currentUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?: return@post
+            runCatching {
+                wv.evaluateJavascript(WdeReadingPositionStore.CAPTURE_VISIBLE_POSITION_JS) { raw ->
+                    if (raw.isNullOrBlank() || raw == "null" || raw == "\"\"") return@evaluateJavascript
+                    runCatching {
+                        val unwrapped = if (raw.startsWith("\"") && raw.endsWith("\"")) {
+                            JSONObject("{\"v\":$raw}").optString("v")
+                        } else {
+                            raw
+                        }
+                        if (unwrapped.isBlank()) return@runCatching
+                        val obj = JSONObject(unwrapped)
+                        val scrollY = obj.optInt("scrollY", 0).coerceAtLeast(0)
+                        val scrollRatio = obj.optDouble("scrollRatio", 0.0).toFloat().coerceIn(0f, 1f)
+                        val topAnchor = obj.optString("topWordAnchor", "")
+                        WdeReadingPositionStore.saveReadPosition(
+                            context = ctx,
+                            rawUrl = activeUrl,
+                            scrollY = scrollY,
+                            scrollRatio = scrollRatio,
+                            topWordAnchor = topAnchor
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun restoreReadingPositionIfSaved(view: WebView, url: String) {
+        val ctx = appContext ?: return
+        val saved = WdeReadingPositionStore.loadReadPosition(ctx, url) ?: return
+        if (saved.scrollY <= 0 && saved.topWordAnchor.isBlank()) return
+        val restoreJs = WdeReadingPositionStore.buildRestoreVisiblePositionJs(saved)
+        view.postDelayed({
+            if (!isTurboScanActive && !_state.value.isActiveJob) {
+                val currentUrl = view.url.orEmpty()
+                if (WdeReadingPositionStore.normalizeUrlKey(currentUrl) == saved.urlKey) {
+                    runCatching { view.evaluateJavascript(restoreJs, null) }
+                }
+            }
+        }, 200L)
+    }
+
     fun detachWebViewIfHostedBy(container: FrameLayout) {
+        captureAndSaveCurrentReadingPosition(appContext)
         var detachedAny = false
         for (i in container.childCount - 1 downTo 0) {
             val child = container.getChildAt(i)
@@ -1077,6 +1139,7 @@ object WdeScraperEngine {
     }
 
     fun loadUrlOrSearch(context: Context, rawInput: String) {
+        captureAndSaveCurrentReadingPosition(context)
         val wv = obtainWebView(context)
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return

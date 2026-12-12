@@ -121,6 +121,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -339,6 +343,8 @@ fun WdeBrowserScreen(
         showResultsPopup = false
         showLiveAppendPickerDialog = false
         resumeDialogAfterPickNext = null
+        WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
+        WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
         WdeLiveReaderEngine.exitLiveReader()
         val checkpoint = WdeScraperEngine.prepareExitCheckpointForPrompt(context)
         if (checkpoint != null && checkpoint.chapterCount > 0) {
@@ -350,6 +356,28 @@ fun WdeBrowserScreen(
                 WdeScraperEngine.cancelAndExitScraping(context)
             }
             onCloseBrowser()
+        }
+    }
+
+    // Tự động lưu vị trí đọc trang web & vị trí chữ đang nghe khi ẩn ứng dụng (Home / khóa màn hình)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
+                WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Lưu định kỳ vị trí cuộn & neo chữ khi đang đọc trong giao diện đọc sách Web
+    LaunchedEffect(wdeState.currentUrl, wdeState.isPageLoading, wdeState.isActiveJob) {
+        if (wdeState.isPageLoading || wdeState.isActiveJob) return@LaunchedEffect
+        while (true) {
+            delay(3_000L)
+            WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
         }
     }
 
@@ -389,6 +417,8 @@ fun WdeBrowserScreen(
     }
     DisposableEffect(Unit) {
         onDispose {
+            WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
+            WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
             WdeLiveReaderEngine.exitLiveReader()
             hostContainer?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
         }
@@ -520,6 +550,7 @@ fun WdeBrowserScreen(
                     WdeCenterTapFrameLayout(ctx).also { frame ->
                         frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
                         frame.onOutsideTap = { currentOnOutsideTap() }
+                        frame.onUserManualScroll = { WdeLiveReaderEngine.onUserManualWebViewScroll() }
                         hostContainer = frame
                         WdeScraperEngine.attachWebView(ctx, frame)
                     }
@@ -527,6 +558,7 @@ fun WdeBrowserScreen(
                 update = { frame ->
                     frame.shouldDismissOnTap = shouldDismissControlsOnWebTap
                     frame.onOutsideTap = { currentOnOutsideTap() }
+                    frame.onUserManualScroll = { WdeLiveReaderEngine.onUserManualWebViewScroll() }
                     if (hostContainer !== frame) {
                         hostContainer = frame
                     }
@@ -1569,6 +1601,8 @@ fun WdeBrowserScreen(
                 },
                 onToggleOcrDialogVisible = { WdeLiveReaderEngine.toggleOcrDialogVisible() },
                 onRescanCurrentPageOcr = { WdeLiveReaderEngine.rescanCurrentPageOcr(context) },
+                onCancelChapterScan = { WdeLiveReaderEngine.cancelChapterScan() },
+                onReturnToListeningPosition = { WdeLiveReaderEngine.returnToCurrentListeningPosition() },
                 isImmersiveTopEdge = isImmersiveWebReader
             )
 
@@ -1966,12 +2000,15 @@ fun WdeBrowserScreen(
                             showResultsPopup = false
                             showWebReaderPopover = false
                             if (!liveReaderActive) {
-                                WdeScraperEngine.setWebReaderEnabled(
-                                    context = context,
-                                    enabled = true,
-                                    readerPrefs = readerPrefs,
-                                    customFonts = customFonts
-                                )
+                                // Giữ nguyên 1 WebView hiển thị trực tiếp: KHÔNG bật chế độ Đọc web đè lên WebView
+                                if (readerActive) {
+                                    WdeScraperEngine.setWebReaderEnabled(
+                                        context = context,
+                                        enabled = false,
+                                        readerPrefs = readerPrefs,
+                                        customFonts = customFonts
+                                    )
+                                }
                                 WdeLiveReaderEngine.setLiveReaderActive(true)
                             } else if (!liveReaderState.areControlsVisible) {
                                 WdeLiveReaderEngine.setControlsVisible(true)
@@ -2207,6 +2244,7 @@ fun WdeBrowserScreen(
 private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     var shouldDismissOnTap: Boolean = false
     var onOutsideTap: (() -> Unit)? = null
+    var onUserManualScroll: (() -> Unit)? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -2214,8 +2252,27 @@ private class WdeCenterTapFrameLayout(context: Context) : FrameLayout(context) {
     private var downTime = 0L
     private var moved = false
     private var multiTouch = false
+    private var scrollDownY = 0f
+    private var reportedScrollForGesture = false
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // Theo dõi thao tác tay người dùng kéo dọc WebView để nhường tay khi đang nghe chế độ Roll
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                scrollDownY = ev.y
+                reportedScrollForGesture = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!reportedScrollForGesture && kotlin.math.abs(ev.y - scrollDownY) > touchSlop) {
+                    reportedScrollForGesture = true
+                    onUserManualScroll?.invoke()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                reportedScrollForGesture = false
+            }
+        }
+
         if (shouldDismissOnTap) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {

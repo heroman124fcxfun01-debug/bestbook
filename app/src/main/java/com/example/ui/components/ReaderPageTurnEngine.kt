@@ -426,7 +426,8 @@ fun <T> TapPageTurnContainer(
     val latestOnTapCenter by rememberUpdatedState(onTapCenter)
     val latestEnableTapToTurn by rememberUpdatedState(enableTapToTurn)
     val latestEnableHorizontalSwipe by rememberUpdatedState(enableHorizontalSwipe)
-    val swipeThresholdPx = with(LocalDensity.current) { 46.dp.toPx() }
+    val swipeThresholdPx = with(LocalDensity.current) { 28.dp.toPx() }
+    val fastFlickThresholdPx = with(LocalDensity.current) { 18.dp.toPx() }
 
     val p = progress.value.coerceIn(0f, 1f)
 
@@ -441,6 +442,7 @@ fun <T> TapPageTurnContainer(
                         pass = PointerEventPass.Final
                     )
                     val startPos = down.position
+                    val startTime = down.uptimeMillis
                     var triggered = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Final)
@@ -448,7 +450,13 @@ fun <T> TapPageTurnContainer(
                         if (!triggered && latestEnableHorizontalSwipe) {
                             val dx = change.position.x - startPos.x
                             val dy = change.position.y - startPos.y
-                            if (abs(dx) >= swipeThresholdPx && abs(dx) > abs(dy) * 1.25f) {
+                            val elapsedMs = (change.uptimeMillis - startTime).coerceAtLeast(1L)
+                            val isDragSwipe = abs(dx) >= swipeThresholdPx && abs(dx) > abs(dy) * 0.95f
+                            val isFastFlick = !change.pressed &&
+                                abs(dx) >= fastFlickThresholdPx &&
+                                abs(dx) > abs(dy) * 0.85f &&
+                                elapsedMs <= 280L
+                            if (isDragSwipe || isFastFlick) {
                                 triggered = true
                                 if (dx < 0f) {
                                     latestOnTapNext()
@@ -886,9 +894,13 @@ fun RealBook3DPageTurnContainer(
     // 0f = trang nằm phẳng hoàn toàn, 1f = trang đã uốn cong lật hết qua mép trên trái
     val foldProgress = remember { Animatable(0f) }
     var activeAnimJob by remember { mutableStateOf<Job?>(null) }
+    var pendingCommitPage by remember { mutableStateOf<Int?>(null) }
+    var localCommittedPage by remember { mutableIntStateOf(safeCurrent) }
 
     // Reset seamlessly once the new chapter finishes loading so the previous cover page never flashes back
     LaunchedEffect(chapterKey) {
+        pendingCommitPage = null
+        localCommittedPage = safeCurrent
         if (holdingChapterTransition) {
             holdingChapterTransition = false
             activeTurnMode = 0
@@ -898,6 +910,12 @@ fun RealBook3DPageTurnContainer(
     }
 
     LaunchedEffect(safePageCount, safeCurrent) {
+        if (pendingCommitPage == null) {
+            localCommittedPage = safeCurrent
+        } else if (safeCurrent == pendingCommitPage) {
+            pendingCommitPage = null
+            localCommittedPage = safeCurrent
+        }
         if (!isDragging && !holdingChapterTransition && activeTurnMode == 0 && foldProgress.value != 0f) {
             foldProgress.snapTo(0f)
         }
@@ -916,21 +934,50 @@ fun RealBook3DPageTurnContainer(
 
     fun paperSpringSpec() = spring<Float>(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = (Spring.StiffnessLow * latestSpeed).coerceIn(120f, 480f)
+        stiffness = (Spring.StiffnessLow * latestSpeed).coerceIn(140f, 520f)
     )
 
     fun paperTweenSpec() = tween<Float>(
-        durationMillis = (460f / latestSpeed).roundToInt().coerceIn(210, 860),
+        durationMillis = (420f / latestSpeed).roundToInt().coerceIn(180, 820),
         easing = CubicBezierEasing(0.24f, 0.80f, 0.28f, 1.0f)
     )
 
+    /**
+     * Nếu người dùng vuốt tiếp cực nhanh khi trang trước vẫn đang chạy animation lật 3D,
+     * chốt ngay trang đang dở trước khi hủy animation để KHÔNG BAO GIỜ bị nuốt/kẹt trang.
+     */
+    fun commitPendingTurnIfNeeded(): Int {
+        val pending = pendingCommitPage
+        if (pending != null) {
+            pendingCommitPage = null
+            val clamped = pending.coerceIn(0, (latestCount - 1).coerceAtLeast(0))
+            localCommittedPage = clamped
+            latestOnPageCommitted(clamped)
+            activeTurnMode = 0
+            dragFoldProgress = 0f
+            return clamped
+        }
+        return localCommittedPage.coerceIn(0, (latestCount - 1).coerceAtLeast(0))
+    }
+
     fun animateForwardTurn(fromDrag: Boolean = false) {
-        val cur = latestCurrent
+        activeAnimJob?.cancel()
+        val cur = if (fromDrag) {
+            localCommittedPage.coerceIn(0, (latestCount - 1).coerceAtLeast(0))
+        } else {
+            commitPendingTurnIfNeeded()
+        }
         val canGoNextPage = cur + 1 < latestCount
         val canGoNextChap = !canGoNextPage && latestHasNextChapter
-        if (!canGoNextPage && !canGoNextChap) return
+        if (!canGoNextPage && !canGoNextChap) {
+            activeTurnMode = 0
+            dragFoldProgress = 0f
+            coroutineScope.launch { foldProgress.snapTo(0f) }
+            return
+        }
 
-        activeAnimJob?.cancel()
+        val targetPage = if (canGoNextPage) cur + 1 else null
+        pendingCommitPage = targetPage
         activeAnimJob = coroutineScope.launch {
             if (!fromDrag) {
                 curlTouchYBias = 0.86f
@@ -938,14 +985,19 @@ fun RealBook3DPageTurnContainer(
                 dragFoldProgress = 0f
                 foldProgress.snapTo(0f)
             } else {
+                activeTurnMode = +1
                 foldProgress.snapTo(dragFoldProgress.coerceIn(0f, 1f))
             }
             foldProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = if (fromDrag) paperSpringSpec() else paperTweenSpec()
             )
-            if (canGoNextPage) {
-                latestOnPageCommitted(cur + 1)
+            if (targetPage != null) {
+                if (pendingCommitPage == targetPage) {
+                    pendingCommitPage = null
+                    localCommittedPage = targetPage
+                    latestOnPageCommitted(targetPage)
+                }
                 activeTurnMode = 0
                 dragFoldProgress = 0f
                 foldProgress.snapTo(0f)
@@ -965,12 +1017,23 @@ fun RealBook3DPageTurnContainer(
     }
 
     fun animateBackwardTurn(fromDrag: Boolean = false) {
-        val cur = latestCurrent
+        activeAnimJob?.cancel()
+        val cur = if (fromDrag) {
+            localCommittedPage.coerceIn(0, (latestCount - 1).coerceAtLeast(0))
+        } else {
+            commitPendingTurnIfNeeded()
+        }
         val canGoPrevPage = cur > 0
         val canGoPrevChap = !canGoPrevPage && latestHasPrevChapter
-        if (!canGoPrevPage && !canGoPrevChap) return
+        if (!canGoPrevPage && !canGoPrevChap) {
+            activeTurnMode = 0
+            dragFoldProgress = 0f
+            coroutineScope.launch { foldProgress.snapTo(0f) }
+            return
+        }
 
-        activeAnimJob?.cancel()
+        val targetPage = if (canGoPrevPage) cur - 1 else null
+        pendingCommitPage = targetPage
         activeAnimJob = coroutineScope.launch {
             if (!fromDrag) {
                 curlTouchYBias = 0.86f
@@ -978,14 +1041,19 @@ fun RealBook3DPageTurnContainer(
                 dragFoldProgress = 1f
                 foldProgress.snapTo(1f)
             } else {
+                activeTurnMode = -1
                 foldProgress.snapTo(dragFoldProgress.coerceIn(0f, 1f))
             }
             foldProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = if (fromDrag) paperSpringSpec() else paperTweenSpec()
             )
-            if (canGoPrevPage) {
-                latestOnPageCommitted(cur - 1)
+            if (targetPage != null) {
+                if (pendingCommitPage == targetPage) {
+                    pendingCommitPage = null
+                    localCommittedPage = targetPage
+                    latestOnPageCommitted(targetPage)
+                }
                 activeTurnMode = 0
                 dragFoldProgress = 0f
                 foldProgress.snapTo(0f)
@@ -1004,6 +1072,7 @@ fun RealBook3DPageTurnContainer(
     }
 
     fun cancelTurnSmoothly(mode: Int) {
+        pendingCommitPage = null
         activeAnimJob?.cancel()
         activeAnimJob = coroutineScope.launch {
             foldProgress.snapTo(dragFoldProgress.coerceIn(0f, 1f))
@@ -1029,7 +1098,11 @@ fun RealBook3DPageTurnContainer(
         }
     }
 
-    val touchSlopPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val density = LocalDensity.current
+    val touchSlopPx = with(density) { 8.dp.toPx() }
+    val fastFlickMinDistPx = with(density) { 14.dp.toPx() }
+    val fastFlickConfirmDistPx = with(density) { 26.dp.toPx() }
+    val minFlickVelocityPxPerSec = 240f
 
     Box(
         modifier = modifier
@@ -1039,7 +1112,7 @@ fun RealBook3DPageTurnContainer(
                 containerWidthPx = it.width.coerceAtLeast(1)
                 containerHeightPx = it.height.coerceAtLeast(1)
             }
-            // Unified gesture recognizer: smooth real-time corner drag + reliable left/right/center tap
+            // Unified gesture recognizer: smooth real-time corner drag + ultra-responsive fast flick + left/right/center tap
             .pointerInput(touchSlopPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1056,23 +1129,56 @@ fun RealBook3DPageTurnContainer(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
 
+                        val dx = change.position.x - startPos.x
+                        val dy = change.position.y - startPos.y
+                        val absDx = abs(dx)
+                        val absDy = abs(dy)
+                        val elapsedMs = (change.uptimeMillis - startTime).coerceAtLeast(1L)
+
                         if (!change.pressed) {
+                            val trackerVx = runCatching { velocityTracker.calculateVelocity().x }.getOrDefault(0f)
+                            val avgVx = (dx / elapsedMs.toFloat()) * 1000f
+
                             if (dragStarted) {
-                                isDragging = false
-                                val vx = runCatching { velocityTracker.calculateVelocity().x }.getOrDefault(0f)
+                                // Cập nhật độ mở góc giấy theo đúng vị trí nhấc tay cuối cùng trước khi xét ngưỡng
+                                val w = max(containerWidthPx.toFloat() * 0.92f, 1f)
                                 if (dragMode > 0) {
-                                    val passed = dragFoldProgress >= 0.30f || vx < -480f
+                                    val upwardLift = (-dy).coerceAtLeast(0f) * 0.22f
+                                    dragFoldProgress = ((-dx + upwardLift) / w).coerceIn(0f, 1f)
+                                } else if (dragMode < 0) {
+                                    dragFoldProgress = (1f - (dx / w)).coerceIn(0f, 1f)
+                                }
+                                isDragging = false
+
+                                if (dragMode > 0) {
+                                    val effectiveVx = kotlin.math.min(trackerVx, avgVx)
+                                    val passed = dragFoldProgress >= 0.22f ||
+                                        effectiveVx < -minFlickVelocityPxPerSec ||
+                                        (dx < -fastFlickConfirmDistPx && elapsedMs <= 280L)
                                     if (passed) animateForwardTurn(fromDrag = true) else cancelTurnSmoothly(+1)
                                 } else if (dragMode < 0) {
                                     val pulledOpen = 1f - dragFoldProgress
-                                    val passed = pulledOpen >= 0.30f || vx > 480f
+                                    val effectiveVx = kotlin.math.max(trackerVx, avgVx)
+                                    val passed = pulledOpen >= 0.22f ||
+                                        effectiveVx > minFlickVelocityPxPerSec ||
+                                        (dx > fastFlickConfirmDistPx && elapsedMs <= 280L)
                                     if (passed) animateBackwardTurn(fromDrag = true) else cancelTurnSmoothly(-1)
                                 } else {
                                     activeTurnMode = 0
                                     dragFoldProgress = 0f
                                     coroutineScope.launch { foldProgress.snapTo(0f) }
                                 }
-                            } else if (!movedTooMuchForTap && !change.isConsumed && (change.uptimeMillis - startTime) < 420L) {
+                            } else if (absDx >= fastFlickMinDistPx && absDx >= absDy * 0.85f) {
+                                // Bắt trọn thao tác lướt/hất siêu nhanh (1–2 khung hình) trước khi kịp vào chế độ kéo tay
+                                change.consume()
+                                curlTouchYBias = (startPos.y / containerHeightPx.coerceAtLeast(1).toFloat())
+                                    .coerceIn(0.55f, 0.94f)
+                                if (dx < 0f) {
+                                    animateForwardTurn(fromDrag = false)
+                                } else {
+                                    animateBackwardTurn(fromDrag = false)
+                                }
+                            } else if (!movedTooMuchForTap && !change.isConsumed && elapsedMs < 420L) {
                                 // Clean tap on blank/margin/non-consumed surface
                                 if (!latestEnableTap) {
                                     latestOnTapCenter()
@@ -1089,18 +1195,18 @@ fun RealBook3DPageTurnContainer(
                             break
                         }
 
-                        val dx = change.position.x - startPos.x
-                        val dy = change.position.y - startPos.y
                         val distSq = dx * dx + dy * dy
                         if (distSq > touchSlopPx * touchSlopPx) {
                             movedTooMuchForTap = true
                         }
 
-                        if (!dragStarted && abs(dx) > touchSlopPx && abs(dx) > abs(dy) * 1.1f) {
+                        if (!dragStarted && absDx > touchSlopPx && absDx >= absDy * 0.85f) {
+                            // Chốt ngay trang đang lật dở trước đó (nếu người dùng vuốt liên tiếp cực nhanh)
+                            activeAnimJob?.cancel()
+                            val curForDrag = commitPendingTurnIfNeeded()
                             if (dx < 0f) {
-                                val canFwd = (latestCurrent + 1 < latestCount) || latestHasNextChapter
+                                val canFwd = (curForDrag + 1 < latestCount) || latestHasNextChapter
                                 if (canFwd) {
-                                    activeAnimJob?.cancel()
                                     holdingChapterTransition = false
                                     dragStarted = true
                                     isDragging = true
@@ -1111,9 +1217,8 @@ fun RealBook3DPageTurnContainer(
                                         .coerceIn(0.55f, 0.94f)
                                 }
                             } else {
-                                val canBwd = (latestCurrent > 0) || latestHasPrevChapter
+                                val canBwd = (curForDrag > 0) || latestHasPrevChapter
                                 if (canBwd) {
-                                    activeAnimJob?.cancel()
                                     holdingChapterTransition = false
                                     dragStarted = true
                                     isDragging = true
@@ -1144,8 +1249,9 @@ fun RealBook3DPageTurnContainer(
                 }
             }
     ) {
-        val prevIdx = (safeCurrent - 1).takeIf { it >= 0 }
-        val nextIdx = (safeCurrent + 1).takeIf { it < safePageCount }
+        val displayCurrent = localCommittedPage.coerceIn(0, safePageCount - 1)
+        val prevIdx = (displayCurrent - 1).takeIf { it >= 0 }
+        val nextIdx = (displayCurrent + 1).takeIf { it < safePageCount }
         val currentFoldProgress = if (isDragging) dragFoldProgress else foldProgress.value
 
         // =========================================================================
@@ -1202,7 +1308,7 @@ fun RealBook3DPageTurnContainer(
                     }
                 }
         ) {
-            pageContent(safeCurrent)
+            pageContent(displayCurrent)
         }
 
         // 3. LỚP TRANG TRƯỚC (chỉ hiện và trải cong từ trên trái xuống góc phải dưới khi lùi -1)

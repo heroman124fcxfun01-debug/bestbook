@@ -1834,5 +1834,161 @@ class EpubCleanPipelineUnitTest {
             )
         }
     }
+
+    @Test
+    fun layer1_duplicateChapterHeadingCleaner_removesCasePunctuationNumeralAndSemanticRepeats() {
+        val html = """
+            <html><body>
+              <h1>Chương 2: Người đã đến trong đêm mưa</h1>
+              <p>CHƯƠNG 2 - NGƯỜI ĐÃ ĐẾN TRONG ĐÊM MƯA</p>
+              <p>Chương II: Người đã đến...</p>
+              <p>Chương hai người đã đến trong đêm mưa.</p>
+              <p>CHUONG 02 NGUOI DA DEN TRONG DEM MUA</p>
+              <p>Đêm ấy gió thổi rất mạnh qua dãy hành lang cổ kính.</p>
+              <p>— Cậu nhớ rõ Chương 2 chứ? — Minh hỏi nhỏ.</p>
+            </body></html>
+        """.trimIndent()
+        val doc = org.jsoup.Jsoup.parse(html)
+
+        val result = com.example.pipeline.DuplicateChapterHeadingCleaner.cleanDocument(
+            doc = doc,
+            chapterTitle = "Chương 2: Người đã đến trong đêm mưa"
+        )
+
+        assertEquals("Should remove all 4 duplicate chapter titles and keep only 1", 4, result.removedCount)
+        val remainingTexts = doc.body().select("h1, p").map { it.text() }
+        assertEquals(3, remainingTexts.size)
+        assertEquals("Chương 2: Người đã đến trong đêm mưa", remainingTexts[0])
+        assertEquals("Đêm ấy gió thổi rất mạnh qua dãy hành lang cổ kính.", remainingTexts[1])
+        assertEquals("— Cậu nhớ rõ Chương 2 chứ? — Minh hỏi nhỏ.", remainingTexts[2])
+
+        // Case 2: Bare "Chương 2" followed by richer "Chương 2: Người đã đến" -> keeps the full heading
+        val bareThenFullDoc = org.jsoup.Jsoup.parse(
+            """
+            <html><body>
+              <p>Chương 2</p>
+              <h2>Chương 2: Người đã đến</h2>
+              <p>Ngoài trời mưa vẫn rơi tầm tã.</p>
+            </body></html>
+            """.trimIndent()
+        )
+        val res2 = com.example.pipeline.DuplicateChapterHeadingCleaner.cleanDocument(bareThenFullDoc)
+        assertEquals(1, res2.removedCount)
+        val texts2 = bareThenFullDoc.body().select("h2, p").map { it.text() }
+        assertEquals(listOf("Chương 2: Người đã đến", "Ngoài trời mưa vẫn rơi tầm tã."), texts2)
+
+        // Case 3: Different chapter numbers inside a merged file must NOT be removed
+        val multiChapDoc = org.jsoup.Jsoup.parse(
+            """
+            <html><body>
+              <h2>Chương 2: Người đã đến</h2>
+              <p>Nội dung chương hai.</p>
+              <h2>Chương 3: Người đã đến</h2>
+              <p>Nội dung chương ba.</p>
+            </body></html>
+            """.trimIndent()
+        )
+        val res3 = com.example.pipeline.DuplicateChapterHeadingCleaner.cleanDocument(multiChapDoc)
+        assertEquals("Different chapter numbers must never be deduplicated", 0, res3.removedCount)
+    }
+
+    @Test
+    fun wdeReadingPositionStore_resolvesExactWordOnSameOrShiftedLine() {
+        val urlA = com.example.wde.WdeReadingPositionStore.normalizeUrlKey("https://www.truyen.vn/doc/chuong-5/#top")
+        val urlB = com.example.wde.WdeReadingPositionStore.normalizeUrlKey("https://truyen.vn/doc/chuong-5")
+        assertEquals("Normalized URL key should ignore www, trailing slash, and fragment", urlB, urlA)
+
+        val originalLines = listOf(
+            "Trời đã về khuya, sương mù giăng kín lối mòn dẫn lên đỉnh núi.",
+            "Minh dừng bước, nhẹ nhàng mở cuốn sách cũ và soi đèn pin đọc từng dòng chữ mờ nhạt."
+        )
+        val stopWordIdx = originalLines[1].indexOf("cuốn sách cũ")
+        assertTrue(stopWordIdx > 0)
+        val anchor = com.example.wde.WdeReadingPositionStore.extractWordAnchorSnippet(originalLines[1], stopWordIdx)
+        assertTrue("Anchor must start at stopped word", anchor.startsWith("cuốn sách cũ"))
+
+        val saved = com.example.wde.WdeAudioStopPosition(
+            urlKey = urlA,
+            dialogLineIndex = 1,
+            charOffsetInLine = stopWordIdx,
+            wordAnchorSnippet = anchor
+        )
+
+        // Same lines -> exact (line 1, stopWordIdx)
+        val exact = com.example.wde.WdeReadingPositionStore.resolveAudioResumeLocation(originalLines, saved)
+        assertEquals(1 to stopWordIdx, exact)
+
+        // Even if OCR shifted lines by +1 -> still locates exact word "cuốn sách cũ" on the shifted line!
+        val shiftedLines = listOf("Tiêu đề trang web mới xuất hiện") + originalLines
+        val shifted = com.example.wde.WdeReadingPositionStore.resolveAudioResumeLocation(shiftedLines, saved)
+        assertEquals(2 to stopWordIdx, shifted)
+    }
+
+    @Test
+    fun readerLinePaginator_restoresExactSubPageAndExactWordResumeInsideLongParagraph() {
+        val longPara = (1..24).joinToString(" ") { idx ->
+            "Câu số $idx kể về hành trình dài xuyên qua khu rừng cổ thụ dưới ánh trăng bạc."
+        }
+        val pages = listOf(
+            com.example.ui.screens.ReaderPageData(
+                isFirstPageOfChapter = true,
+                slices = listOf(
+                    com.example.ui.screens.ReaderPageSlice(
+                        paragraphIndex = 0,
+                        text = longPara.substring(0, 300),
+                        startCharInParagraph = 0,
+                        endCharInParagraph = 300,
+                        isParagraphStart = true
+                    )
+                )
+            ),
+            com.example.ui.screens.ReaderPageData(
+                isFirstPageOfChapter = false,
+                slices = listOf(
+                    com.example.ui.screens.ReaderPageSlice(
+                        paragraphIndex = 0,
+                        text = longPara.substring(300, 620),
+                        startCharInParagraph = 300,
+                        endCharInParagraph = 620,
+                        isParagraphStart = false
+                    )
+                )
+            ),
+            com.example.ui.screens.ReaderPageData(
+                isFirstPageOfChapter = false,
+                slices = listOf(
+                    com.example.ui.screens.ReaderPageSlice(
+                        paragraphIndex = 0,
+                        text = longPara.substring(620),
+                        startCharInParagraph = 620,
+                        endCharInParagraph = longPara.length,
+                        isParagraphStart = false
+                    )
+                )
+            )
+        )
+
+        val targetOffset = longPara.indexOf("Câu số 15")
+        assertTrue(targetOffset >= 620)
+        val restoredPage = com.example.ui.screens.ReaderLinePaginator.findPageIndexForSpokenWord(
+            pages = pages,
+            paragraphIndex = 0,
+            wordStartCharInParagraph = targetOffset
+        )
+        assertEquals("Must restore exact sub-page 2 instead of page 0", 2, restoredPage)
+
+        // Verify exact word-level resume in VietnameseSemanticPhraser starts right at "Câu số 15"
+        val sliced = com.example.audio.TtsWordHighlightTracker.extractSuffixFromTappedCharOffset(longPara, targetOffset)
+        val plan = com.example.audio.vieneu.VietnameseSemanticPhraser.planParagraph(
+            fullParagraphText = longPara,
+            startCharOffset = sliced.snappedCharOffset
+        )
+        assertTrue(plan.phrases.isNotEmpty())
+        assertTrue(
+            "Audio resume must begin right at the stopped word",
+            plan.phrases.first().displayText.startsWith("Câu số 15")
+        )
+    }
 }
+
 

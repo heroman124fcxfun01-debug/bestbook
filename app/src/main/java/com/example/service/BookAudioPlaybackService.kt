@@ -124,6 +124,8 @@ class BookAudioPlaybackService : Service() {
     private var speakingWordStartInParagraph = -1
     private var speakingWordEndInParagraph = -1
     private var speakingWordText = ""
+    private var lastKnownWordStartInParagraph = 0
+    private var lastPeriodicWordPersistAtMs = 0L
     private var speakingWordIndex = -1
     private var speakingPhraseStartWordIndex = -1
     private var speakingPhraseEndWordIndex = -1
@@ -294,22 +296,80 @@ class BookAudioPlaybackService : Service() {
                         val bookId = requestedBookId ?: activeBookId
                         if (bookId != null) {
                             runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
-                            val chapIdx = if (intent.hasExtra(EXTRA_CHAPTER_INDEX)) {
-                                intent.getIntExtra(EXTRA_CHAPTER_INDEX, activeChapterIndex)
+                            val hasExplicitPos = intent.hasExtra(EXTRA_CHAPTER_INDEX) ||
+                                intent.hasExtra(EXTRA_PARAGRAPH_INDEX) ||
+                                intent.hasExtra(EXTRA_CHAR_OFFSET)
+                            if (bookId == activeBookId && !hasExplicitPos && speakingParagraphIndex >= 0) {
+                                val resumeChar = currentExactAudioCharOffset()
+                                ensureForegroundNotification(
+                                    title = activeBookTitle.ifBlank { "Đang phát sách nói" },
+                                    subtitle = activeChapterTitle.ifBlank { "Chương ${activeChapterIndex + 1}" },
+                                    playing = true
+                                )
+                                startOrJumpPlayback(
+                                    bookId = bookId,
+                                    chapterIndex = activeChapterIndex,
+                                    paragraphIndex = speakingParagraphIndex.coerceAtLeast(0),
+                                    charOffset = resumeChar
+                                )
+                            } else if (hasExplicitPos) {
+                                val chapIdx = if (intent.hasExtra(EXTRA_CHAPTER_INDEX)) {
+                                    intent.getIntExtra(EXTRA_CHAPTER_INDEX, activeChapterIndex)
+                                } else {
+                                    activeChapterIndex
+                                }
+                                val paraIdx = if (intent.hasExtra(EXTRA_PARAGRAPH_INDEX)) {
+                                    intent.getIntExtra(EXTRA_PARAGRAPH_INDEX, speakingParagraphIndex.coerceAtLeast(0))
+                                } else {
+                                    speakingParagraphIndex.coerceAtLeast(0)
+                                }
+                                val charOff = if (intent.hasExtra(EXTRA_CHAR_OFFSET)) {
+                                    intent.getIntExtra(EXTRA_CHAR_OFFSET, 0).coerceAtLeast(0)
+                                } else if (bookId == activeBookId && chapIdx == activeChapterIndex && paraIdx == speakingParagraphIndex) {
+                                    currentExactAudioCharOffset()
+                                } else {
+                                    0
+                                }
+                                ensureForegroundNotification(
+                                    title = activeBookTitle.ifBlank { "Đang phát sách nói" },
+                                    subtitle = activeChapterTitle.ifBlank { "Chương ${chapIdx + 1}" },
+                                    playing = true
+                                )
+                                startOrJumpPlayback(bookId, chapIdx, paraIdx, charOff)
                             } else {
-                                activeChapterIndex
+                                // Khôi phục đúng chương, đoạn và đúng chữ đã dừng lần trước từ bộ nhớ lưu trữ
+                                ensureForegroundNotification(
+                                    title = activeBookTitle.ifBlank { "Đang phát sách nói" },
+                                    subtitle = "Đang khôi phục vị trí nghe…",
+                                    playing = true
+                                )
+                                serviceScope.launch {
+                                    val savedBook = runCatching { libraryManager.getBookById(bookId) }.getOrNull()
+                                    val savedChap = if (savedBook != null && savedBook.lastAudioChapterIndex >= 0) {
+                                        savedBook.lastAudioChapterIndex
+                                    } else {
+                                        savedBook?.lastChapterIndex ?: activeChapterIndex
+                                    }
+                                    val savedPara = if (savedBook != null && savedBook.lastAudioChapterIndex >= 0) {
+                                        savedBook.lastAudioParagraphIndex
+                                    } else {
+                                        savedBook?.lastParagraphIndex ?: 0
+                                    }
+                                    val savedChar = if (savedBook != null && savedBook.lastAudioChapterIndex >= 0) {
+                                        savedBook.lastAudioCharOffset
+                                    } else {
+                                        savedBook?.lastCharOffset ?: 0
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        startOrJumpPlayback(
+                                            bookId = bookId,
+                                            chapterIndex = savedChap.coerceAtLeast(0),
+                                            paragraphIndex = savedPara.coerceAtLeast(0),
+                                            charOffset = savedChar.coerceAtLeast(0)
+                                        )
+                                    }
+                                }
                             }
-                            val paraIdx = if (intent.hasExtra(EXTRA_PARAGRAPH_INDEX)) {
-                                intent.getIntExtra(EXTRA_PARAGRAPH_INDEX, speakingParagraphIndex.coerceAtLeast(0))
-                            } else {
-                                speakingParagraphIndex.coerceAtLeast(0)
-                            }
-                            ensureForegroundNotification(
-                                title = activeBookTitle.ifBlank { "Đang phát sách nói" },
-                                subtitle = activeChapterTitle.ifBlank { "Chương ${chapIdx + 1}" },
-                                playing = true
-                            )
-                            startOrJumpPlayback(bookId, chapIdx, paraIdx)
                         } else {
                             // Tránh ForegroundServiceDidNotStartInTimeException trên Android 12–16
                             ensureForegroundNotification(
@@ -574,6 +634,7 @@ class BookAudioPlaybackService : Service() {
                                 speakingWordStartInParagraph = firstSpan.startInParagraph
                                 speakingWordEndInParagraph = firstSpan.endInParagraph
                                 speakingWordText = firstSpan.text
+                                lastKnownWordStartInParagraph = firstSpan.startInParagraph.coerceAtLeast(0)
                             } else {
                                 speakingWordIndex = -1
                                 speakingWordStartInParagraph = -1
@@ -614,7 +675,14 @@ class BookAudioPlaybackService : Service() {
                                 speakingWordStartInParagraph = span.startInParagraph
                                 speakingWordEndInParagraph = span.endInParagraph
                                 speakingWordText = span.text
+                                lastKnownWordStartInParagraph = span.startInParagraph.coerceAtLeast(0)
                                 publishState()
+                                maybePersistWordProgressPeriodically(
+                                    activeBookId,
+                                    activeChapterIndex,
+                                    speakingParagraphIndex.coerceAtLeast(0),
+                                    lastKnownWordStartInParagraph
+                                )
                             }
                         }
                     }
@@ -644,6 +712,7 @@ class BookAudioPlaybackService : Service() {
                                     speakingWordStartInParagraph = lastSpan.startInParagraph
                                     speakingWordEndInParagraph = lastSpan.endInParagraph
                                     speakingWordText = lastSpan.text
+                                    lastKnownWordStartInParagraph = lastSpan.startInParagraph.coerceAtLeast(0)
                                 }
                                 speakingInBreathPause = true
                                 publishState()
@@ -1280,13 +1349,19 @@ class BookAudioPlaybackService : Service() {
             speakingPhraseStartWordIndex = initialPhrase?.startWordIndex ?: -1
             speakingPhraseEndWordIndex = initialPhrase?.endWordIndex ?: -1
             speakingInBreathPause = false
-            speakingWordStartInParagraph = initialWord?.startInParagraph ?: -1
+            speakingWordStartInParagraph = initialWord?.startInParagraph ?: firstItem.paragraphCharOffset.coerceAtLeast(0)
             speakingWordEndInParagraph = initialWord?.endInParagraph ?: -1
             speakingWordText = initialWord?.text.orEmpty()
+            lastKnownWordStartInParagraph = speakingWordStartInParagraph.coerceAtLeast(0)
 
             publishState()
             syncAmbientPlayback()
-            persistProgressAsync(activeBookId, activeChapterIndex, firstItem.paragraphIndex)
+            persistProgressAsync(
+                activeBookId,
+                activeChapterIndex,
+                firstItem.paragraphIndex,
+                lastKnownWordStartInParagraph
+            )
 
             val subtitle = buildString {
                 append(activeChapterTitle.ifBlank { "Chương ${activeChapterIndex + 1}" })
@@ -1326,7 +1401,8 @@ class BookAudioPlaybackService : Service() {
                         isSynthesizingAi = false
                         publishState()
                         if (paraChanged) {
-                            persistProgressAsync(activeBookId, activeChapterIndex, paraIdx)
+                            lastKnownWordStartInParagraph = 0
+                            persistProgressAsync(activeBookId, activeChapterIndex, paraIdx, 0)
                         }
                         if (speakerChanged && isForegroundActive) {
                             val updatedSubtitle = buildString {
@@ -1362,7 +1438,14 @@ class BookAudioPlaybackService : Service() {
                             speakingWordStartInParagraph = wordSpan.startInParagraph
                             speakingWordEndInParagraph = wordSpan.endInParagraph
                             speakingWordText = wordSpan.text
+                            lastKnownWordStartInParagraph = wordSpan.startInParagraph.coerceAtLeast(0)
                             publishState()
+                            maybePersistWordProgressPeriodically(
+                                activeBookId,
+                                activeChapterIndex,
+                                paraIdx,
+                                lastKnownWordStartInParagraph
+                            )
                         }
                     }
                 },
@@ -1417,7 +1500,14 @@ class BookAudioPlaybackService : Service() {
                             speakingWordStartInParagraph = activeWord.startInParagraph
                             speakingWordEndInParagraph = activeWord.endInParagraph
                             speakingWordText = activeWord.text
+                            lastKnownWordStartInParagraph = activeWord.startInParagraph.coerceAtLeast(0)
                             publishState()
+                            maybePersistWordProgressPeriodically(
+                                activeBookId,
+                                activeChapterIndex,
+                                paraIdx,
+                                lastKnownWordStartInParagraph
+                            )
                         }
                     }
                 },
@@ -1513,9 +1603,10 @@ class BookAudioPlaybackService : Service() {
             searchFromOffset = effectiveStartCharOffset,
             sentenceText = speakingSentenceText
         )
-        speakingWordStartInParagraph = initialSysWord?.startInParagraph ?: -1
+        speakingWordStartInParagraph = initialSysWord?.startInParagraph ?: effectiveStartCharOffset.coerceAtLeast(0)
         speakingWordEndInParagraph = initialSysWord?.endInParagraph ?: -1
         speakingWordText = initialSysWord?.text.orEmpty()
+        lastKnownWordStartInParagraph = speakingWordStartInParagraph.coerceAtLeast(0)
 
         applyVoiceConfiguration(
             engine = sysEngine,
@@ -1526,7 +1617,7 @@ class BookAudioPlaybackService : Service() {
 
         publishState()
         syncAmbientPlayback()
-        persistProgressAsync(activeBookId, activeChapterIndex, targetIdx)
+        persistProgressAsync(activeBookId, activeChapterIndex, targetIdx, lastKnownWordStartInParagraph)
 
         val subtitle = buildString {
             append(activeChapterTitle.ifBlank { "Chương ${activeChapterIndex + 1}" })
@@ -1623,7 +1714,14 @@ class BookAudioPlaybackService : Service() {
                         speakingWordStartInParagraph = span.startInParagraph
                         speakingWordEndInParagraph = span.endInParagraph
                         speakingWordText = span.text
+                        lastKnownWordStartInParagraph = span.startInParagraph.coerceAtLeast(0)
                         publishState()
+                        maybePersistWordProgressPeriodically(
+                            activeBookId,
+                            activeChapterIndex,
+                            speakingParagraphIndex.coerceAtLeast(0),
+                            lastKnownWordStartInParagraph
+                        )
                     }
                 }
                 if (progress >= 0.995f) break
@@ -1898,7 +1996,12 @@ class BookAudioPlaybackService : Service() {
         ambientEngine.stop()
         syncAmbientPlayback()
         publishState()
-        persistProgressAsync(activeBookId, activeChapterIndex, speakingParagraphIndex.coerceAtLeast(0))
+        persistProgressAsync(
+            activeBookId,
+            activeChapterIndex,
+            speakingParagraphIndex.coerceAtLeast(0),
+            currentExactAudioCharOffset()
+        )
 
         if (isForegroundActive && activeBookId != null) {
             updateNotification(
@@ -1978,20 +2081,24 @@ class BookAudioPlaybackService : Service() {
                             prevSpokenPrefs.copy(translationMode = activePrefs.translationMode) == activePrefs
 
                         if (!onlySwitchedBetweenBilingualAndReplace) {
-                            val targetSentence = if (switchedTranslationSource) {
+                            val resumeCharOffset = if (switchedTranslationSource) {
                                 0
                             } else {
-                                speakingSentenceIndex.coerceAtLeast(0)
+                                currentExactAudioCharOffset()
                             }
                             if (!activePrefs.ttsEngineType.isVieNeu && !isTtsReady) {
                                 pendingStartRequest = PendingStartRequest(
                                     bookId = bookId,
                                     chapterIndex = activeChapterIndex,
                                     paragraphIndex = speakingParagraphIndex,
-                                    charOffset = 0
+                                    charOffset = resumeCharOffset
                                 )
                             } else {
-                                speakParagraphAt(speakingParagraphIndex, targetSentence)
+                                speakParagraphAt(
+                                    startIndex = speakingParagraphIndex,
+                                    startSentenceIndex = 0,
+                                    startCharOffset = resumeCharOffset
+                                )
                             }
                         } else {
                             lastSpokenPrefs = activePrefs
@@ -2630,16 +2737,57 @@ class BookAudioPlaybackService : Service() {
         }
     }
 
-    private fun persistProgressAsync(bookId: String?, chapterIndex: Int, paragraphIndex: Int) {
+    private fun currentExactAudioCharOffset(): Int {
+        return (if (speakingWordStartInParagraph >= 0) {
+            speakingWordStartInParagraph
+        } else {
+            lastKnownWordStartInParagraph
+        }).coerceAtLeast(0)
+    }
+
+    private fun maybePersistWordProgressPeriodically(
+        bookId: String?,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        charOffset: Int
+    ) {
+        if (bookId == null || paragraphIndex < 0) return
+        val now = System.currentTimeMillis()
+        if (now - lastPeriodicWordPersistAtMs >= 2500L) {
+            lastPeriodicWordPersistAtMs = now
+            persistProgressAsync(bookId, chapterIndex, paragraphIndex, charOffset)
+        }
+    }
+
+    private fun persistProgressAsync(
+        bookId: String?,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        charOffset: Int = 0
+    ) {
         if (bookId == null) return
+        val safeChar = charOffset.coerceAtLeast(0)
+        lastPeriodicWordPersistAtMs = System.currentTimeMillis()
         serviceScope.launch {
             runCatching {
-                libraryManager.updateReadingProgress(bookId, chapterIndex, paragraphIndex)
+                libraryManager.updateAudioProgress(
+                    bookId = bookId,
+                    chapterIndex = chapterIndex,
+                    paragraphIndex = paragraphIndex,
+                    charOffset = safeChar,
+                    syncReadingPosition = true
+                )
             }
         }
     }
 
     private fun stopPlaybackAndService(stopWdeLiveReader: Boolean = true) {
+        // Lưu chính xác chương, đoạn và ĐÚNG CHỮ đang nghe TRƯỚC khi xóa trạng thái phát!
+        val savedBookId = activeBookId
+        val savedChap = activeChapterIndex
+        val savedPara = speakingParagraphIndex
+        val savedChar = currentExactAudioCharOffset()
+
         mainHandler.removeCallbacksAndMessages(null)
         systemWordTickerJob?.cancel()
         stopVoicePreviewInternal(publish = false)
@@ -2654,6 +2802,7 @@ class BookAudioPlaybackService : Service() {
         speakingWordStartInParagraph = -1
         speakingWordEndInParagraph = -1
         speakingWordText = ""
+        lastKnownWordStartInParagraph = 0
         activeSpokenParagraphTexts = emptyMap()
         lastVieNeuChunkCacheKey = ""
         lastVieNeuChunkSpans = emptyList()
@@ -2669,7 +2818,17 @@ class BookAudioPlaybackService : Service() {
             runCatching { com.example.wde.WdeLiveReaderEngine.stopSpeaking() }
         }
         runCatching { com.example.audio.ExternalAudiobookPlayer.stopSilently() }
-        persistProgressAsync(activeBookId, activeChapterIndex, speakingParagraphIndex.coerceAtLeast(0))
+        if (savedBookId != null && savedPara >= 0) {
+            runCatching {
+                libraryManager.updateAudioProgress(
+                    bookId = savedBookId,
+                    chapterIndex = savedChap,
+                    paragraphIndex = savedPara,
+                    charOffset = savedChar,
+                    syncReadingPosition = true
+                )
+            }
+        }
         activeBookId = null
         activeBookCoverPath = null
         activeSpeakerName = null
@@ -2719,7 +2878,8 @@ class BookAudioPlaybackService : Service() {
                                 startOrJumpPlayback(
                                     bookId = bookId,
                                     chapterIndex = activeChapterIndex,
-                                    paragraphIndex = speakingParagraphIndex.coerceAtLeast(0)
+                                    paragraphIndex = speakingParagraphIndex.coerceAtLeast(0),
+                                    charOffset = currentExactAudioCharOffset()
                                 )
                             }
                         }
@@ -3002,6 +3162,21 @@ class BookAudioPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        val savedBookId = activeBookId
+        val savedChap = activeChapterIndex
+        val savedPara = speakingParagraphIndex
+        val savedChar = currentExactAudioCharOffset()
+        if (savedBookId != null && savedPara >= 0 && ::libraryManager.isInitialized) {
+            runCatching {
+                libraryManager.updateAudioProgress(
+                    bookId = savedBookId,
+                    chapterIndex = savedChap,
+                    paragraphIndex = savedPara,
+                    charOffset = savedChar,
+                    syncReadingPosition = true
+                )
+            }
+        }
         mainHandler.removeCallbacksAndMessages(null)
         sleepTimerHandler.removeCallbacksAndMessages(null)
         deactivateMediaSession()
@@ -3095,13 +3270,15 @@ class BookAudioPlaybackService : Service() {
             context: Context,
             bookId: String? = null,
             chapterIndex: Int? = null,
-            paragraphIndex: Int? = null
+            paragraphIndex: Int? = null,
+            charOffset: Int? = null
         ) {
             val intent = Intent(context.applicationContext, BookAudioPlaybackService::class.java).apply {
                 action = ACTION_TOGGLE_PLAY_PAUSE
                 if (bookId != null) putExtra(EXTRA_BOOK_ID, bookId)
                 if (chapterIndex != null) putExtra(EXTRA_CHAPTER_INDEX, chapterIndex)
                 if (paragraphIndex != null) putExtra(EXTRA_PARAGRAPH_INDEX, paragraphIndex)
+                if (charOffset != null) putExtra(EXTRA_CHAR_OFFSET, charOffset.coerceAtLeast(0))
             }
             if (AudioPlaybackStateHolder.state.value.isPlaying) {
                 runCatching { context.applicationContext.startService(intent) }

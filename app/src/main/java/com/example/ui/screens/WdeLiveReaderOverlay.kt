@@ -111,6 +111,8 @@ fun WdeLiveReaderOverlay(
     onExitLiveReader: () -> Unit,
     onToggleOcrDialogVisible: () -> Unit = {},
     onRescanCurrentPageOcr: () -> Unit = {},
+    onCancelChapterScan: () -> Unit = {},
+    onReturnToListeningPosition: () -> Unit = {},
     isImmersiveTopEdge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -596,6 +598,7 @@ fun WdeLiveReaderOverlay(
         AnimatedVisibility(
             visible = liveState.isLiveReaderActive &&
                 liveState.isSpeaking &&
+                !liveState.isScanningChapter &&
                 !liveState.areControlsVisible &&
                 !liveState.isBlackScreenSaver &&
                 !liveState.isPickingNextButton,
@@ -777,20 +780,71 @@ fun WdeLiveReaderOverlay(
         }
 
         // =====================================================================
-        // 3. THANH PHỤ ĐỀ NỔI GỌN DƯỚI ĐÁY (CHỈ HIỆN KHI MỞ THANH ĐIỀU KHIỂN, KHÔNG CHE TRANG KHI NGHE ẨN)
+        // 3. THANH PHỤ ĐỀ & TIẾN ĐỘ CHƯƠNG GỌN DƯỚI ĐÁY
+        //    - Chế độ Roll (VERTICAL_SCROLL_NEXT): luôn hiện gọn 1 dòng phụ đề + tên chương + i+1/total
+        //    - Chế độ Vuốt ngang: giữ nguyên hành vi hiện khi mở thanh điều khiển
         // =====================================================================
+        val isRollModeActive = liveState.pageTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+        val showBottomSubtitleBar = liveState.isLiveReaderActive &&
+            liveState.isSpeaking &&
+            !liveState.isScanningChapter &&
+            !liveState.isOcrDialogVisible &&
+            !liveState.isBlackScreenSaver &&
+            !liveState.isPickingNextButton &&
+            (isRollModeActive || liveState.areControlsVisible) &&
+            (liveState.currentSubtitle.isNotBlank() || liveState.isOcrBusy || liveState.isWaitingNextChapter)
+
+        // Nút nhỏ "Về đoạn đang nghe" khi người dùng tự kéo WebView trong lúc TTS vẫn chạy
         AnimatedVisibility(
             visible = liveState.isLiveReaderActive &&
+                isRollModeActive &&
                 liveState.isSpeaking &&
-                liveState.areControlsVisible &&
-                !liveState.isOcrDialogVisible &&
-                (liveState.currentSubtitle.isNotBlank() || liveState.isOcrBusy) &&
+                liveState.isUserManuallyScrolled &&
+                !liveState.isScanningChapter &&
                 !liveState.isBlackScreenSaver &&
                 !liveState.isPickingNextButton,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 14.dp, bottom = if (showBottomSubtitleBar) 88.dp else 20.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(IosBlue)
+                    .border(1.2.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(50))
+                    .clickable(onClick = onReturnToListeningPosition)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("wde_roll_return_to_audio_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = "Về đoạn đang nghe",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Về đoạn đang nghe",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showBottomSubtitleBar,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                 .widthIn(max = 520.dp)
         ) {
@@ -809,23 +863,75 @@ fun WdeLiveReaderOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(IosGreen.copy(alpha = 0.22f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
+                    if (isRollModeActive) {
+                        val chapLabel = liveState.currentChapterTitle.ifBlank {
+                            "Chương ${liveState.currentReadingPageNumber.coerceAtLeast(1)}"
+                        }
+                        val progressLabel = if (liveState.totalSentencesInChapter > 0) {
+                            "${(liveState.currentSentenceIndex + 1).coerceIn(1, liveState.totalSentencesInChapter)}/${liveState.totalSentencesInChapter}"
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = if (liveState.bufferedPageNumber > liveState.currentReadingPageNumber) {
-                                "Trang ${liveState.currentReadingPageNumber} ▸ Đệm T${liveState.bufferedPageNumber}"
-                            } else {
-                                "Trang ${liveState.currentReadingPageNumber.coerceAtLeast(1)}"
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = chapLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             color = Color(0xFF7CF5A4),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (progressLabel.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(IosGreen.copy(alpha = 0.22f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = progressLabel,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF7CF5A4),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (liveState.isWaitingNextChapter) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(IosOrange.copy(alpha = 0.24f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Đang tải chương tiếp…",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFFD08A),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(IosGreen.copy(alpha = 0.22f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (liveState.bufferedPageNumber > liveState.currentReadingPageNumber) {
+                                    "Trang ${liveState.currentReadingPageNumber} ▸ Đệm T${liveState.bufferedPageNumber}"
+                                } else {
+                                    "Trang ${liveState.currentReadingPageNumber.coerceAtLeast(1)}"
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF7CF5A4),
+                                maxLines = 1
+                            )
+                        }
                     }
 
                     if (liveState.isCollectingEpub) {
@@ -851,7 +957,7 @@ fun WdeLiveReaderOverlay(
                     // Nút Tạm dừng / Tiếp tục ngay trên thanh phụ đề
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable(onClick = onTogglePlayPause)
@@ -869,7 +975,7 @@ fun WdeLiveReaderOverlay(
                     // Nút bật nhanh Màn hình đen tiết kiệm pin ngay trên thanh phụ đề
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(IosOrange.copy(alpha = 0.22f))
                             .clickable { onSetBlackScreenSaver(true) }
@@ -886,15 +992,90 @@ fun WdeLiveReaderOverlay(
                 }
 
                 Text(
-                    text = liveState.currentSubtitle.ifBlank { liveState.statusMessage },
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    text = if (liveState.isWaitingNextChapter) {
+                        "Đang tải chương tiếp…"
+                    } else {
+                        liveState.currentSubtitle.ifBlank { liveState.statusMessage }
+                    },
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color.White,
-                    maxLines = 3,
+                    maxLines = if (isRollModeActive) 1 else 3,
                     overflow = TextOverflow.Ellipsis,
-                    softWrap = true
+                    softWrap = !isRollModeActive
                 )
+            }
+        }
+
+        // =====================================================================
+        // 3a-bis. TẤM CHẮN CHẠM TRONG SUỐT KHI ĐANG QUÉT TRỌN CHƯƠNG (ROLL OCR)
+        //         Chặn mọi chạm xuống WebView trong lúc cuộn tự động + nhãn "Đang quét chương…" + nút "Hủy"
+        // =====================================================================
+        if (liveState.isScanningChapter && !liveState.isBlackScreenSaver && !liveState.isPickingNextButton) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(25f)
+                    .background(Color.Black.copy(alpha = 0.04f))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                    .testTag("wde_roll_chapter_scan_touch_shield"),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Row(
+                    modifier = Modifier
+                        .then(if (isImmersiveTopEdge) Modifier.statusBarsPadding() else Modifier)
+                        .padding(top = 14.dp, start = 16.dp, end = 16.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xEB151922))
+                        .border(1.2.dp, IosBlue.copy(alpha = 0.70f), RoundedCornerShape(50))
+                        .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.2.dp,
+                        color = Color(0xFF7CF5A4)
+                    )
+                    Text(
+                        text = if (liveState.scanningStepCount > 0) {
+                            "Đang quét chương… (${liveState.scanningStepCount})"
+                        } else {
+                            "Đang quét chương…"
+                        },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(IosRed.copy(alpha = 0.24f))
+                            .border(1.dp, IosRed.copy(alpha = 0.65f), RoundedCornerShape(50))
+                            .clickable(onClick = onCancelChapterScan)
+                            .padding(horizontal = 14.dp)
+                            .testTag("wde_roll_scan_cancel_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Hủy",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFFFB4B4),
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
 

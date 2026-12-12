@@ -405,6 +405,222 @@ object WdePageTurnController {
         obj.optBoolean("scrolled", false)
     }
 
+    data class WdeVerticalScrollMetrics(
+        val scrollY: Int,
+        val viewportHeight: Int,
+        val scrollHeight: Int,
+        val usingInnerContainer: Boolean
+    )
+
+    private val RESOLVE_VERTICAL_SCROLL_HOST_JS = """
+        function __wdeFindScrollHost() {
+            try {
+                var cached = window.__wdeRollScrollHost;
+                if (cached && cached !== window && document.contains(cached) && (cached.scrollHeight - cached.clientHeight) > 80) {
+                    return cached;
+                }
+            } catch (e) {}
+            var docEl = document.scrollingElement || document.documentElement || document.body;
+            var docScrollable = docEl ? (docEl.scrollHeight - window.innerHeight) : 0;
+            if (docScrollable > 120) {
+                window.__wdeRollScrollHost = window;
+                return window;
+            }
+            var best = null;
+            var bestScore = 0;
+            var all = document.querySelectorAll('main, article, section, div');
+            var limit = Math.min(all.length, 260);
+            for (var i = 0; i < limit; i++) {
+                var el = all[i];
+                var sh = el.scrollHeight || 0;
+                var ch = el.clientHeight || 0;
+                if (ch < window.innerHeight * 0.45) continue;
+                if (sh - ch <= 80) continue;
+                var st = window.getComputedStyle(el);
+                if (!st) continue;
+                var ov = (st.overflowY || '').toLowerCase();
+                if (ov === 'auto' || ov === 'scroll' || ov === 'overlay') {
+                    var score = (sh - ch) * ch;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = el;
+                    }
+                }
+            }
+            window.__wdeRollScrollHost = best || window;
+            return window.__wdeRollScrollHost;
+        }
+    """.trimIndent()
+
+    suspend fun readVerticalScrollMetrics(webView: WebView): WdeVerticalScrollMetrics = withContext(Dispatchers.Main) {
+        val script = """
+            (function() {
+                $RESOLVE_VERTICAL_SCROLL_HOST_JS
+                var host = __wdeFindScrollHost();
+                if (host === window) {
+                    var docEl = document.scrollingElement || document.documentElement || document.body;
+                    return JSON.stringify({
+                        scrollY: Math.round(window.scrollY || (docEl ? docEl.scrollTop : 0) || 0),
+                        viewportHeight: Math.round(window.innerHeight || 0),
+                        scrollHeight: Math.round((docEl ? docEl.scrollHeight : 0) || 0),
+                        inner: false
+                    });
+                }
+                return JSON.stringify({
+                    scrollY: Math.round(host.scrollTop || 0),
+                    viewportHeight: Math.round(host.clientHeight || window.innerHeight || 0),
+                    scrollHeight: Math.round(host.scrollHeight || 0),
+                    inner: true
+                });
+            })();
+        """.trimIndent()
+        val obj = parseJsonObject(evaluateJsSuspend(webView, script, timeoutMs = 1_800L))
+        if (obj != null) {
+            WdeVerticalScrollMetrics(
+                scrollY = obj.optInt("scrollY", webView.scrollY),
+                viewportHeight = obj.optInt("viewportHeight", webView.height.coerceAtLeast(1)),
+                scrollHeight = obj.optInt("scrollHeight", webView.height.coerceAtLeast(1)),
+                usingInnerContainer = obj.optBoolean("inner", false)
+            )
+        } else {
+            WdeVerticalScrollMetrics(
+                scrollY = webView.scrollY,
+                viewportHeight = webView.height.coerceAtLeast(1),
+                scrollHeight = webView.height.coerceAtLeast(1),
+                usingInnerContainer = false
+            )
+        }
+    }
+
+    /**
+     * Cuộn dọc nội bộ WebView theo từng nhịp có gối đầu ~20–25% (`fraction = 0.78f` -> gối đầu 22%).
+     */
+    suspend fun scrollVerticalDownWithOverlap(
+        webView: WebView,
+        stepFraction: Float = 0.78f
+    ): WdeVerticalScrollMetrics = withContext(Dispatchers.Main) {
+        val clamped = stepFraction.coerceIn(0.65f, 0.82f)
+        val script = """
+            (function() {
+                $RESOLVE_VERTICAL_SCROLL_HOST_JS
+                var host = __wdeFindScrollHost();
+                if (host === window) {
+                    var docEl = document.scrollingElement || document.documentElement || document.body;
+                    var curY = window.scrollY || (docEl ? docEl.scrollTop : 0) || 0;
+                    var vh = window.innerHeight || 600;
+                    var sh = (docEl ? docEl.scrollHeight : vh) || vh;
+                    var delta = Math.max(120, Math.round(vh * $clamped));
+                    var targetY = Math.min(Math.max(0, sh - vh), curY + delta);
+                    window.scrollTo({ top: targetY, behavior: 'auto' });
+                    var afterY = window.scrollY || (docEl ? docEl.scrollTop : 0) || targetY;
+                    return JSON.stringify({
+                        scrollY: Math.round(afterY),
+                        viewportHeight: Math.round(vh),
+                        scrollHeight: Math.round(sh),
+                        inner: false
+                    });
+                } else {
+                    var curY = host.scrollTop || 0;
+                    var vh = host.clientHeight || window.innerHeight || 600;
+                    var sh = host.scrollHeight || vh;
+                    var delta = Math.max(120, Math.round(vh * $clamped));
+                    var targetY = Math.min(Math.max(0, sh - vh), curY + delta);
+                    host.scrollTop = targetY;
+                    return JSON.stringify({
+                        scrollY: Math.round(host.scrollTop || targetY),
+                        viewportHeight: Math.round(vh),
+                        scrollHeight: Math.round(sh),
+                        inner: true
+                    });
+                }
+            })();
+        """.trimIndent()
+        val obj = parseJsonObject(evaluateJsSuspend(webView, script, timeoutMs = 2_000L))
+        if (obj != null) {
+            WdeVerticalScrollMetrics(
+                scrollY = obj.optInt("scrollY", webView.scrollY),
+                viewportHeight = obj.optInt("viewportHeight", webView.height.coerceAtLeast(1)),
+                scrollHeight = obj.optInt("scrollHeight", webView.height.coerceAtLeast(1)),
+                usingInnerContainer = obj.optBoolean("inner", false)
+            )
+        } else {
+            readVerticalScrollMetrics(webView)
+        }
+    }
+
+    /**
+     * Cuộn WebView về mốc `targetY` đã lưu (dùng khi theo dõi câu đang nghe, "Về đoạn đang nghe",
+     * hoặc cuộn về `bottomScrollY` trước khi bấm nút chuyển chương).
+     */
+    suspend fun scrollVerticalToY(
+        webView: WebView,
+        targetY: Int,
+        smooth: Boolean = true
+    ): Int = withContext(Dispatchers.Main) {
+        val safeY = targetY.coerceAtLeast(0)
+        val behavior = if (smooth) "smooth" else "auto"
+        val script = """
+            (function() {
+                $RESOLVE_VERTICAL_SCROLL_HOST_JS
+                var host = __wdeFindScrollHost();
+                if (host === window) {
+                    try {
+                        window.scrollTo({ top: $safeY, behavior: '$behavior' });
+                    } catch (e) {
+                        window.scrollTo(0, $safeY);
+                    }
+                    var docEl = document.scrollingElement || document.documentElement || document.body;
+                    return JSON.stringify({ scrollY: Math.round(window.scrollY || (docEl ? docEl.scrollTop : 0) || $safeY) });
+                } else {
+                    try {
+                        if (host.scrollTo) {
+                            host.scrollTo({ top: $safeY, behavior: '$behavior' });
+                        } else {
+                            host.scrollTop = $safeY;
+                        }
+                    } catch (e) {
+                        host.scrollTop = $safeY;
+                    }
+                    return JSON.stringify({ scrollY: Math.round(host.scrollTop || $safeY) });
+                }
+            })();
+        """.trimIndent()
+        val obj = parseJsonObject(evaluateJsSuspend(webView, script, timeoutMs = 1_800L))
+        obj?.optInt("scrollY", safeY) ?: safeY
+    }
+
+    /**
+     * Gửi thao tác chạm thật tại tọa độ tương đối `(relX, relY)` trên WebView.
+     * BẮT BUỘC chỉ gọi sau khi đã cuộn WebView về đúng `bottomScrollY` đã lưu!
+     */
+    suspend fun dispatchTapAtRelativeCoord(
+        webView: WebView,
+        relX: Float,
+        relY: Float
+    ): Boolean = withContext(Dispatchers.Main) {
+        val w = webView.width
+        val h = webView.height
+        if (w < 48 || h < 48) return@withContext false
+        val pxX = (w * relX.coerceIn(0.03f, 0.97f))
+        val pxY = (h * relY.coerceIn(0.03f, 0.97f))
+        val downTime = SystemClock.uptimeMillis()
+        runCatching {
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, pxX, pxY, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            webView.dispatchTouchEvent(down)
+            down.recycle()
+            delay(40L)
+            val upTime = SystemClock.uptimeMillis()
+            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, pxX, pxY, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            webView.dispatchTouchEvent(up)
+            up.recycle()
+            true
+        }.getOrDefault(false)
+    }
+
     suspend fun evaluateJsSuspend(
         webView: WebView,
         script: String,

@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -63,6 +65,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +76,7 @@ import com.example.audio.vieneu.VieNeuTurboModelManager
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
+import com.example.pipeline.FilePathResolver
 import com.example.data.TtsEngineType
 import com.example.ui.VieNeuCloneUiState
 import com.example.ui.theme.IosBlue
@@ -223,7 +227,15 @@ fun VieNeuNanoSettingsSection(
         readerPrefs.speechRate
     }
 
-    // Zero-permission SAF audio document picker (WAV, MP3, M4A, OGG, AAC, FLAC)
+    val context = LocalContext.current
+    var showCloneStoragePermissionDialog by remember { mutableStateOf(false) }
+
+    val legacyCloneStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        onResult = { /* permission checked live on next tap */ }
+    )
+
+    // SAF audio document picker (WAV, MP3, M4A, OGG, AAC, FLAC), gated behind unified storage permission
     val cloneAudioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
@@ -232,6 +244,26 @@ fun VieNeuNanoSettingsSection(
             }
         }
     )
+
+    if (showCloneStoragePermissionDialog) {
+        StoragePermissionRequiredDialog(
+            featureLabel = "nhập âm thanh giọng mẫu",
+            onGrantPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val intent = FilePathResolver.buildAllFilesAccessIntent(context)
+                    runCatching { context.startActivity(intent) }
+                } else {
+                    legacyCloneStorageLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        )
+                    )
+                }
+            },
+            onDismiss = { showCloneStoragePermissionDialog = false }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -724,7 +756,11 @@ fun VieNeuNanoSettingsSection(
                 NeoBrutalistPressBox(
                     onClick = {
                         if (!cloneState.isCloning) {
-                            cloneAudioPicker.launch(arrayOf("audio/*"))
+                            if (FilePathResolver.hasAllFilesAccess(context)) {
+                                cloneAudioPicker.launch(arrayOf("audio/*"))
+                            } else {
+                                showCloneStoragePermissionDialog = true
+                            }
                         }
                     },
                     isPill = false,

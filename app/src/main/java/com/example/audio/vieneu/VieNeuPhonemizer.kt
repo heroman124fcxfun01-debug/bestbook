@@ -59,29 +59,14 @@ object VieNeuPhonemizer {
 
     private val ALLOWED_PUNCT = setOf('!', ',', '.', '?', '-')
 
-    // Khóa âm vị chuẩn Bắc Bộ (khớp tuyệt đối dữ liệu huấn luyện VieNeu-TTS v3 Turbo)
-    // CHỈ riêng cho 2 từ "sách" và "cách" để không bao giờ bị mất trọng âm chính hoặc nhận nhầm ngôn ngữ.
-    private val PRECISION_SACH_CACH_IPA: Map<String, String> = mapOf(
-        "sách" to "sˈɛɜc",
-        "cách" to "kˈɛɜc"
-    )
-
-    private val PRECISION_SACH_CACH_TOKEN_SPLIT = Regex("[^\\p{L}\\p{N}]+")
-
     /**
      * Quét chính xác ở mức nguyên từ (sau chuẩn hóa NFC, không phân biệt hoa/thường)
-     * xem đoạn văn có chứa riêng 1 trong 2 từ mục tiêu `"sách"` hoặc `"cách"` hay không.
+     * thông qua thư viện chỉnh ngọng chuyên biệt [VieNeuAntiLispLibrary] xem đoạn văn có chứa
+     * riêng 1 trong 2 từ mục tiêu `"sách"` hoặc `"cách"` hay không.
      * Tuyệt đối KHÔNG khớp nhầm sang các từ khác như `"sạch"`, `"khách"`, `"tách"`, `"anh"`, `"động"`.
      */
     fun containsPrecisionSachOrCach(text: String): Boolean {
-        if (text.isBlank()) return false
-        val nfcLower = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase(Locale.ROOT)
-        if (!nfcLower.contains("sách") && !nfcLower.contains("cách")) return false
-        val tokens = PRECISION_SACH_CACH_TOKEN_SPLIT.split(nfcLower)
-        for (tok in tokens) {
-            if (tok in PRECISION_SACH_CACH_IPA) return true
-        }
-        return false
+        return VieNeuAntiLispLibrary.containsTargetWord(text)
     }
 
     // -------------------------------------------------------------------------
@@ -175,9 +160,7 @@ object VieNeuPhonemizer {
                     }
                 }
                 tok.language == DetectedLanguage.EN -> {
-                    val precisionIpa = PRECISION_SACH_CACH_IPA[
-                        Normalizer.normalize(tok.text, Normalizer.Form.NFC).lowercase(Locale.ROOT).trim('\'')
-                    ]
+                    val precisionIpa = VieNeuAntiLispLibrary.lookupIpa(tok.text)
                     val ipa = precisionIpa ?: EnglishIpaLexicon.phonemizeEnglishWord(tok.text, context)
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
@@ -185,9 +168,7 @@ object VieNeuPhonemizer {
                     }
                 }
                 else -> {
-                    val precisionIpa = PRECISION_SACH_CACH_IPA[
-                        Normalizer.normalize(tok.text, Normalizer.Form.NFC).lowercase(Locale.ROOT).trim('\'')
-                    ]
+                    val precisionIpa = VieNeuAntiLispLibrary.lookupIpa(tok.text)
                     val ipa = precisionIpa ?: phonemizeVietnameseWordOrFallback(tok.text, context)
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
@@ -297,6 +278,9 @@ object VieNeuPhonemizer {
     internal fun phonemizeWord(rawWord: String, context: Context? = null): String {
         val trimmed = rawWord.trim().trim('\'')
         if (trimmed.isEmpty()) return ""
+
+        // 0. Thư viện chỉnh lỗi ngọng chuyên biệt dành RIÊNG cho 2 từ "sách" / "cách"
+        VieNeuAntiLispLibrary.lookupIpa(trimmed)?.let { return it }
 
         // 1. All-caps English initialisms (AI, API, CEO, PDF, SDK...)
         val isAllCaps = trimmed.length >= 2 && trimmed.all { !it.isLetter() || it.isUpperCase() }

@@ -84,21 +84,8 @@ object VietnameseSemanticPhraser {
     const val MIN_SEMANTIC_PHRASE_WORDS = 6
     const val TARGET_PHRASE_WORDS = 12
 
-    // Cửa sổ cụm ngắn gọn dành RIÊNG cho câu dài chứa 2 từ "sách" / "cách" để giữ ngữ cảnh đọc sắc nét
-    // (không ảnh hưởng tới các câu khác).
-    private const val PRECISION_SACH_CACH_MAX_WORDS = 12
-    private const val PRECISION_SACH_CACH_HARD_MAX_WORDS = 16
-    private const val PRECISION_SACH_CACH_TARGET_WORDS = 9
-    private val PRECISION_SACH_CACH_WORDS = setOf("sách", "cách")
-    private val SACH_CACH_LOCKED_BIGRAMS = setOf(
-        "cuốn sách", "quyển sách", "trang sách", "tủ sách", "kệ sách", "giá sách",
-        "đọc sách", "mở sách", "gấp sách", "nhà sách", "hiệu sách", "sách vở",
-        "sách báo", "sách cũ", "sách mới", "sách hay", "sách giáo", "bìa sách",
-        "một cách", "bằng cách", "tìm cách", "tìm mọi", "theo cách", "đủ cách",
-        "cách đây", "cách thức", "cách làm", "cách đọc", "cách nói", "cách nhìn",
-        "cách sống", "cách nghĩ", "cách dùng", "cách giải", "khoảng cách", "phong cách",
-        "tính cách", "tư cách", "nhân cách", "phẩm cách", "quy cách", "ngăn cách", "xa cách"
-    )
+    // Cửa sổ cụm ngắn gọn & cụm từ khóa cứng lấy trực tiếp từ thư viện chỉnh ngọng VieNeuAntiLispLibrary
+    // (CHỈ áp dụng riêng cho câu dài chứa "sách" / "cách", không ảnh hưởng các câu khác).
 
     private val TERMINAL_OR_PAUSE_PUNCT = setOf('.', '!', '?', '…', ';', ':', ',')
     private val CLOSING_WRAP_CHARS = setOf('"', '”', '’', '\'', '»', ')', ']', '}')
@@ -564,17 +551,17 @@ object VietnameseSemanticPhraser {
         val total = endWordIdx - startWordIdx + 1
         val hasPrecisionSachOrCach = rangeContainsPrecisionSachOrCach(lowerWords, startWordIdx, endWordIdx)
         val effectiveMaxWords = if (hasPrecisionSachOrCach) {
-            PRECISION_SACH_CACH_MAX_WORDS
+            VieNeuAntiLispLibrary.FOCUSED_MAX_CLAUSE_WORDS
         } else {
             MAX_COMMA_LESS_CLAUSE_WORDS
         }
         val effectiveHardMaxWords = if (hasPrecisionSachOrCach) {
-            PRECISION_SACH_CACH_HARD_MAX_WORDS
+            VieNeuAntiLispLibrary.FOCUSED_HARD_MAX_CLAUSE_WORDS
         } else {
             HARD_MAX_COMMA_LESS_CLAUSE_WORDS
         }
         val effectiveTargetWords = if (hasPrecisionSachOrCach) {
-            PRECISION_SACH_CACH_TARGET_WORDS
+            VieNeuAntiLispLibrary.FOCUSED_TARGET_CLAUSE_WORDS
         } else {
             TARGET_PHRASE_WORDS
         }
@@ -623,7 +610,7 @@ object VietnameseSemanticPhraser {
         endWordIdx: Int
     ): Boolean {
         for (i in startWordIdx..endWordIdx) {
-            if (lowerWords[i] in PRECISION_SACH_CACH_WORDS) return true
+            if (VieNeuAntiLispLibrary.isTargetWord(lowerWords[i])) return true
         }
         return false
     }
@@ -724,7 +711,7 @@ object VietnameseSemanticPhraser {
             // 7. Tuyệt đối không cắt ngang cụm cố định chứa "sách" / "cách" hoặc từ ghép tiếng Việt 2–3 âm tiết
             if (leftWord.isNotEmpty() && rightWord.isNotEmpty()) {
                 val bigram = "$leftWord $rightWord"
-                if (bigram in SACH_CACH_LOCKED_BIGRAMS) {
+                if (bigram in VieNeuAntiLispLibrary.LOCKED_COLLOCATIONS) {
                     score -= 3600
                 }
                 val bigramWeight = VietnameseCompoundDictionary.getCompoundWeight(bigram)

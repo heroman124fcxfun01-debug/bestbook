@@ -85,6 +85,8 @@ data class ActiveBookReaderState(
     val comicPagePaths: List<String> = emptyList(),
     val nativePdfFilePath: String? = null,
     val targetParagraphIndex: Int = 0,
+    val targetCharOffset: Int = 0,
+    val targetVerticalScrollOffsetPx: Int = 0,
     val chapterLoadNonce: Long = 0L,
     val isLoadingChapter: Boolean = false,
     val autoContinueAudioOnChapterReady: Boolean = false,
@@ -2117,7 +2119,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun openBookForReading(
         book: LibraryBook,
         waitForContentBeforeReady: Boolean,
-        onReady: () -> Unit
+        onReady: () -> Unit,
+        overridePosition: Triple<Int, Int, Int>? = null
     ) {
         if (!waitForContentBeforeReady) {
             _readerState.value = ActiveBookReaderState(
@@ -2129,10 +2132,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val updated = libraryManager.markBookOpened(book.id)
+                val freshBook = updated.firstOrNull { it.id == book.id } ?: book
                 when {
-                    book.isComic -> {
-                        val pages = libraryManager.loadComicPagePaths(book.id)
-                        val pageIdx = book.lastChapterIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                    freshBook.isComic -> {
+                        val pages = libraryManager.loadComicPagePaths(freshBook.id)
+                        val pageIdx = freshBook.lastChapterIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                         BookOpenBundle(
                             updatedBooks = updated,
                             toc = emptyList(),
@@ -2141,13 +2145,15 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                             nativePdfFilePath = null,
                             chapterIndex = pageIdx,
                             paragraphIndex = 0,
+                            charOffset = 0,
+                            verticalScrollOffsetPx = 0,
                             savedCharacterVoices = emptyMap(),
                             savedScannedCharacters = emptyList()
                         )
                     }
-                    book.isNativePdf -> {
-                        val pdfFile = libraryManager.getNativePdfFile(book.id)
-                        val pageIdx = book.lastChapterIndex.coerceIn(0, (book.chapterCount - 1).coerceAtLeast(0))
+                    freshBook.isNativePdf -> {
+                        val pdfFile = libraryManager.getNativePdfFile(freshBook.id)
+                        val pageIdx = freshBook.lastChapterIndex.coerceIn(0, (freshBook.chapterCount - 1).coerceAtLeast(0))
                         BookOpenBundle(
                             updatedBooks = updated,
                             toc = emptyList(),
@@ -2156,20 +2162,32 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                             nativePdfFilePath = pdfFile?.absolutePath,
                             chapterIndex = pageIdx,
                             paragraphIndex = 0,
+                            charOffset = 0,
+                            verticalScrollOffsetPx = 0,
                             savedCharacterVoices = emptyMap(),
                             savedScannedCharacters = emptyList()
                         )
                     }
                     else -> {
-                        val tocList = libraryManager.loadBookToc(book.id)
-                        val chapIdx = book.lastChapterIndex.coerceIn(0, (tocList.size - 1).coerceAtLeast(0))
+                        val tocList = libraryManager.loadBookToc(freshBook.id)
+                        val desiredChap = overridePosition?.first ?: freshBook.lastChapterIndex
+                        val chapIdx = desiredChap.coerceIn(0, (tocList.size - 1).coerceAtLeast(0))
                         val chapContent = if (tocList.isNotEmpty()) {
-                            libraryManager.loadChapterContent(book.id, tocList[chapIdx])
+                            libraryManager.loadChapterContent(freshBook.id, tocList[chapIdx])
                         } else {
                             null
                         }
                         val paras = chapContent?.paragraphs.orEmpty()
-                        val paraIdx = book.lastParagraphIndex.coerceIn(0, (paras.size - 1).coerceAtLeast(0))
+                        val desiredPara = overridePosition?.second ?: freshBook.lastParagraphIndex
+                        val paraIdx = desiredPara.coerceIn(0, (paras.size - 1).coerceAtLeast(0))
+                        val maxCharForPara = (paras.getOrNull(paraIdx)?.length ?: 0).coerceAtLeast(0)
+                        val desiredChar = overridePosition?.third ?: freshBook.lastCharOffset
+                        val safeChar = desiredChar.coerceIn(0, maxCharForPara)
+                        val safeVerticalScroll = if (overridePosition != null) {
+                            0
+                        } else {
+                            freshBook.lastVerticalScrollOffsetPx.coerceAtLeast(0)
+                        }
                         val currentPrefs = _readerPrefs.value
                         val catalog = if (currentPrefs.ttsEngineType.isVieNeu) {
                             _vieNeuVoices.value.ifEmpty {
@@ -2213,6 +2231,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                             nativePdfFilePath = null,
                             chapterIndex = chapIdx,
                             paragraphIndex = paraIdx,
+                            charOffset = safeChar,
+                            verticalScrollOffsetPx = safeVerticalScroll,
                             savedVoiceCasting = savedCasting,
                             savedCharacterVoices = savedCharVoices,
                             savedScannedCharacters = savedScannedChars,
@@ -2239,6 +2259,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 comicPagePaths = loaded.comicPagePaths,
                 nativePdfFilePath = loaded.nativePdfFilePath,
                 targetParagraphIndex = loaded.paragraphIndex,
+                targetCharOffset = loaded.charOffset,
+                targetVerticalScrollOffsetPx = loaded.verticalScrollOffsetPx,
                 chapterLoadNonce = System.nanoTime(),
                 isLoadingChapter = false,
                 autoContinueAudioOnChapterReady = false,
@@ -2352,9 +2374,10 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         val activeBookId = active.bookId ?: return
         val targetChap = active.chapterIndex.coerceAtLeast(0)
         val targetPara = active.paragraphIndex.coerceAtLeast(0)
+        val targetChar = active.activeWordStartInParagraph.coerceAtLeast(0)
 
         // Đường tắt tức thì (0ms IO, không nháy loading, không khựng animation):
-        // Nếu sách & chương đang phát đã nằm sẵn trong RAM của trình đọc, chỉ cần đồng bộ đoạn hiện tại
+        // Nếu sách & chương đang phát đã nằm sẵn trong RAM của trình đọc, chỉ cần đồng bộ đoạn + đúng ký tự đang đọc
         // và mở màn hình đọc ngay lập tức.
         val currentState = _readerState.value
         if (currentState.book?.id == activeBookId &&
@@ -2363,8 +2386,15 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             !currentState.isLoadingChapter
         ) {
             val clampedPara = targetPara.coerceIn(0, (currentState.paragraphs.size - 1).coerceAtLeast(0))
-            if (currentState.targetParagraphIndex != clampedPara) {
-                _readerState.update { it.copy(targetParagraphIndex = clampedPara) }
+            val clampedChar = targetChar.coerceIn(0, (currentState.paragraphs.getOrNull(clampedPara)?.length ?: 0))
+            if (currentState.targetParagraphIndex != clampedPara || currentState.targetCharOffset != clampedChar) {
+                _readerState.update {
+                    it.copy(
+                        targetParagraphIndex = clampedPara,
+                        targetCharOffset = clampedChar,
+                        targetVerticalScrollOffsetPx = 0
+                    )
+                }
             }
             onReady()
             return
@@ -2374,13 +2404,10 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         // rồi mới kích hoạt hiệu ứng chuyển màn hình để tránh khựng vì đổi state giữa chừng animation.
         val existing = _books.value.firstOrNull { it.id == activeBookId }
         if (existing != null) {
-            val syncedBook = existing.copy(
-                lastChapterIndex = targetChap,
-                lastParagraphIndex = targetPara
-            )
             openBookForReading(
-                book = syncedBook,
+                book = existing,
                 waitForContentBeforeReady = true,
+                overridePosition = Triple(targetChap, targetPara, targetChar),
                 onReady = onReady
             )
         } else {
@@ -2389,13 +2416,10 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     libraryManager.loadLibraryIndex().first.firstOrNull { it.id == activeBookId }
                 }
                 if (found != null) {
-                    val syncedBook = found.copy(
-                        lastChapterIndex = targetChap,
-                        lastParagraphIndex = targetPara
-                    )
                     openBookForReading(
-                        book = syncedBook,
+                        book = found,
                         waitForContentBeforeReady = true,
+                        overridePosition = Triple(targetChap, targetPara, targetChar),
                         onReady = onReady
                     )
                 }
@@ -2425,7 +2449,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun selectChapter(
         chapterIndex: Int,
         startParagraphIndex: Int = 0,
-        continueAudio: Boolean = false
+        continueAudio: Boolean = false,
+        startCharOffset: Int = 0
     ) {
         val current = _readerState.value
         val book = current.book ?: return
@@ -2446,7 +2471,14 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             val (content, updatedBooks, cachedTrans) = withContext(Dispatchers.IO) {
                 val loaded = libraryManager.loadChapterContent(book.id, toc[safeIdx])
                 val safePara = startParagraphIndex.coerceIn(0, (loaded.paragraphs.size - 1).coerceAtLeast(0))
-                val updated = libraryManager.updateReadingProgress(book.id, safeIdx, safePara)
+                val safeChar = startCharOffset.coerceIn(0, (loaded.paragraphs.getOrNull(safePara)?.length ?: 0))
+                val updated = libraryManager.updateReadingProgress(
+                    bookId = book.id,
+                    chapterIndex = safeIdx,
+                    paragraphIndex = safePara,
+                    charOffset = safeChar,
+                    verticalScrollOffsetPx = 0
+                )
                 val cached = BookTranslationManager.loadCachedChapterTranslations(
                     context = getApplication(),
                     bookId = book.id,
@@ -2457,6 +2489,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             }
             _books.value = updatedBooks
             val safePara = startParagraphIndex.coerceIn(0, (content.paragraphs.size - 1).coerceAtLeast(0))
+            val safeChar = startCharOffset.coerceIn(0, (content.paragraphs.getOrNull(safePara)?.length ?: 0))
             _readerState.update { state ->
                 state.copy(
                     book = updatedBooks.firstOrNull { it.id == book.id } ?: state.book,
@@ -2464,6 +2497,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
                     currentChapterTitle = content.title,
                     paragraphs = content.paragraphs,
                     targetParagraphIndex = safePara,
+                    targetCharOffset = safeChar,
+                    targetVerticalScrollOffsetPx = 0,
                     chapterLoadNonce = System.nanoTime(),
                     isLoadingChapter = false,
                     autoContinueAudioOnChapterReady = continueAudio,
@@ -2485,15 +2520,28 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         _readerState.update { it.copy(autoContinueAudioOnChapterReady = false) }
     }
 
-    fun saveReadingProgress(chapterIndex: Int, paragraphIndex: Int) {
+    fun saveReadingProgress(
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        charOffset: Int = 0,
+        verticalScrollOffsetPx: Int = 0
+    ) {
         val book = _readerState.value.book ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val updated = libraryManager.updateReadingProgress(
                 bookId = book.id,
                 chapterIndex = chapterIndex,
-                paragraphIndex = paragraphIndex
+                paragraphIndex = paragraphIndex,
+                charOffset = charOffset.coerceAtLeast(0),
+                verticalScrollOffsetPx = verticalScrollOffsetPx.coerceAtLeast(0)
             )
             _books.value = updated
+            val fresh = updated.firstOrNull { it.id == book.id }
+            if (fresh != null) {
+                _readerState.update { st ->
+                    if (st.book?.id == book.id) st.copy(book = fresh) else st
+                }
+            }
         }
     }
 
@@ -3965,6 +4013,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         val nativePdfFilePath: String?,
         val chapterIndex: Int,
         val paragraphIndex: Int,
+        val charOffset: Int = 0,
+        val verticalScrollOffsetPx: Int = 0,
         val savedVoiceCasting: BookVoiceCastingConfig = BookVoiceCastingConfig(),
         val savedCharacterVoices: Map<String, ReaderVoiceProfile>,
         val savedScannedCharacters: List<DetectedCharacter>,

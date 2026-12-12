@@ -121,6 +121,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -273,6 +276,13 @@ import kotlin.math.roundToInt
 
 // ==================== PHẦN 2: MÀN HÌNH ĐỌC SÁCH (Font chữ, màu nền trơn, chạm lật trang, hiệu ứng, phóng to ảnh) ====================
 
+private data class QuadPosition(
+    val chapterIndex: Int,
+    val paragraphIndex: Int,
+    val charOffset: Int,
+    val verticalScrollOffsetPx: Int
+)
+
 @OptIn(ExperimentalMaterial3Api::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
 fun BookReaderScreen(
@@ -282,10 +292,10 @@ fun BookReaderScreen(
     audioPlaybackState: BookAudioPlaybackState,
     openAudioInterfaceOnLaunch: Boolean = false,
     onConsumeOpenAudioInterface: () -> Unit = {},
-    onBackClick: (chapterIndex: Int, paragraphIndex: Int) -> Unit,
+    onBackClick: (chapterIndex: Int, paragraphIndex: Int, charOffset: Int, verticalScrollOffsetPx: Int) -> Unit,
     onSelectChapter: (chapterIndex: Int, startParagraphIndex: Int, continueAudio: Boolean) -> Unit,
     onConsumeAutoContinueAudio: () -> Unit,
-    onSaveProgress: (chapterIndex: Int, paragraphIndex: Int) -> Unit,
+    onSaveProgress: (chapterIndex: Int, paragraphIndex: Int, charOffset: Int, verticalScrollOffsetPx: Int) -> Unit,
     onSelectFont: (String) -> Unit,
     onSelectFontWeight: (ReaderFontWeight) -> Unit = {},
     onSetFontSize: (Float) -> Unit,
@@ -379,8 +389,8 @@ fun BookReaderScreen(
                 bookTitle = activeBook.title,
                 pagePaths = readerState.comicPagePaths,
                 initialPageIndex = readerState.currentChapterIndex,
-                onPageChanged = { pageIdx -> onSaveProgress(pageIdx, 0) },
-                onBackClick = { pageIdx -> onBackClick(pageIdx, 0) }
+                onPageChanged = { pageIdx -> onSaveProgress(pageIdx, 0, 0, 0) },
+                onBackClick = { pageIdx -> onBackClick(pageIdx, 0, 0, 0) }
             )
         }
         return
@@ -400,8 +410,8 @@ fun BookReaderScreen(
                 bookTitle = activeBook.title,
                 pdfFilePath = readerState.nativePdfFilePath,
                 initialPageIndex = readerState.currentChapterIndex,
-                onPageChanged = { pageIdx -> onSaveProgress(pageIdx, 0) },
-                onBackClick = { pageIdx -> onBackClick(pageIdx, 0) }
+                onPageChanged = { pageIdx -> onSaveProgress(pageIdx, 0, 0, 0) },
+                onBackClick = { pageIdx -> onBackClick(pageIdx, 0, 0, 0) }
             )
         }
         return
@@ -491,9 +501,19 @@ fun BookReaderScreen(
     var paragraphActionTarget by remember { mutableStateOf<Int?>(null) }
     var pendingNoteTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
-    // Track current visible paragraph cleanly across BOTH Vertical and Horizontal reading modes
-    var currentTrackedParagraphIndex by remember(readerState.currentChapterIndex) {
+    // Track current visible paragraph + exact char offset cleanly across BOTH Vertical and Horizontal reading modes
+    var currentTrackedParagraphIndex by remember(readerState.chapterLoadNonce) {
         mutableIntStateOf(readerState.targetParagraphIndex)
+    }
+    var currentTrackedCharOffset by remember(readerState.chapterLoadNonce) {
+        mutableIntStateOf(readerState.targetCharOffset.coerceAtLeast(0))
+    }
+    var visibleHorizontalParagraphRange by remember(readerState.chapterLoadNonce) {
+        mutableStateOf(readerState.targetParagraphIndex..readerState.targetParagraphIndex)
+    }
+    // Ghi nhớ ngay lập tức vị trí chữ cuối cùng vừa nghe (phòng trường hợp vừa bấm Tắt nghe rồi bấm Nghe lại ngay)
+    var lastSessionAudioStopPos by remember(readerState.book?.id) {
+        mutableStateOf<Triple<Int, Int, Int>?>(null)
     }
 
     // Derive reactive audio states from persistent background BookAudioPlaybackService
@@ -563,10 +583,29 @@ fun BookReaderScreen(
         }
     }
 
+    LaunchedEffect(
+        isThisBookActiveInService,
+        audioPlaybackState.chapterIndex,
+        audioPlaybackState.paragraphIndex,
+        audioPlaybackState.activeWordStartInParagraph
+    ) {
+        if (isThisBookActiveInService && audioPlaybackState.paragraphIndex >= 0) {
+            lastSessionAudioStopPos = Triple(
+                audioPlaybackState.chapterIndex,
+                audioPlaybackState.paragraphIndex,
+                audioPlaybackState.activeWordStartInParagraph.coerceAtLeast(0)
+            )
+        }
+    }
+
     val latestState by rememberUpdatedState(readerState)
+    val latestScrollDir by rememberUpdatedState(readerPrefs.scrollDirection)
+    val latestIsPlayingAudio by rememberUpdatedState(isPlayingAudio)
+    val latestIsBrowsingAway by rememberUpdatedState(isUserBrowsingAwayFromAudio)
     val latestSpeakingIdx by rememberUpdatedState(speakingParagraphIndex)
     val latestSpeakingWordStart by rememberUpdatedState(speakingWordStart)
     val latestTrackedPara by rememberUpdatedState(currentTrackedParagraphIndex)
+    val latestTrackedCharOffset by rememberUpdatedState(currentTrackedCharOffset)
 
     // Nền "Giấy cổ chiều sâu" 3D / Ảnh nền tùy chỉnh + màu chữ mực đen nâu sâu in nổi #1A140E
     val isDarkReaderPaper = readerPrefs.paperTheme.isDarkPaper ||
@@ -637,11 +676,86 @@ fun BookReaderScreen(
     }
 
     fun currentVisibleParagraphIndex(): Int {
-        val maxIdx = (readerState.paragraphs.size - 1).coerceAtLeast(0)
-        return if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
+        val maxIdx = (latestState.paragraphs.size - 1).coerceAtLeast(0)
+        return if (latestScrollDir == ReaderScrollDirection.VERTICAL) {
             (listState.firstVisibleItemIndex - 1).coerceIn(0, maxIdx)
         } else {
             latestTrackedPara.coerceIn(0, maxIdx)
+        }
+    }
+
+    fun currentVisibleCharOffset(): Int {
+        return if (latestScrollDir == ReaderScrollDirection.VERTICAL) {
+            0
+        } else {
+            latestTrackedCharOffset.coerceAtLeast(0)
+        }
+    }
+
+    fun currentVisibleVerticalScrollPx(): Int {
+        return if (latestScrollDir == ReaderScrollDirection.VERTICAL) {
+            listState.firstVisibleItemScrollOffset.coerceAtLeast(0)
+        } else {
+            0
+        }
+    }
+
+    /**
+     * Xác định chính xác (paragraphIndex, charOffset) để tiếp tục nghe:
+     * 1. Nếu sách đang tạm dừng trong BookAudioPlaybackService ở chương hiện tại -> đọc tiếp đúng chữ đang dừng.
+     * 2. Nếu có vị trí nghe đã lưu từ lần dừng trước (trong phiên hoặc lưu trên đĩa) thuộc trang/đoạn hiện tại
+     *    -> khôi phục đúng chữ đó (không nhảy về đầu đoạn!).
+     * 3. Ngược lại -> bắt đầu nghe từ đúng chữ đầu trang đang hiển thị trên màn hình.
+     */
+    fun resolveAudioResumePosition(): Pair<Int, Int> {
+        if (speakingParagraphIndex in readerState.paragraphs.indices) {
+            return speakingParagraphIndex to speakingWordStart.coerceAtLeast(0)
+        }
+        val visiblePara = currentVisibleParagraphIndex()
+        val savedAudio = lastSessionAudioStopPos
+            ?.takeIf { it.first == readerState.currentChapterIndex }
+            ?: readerState.book
+                ?.takeIf { it.lastAudioChapterIndex == readerState.currentChapterIndex }
+                ?.let { Triple(it.lastAudioChapterIndex, it.lastAudioParagraphIndex, it.lastAudioCharOffset) }
+        if (savedAudio != null && savedAudio.second in readerState.paragraphs.indices) {
+            val savedPara = savedAudio.second
+            val savedChar = savedAudio.third.coerceAtLeast(0)
+            val isOnSameVisiblePage = if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
+                val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index - 1 }
+                savedPara == visiblePara || savedPara in visibleIndices
+            } else {
+                savedPara == visiblePara || savedPara in visibleHorizontalParagraphRange
+            }
+            if (isOnSameVisiblePage) {
+                return savedPara to savedChar
+            }
+        }
+        return visiblePara to currentVisibleCharOffset()
+    }
+
+    fun computePositionToSave(): QuadPosition {
+        val chap = latestState.currentChapterIndex
+        return if (latestIsPlayingAudio && latestSpeakingIdx >= 0 && !latestIsBrowsingAway) {
+            QuadPosition(
+                chapterIndex = chap,
+                paragraphIndex = latestSpeakingIdx,
+                charOffset = latestSpeakingWordStart.coerceAtLeast(0),
+                verticalScrollOffsetPx = 0
+            )
+        } else if (latestScrollDir == ReaderScrollDirection.VERTICAL) {
+            QuadPosition(
+                chapterIndex = chap,
+                paragraphIndex = currentVisibleParagraphIndex(),
+                charOffset = 0,
+                verticalScrollOffsetPx = currentVisibleVerticalScrollPx()
+            )
+        } else {
+            QuadPosition(
+                chapterIndex = chap,
+                paragraphIndex = currentVisibleParagraphIndex(),
+                charOffset = currentVisibleCharOffset(),
+                verticalScrollOffsetPx = 0
+            )
         }
     }
 
@@ -707,14 +821,29 @@ fun BookReaderScreen(
         paragraphActionTarget = paraIdx
     }
 
+    // Tự động lưu chính xác vị trí đang đọc/nghe khi ẩn ứng dụng (Home / khóa màn hình / chuyển app)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (!latestState.isLoadingChapter && latestState.paragraphs.isNotEmpty()) {
+                    val pos = computePositionToSave()
+                    onSaveProgress(pos.chapterIndex, pos.paragraphIndex, pos.charOffset, pos.verticalScrollOffsetPx)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // Save reading progress on leaving reader WITHOUT stopping background playback!
     DisposableEffect(Unit) {
         onDispose {
             BookAudioPlaybackService.setAmbientPreview(context, false)
-            onSaveProgress(
-                latestState.currentChapterIndex,
-                if (latestSpeakingIdx >= 0) latestSpeakingIdx else currentVisibleParagraphIndex()
-            )
+            if (!latestState.isLoadingChapter && latestState.paragraphs.isNotEmpty()) {
+                val pos = computePositionToSave()
+                onSaveProgress(pos.chapterIndex, pos.paragraphIndex, pos.charOffset, pos.verticalScrollOffsetPx)
+            }
         }
     }
 
@@ -754,18 +883,25 @@ fun BookReaderScreen(
         }
     }
 
-    // Scroll to saved/target paragraph whenever a chapter finishes loading (Vertical mode)
+    // Scroll to saved/target paragraph + exact vertical scroll offset whenever a chapter finishes loading (Vertical mode)
     LaunchedEffect(readerState.chapterLoadNonce, readerPrefs.scrollDirection) {
         if (readerState.chapterLoadNonce == 0L || readerState.isLoadingChapter) return@LaunchedEffect
         currentTrackedParagraphIndex = readerState.targetParagraphIndex
+        currentTrackedCharOffset = readerState.targetCharOffset.coerceAtLeast(0)
         if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
             val targetItem = (readerState.targetParagraphIndex + 1)
                 .coerceIn(0, readerState.paragraphs.size)
-            listState.scrollToItem(targetItem)
+            listState.scrollToItem(
+                index = targetItem,
+                scrollOffset = readerState.targetVerticalScrollOffsetPx.coerceAtLeast(0)
+            )
         }
         if (readerState.autoContinueAudioOnChapterReady) {
             onConsumeAutoContinueAudio()
-            playFromParagraph(readerState.targetParagraphIndex)
+            playFromParagraph(
+                paraIdx = readerState.targetParagraphIndex,
+                charOffset = readerState.targetCharOffset.coerceAtLeast(0)
+            )
         }
     }
 
@@ -811,17 +947,23 @@ fun BookReaderScreen(
         }
     }
 
-    // Debounced auto-save scroll progress as the user reads (Vertical mode)
+    // Debounced auto-save exact scroll progress (paragraph + pixel offset) as the user reads (Vertical mode)
     LaunchedEffect(listState, readerState.currentChapterIndex, readerState.book?.id, readerPrefs.scrollDirection) {
         if (readerPrefs.scrollDirection != ReaderScrollDirection.VERTICAL) return@LaunchedEffect
-        snapshotFlow { listState.firstVisibleItemIndex }
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
-            .debounce(900L)
-            .collect { firstIdx ->
+            .debounce(650L)
+            .collect { (firstIdx, scrollOffsetPx) ->
                 if (!readerState.isLoadingChapter && readerState.paragraphs.isNotEmpty()) {
                     val paraIdx = (firstIdx - 1).coerceIn(0, readerState.paragraphs.lastIndex)
                     currentTrackedParagraphIndex = paraIdx
-                    onSaveProgress(readerState.currentChapterIndex, paraIdx)
+                    currentTrackedCharOffset = 0
+                    onSaveProgress(
+                        readerState.currentChapterIndex,
+                        paraIdx,
+                        0,
+                        scrollOffsetPx.coerceAtLeast(0)
+                    )
                 }
             }
     }
@@ -914,14 +1056,10 @@ fun BookReaderScreen(
     }
 
     fun exitReader() {
-        val paraToSave = if (speakingParagraphIndex >= 0) {
-            speakingParagraphIndex
-        } else {
-            currentVisibleParagraphIndex()
-        }
+        val pos = computePositionToSave()
         // Keep background audio running smoothly when returning to Library / Main Screen!
         BookAudioPlaybackService.setAmbientPreview(context, false)
-        onBackClick(readerState.currentChapterIndex, paraToSave)
+        onBackClick(pos.chapterIndex, pos.paragraphIndex, pos.charOffset, pos.verticalScrollOffsetPx)
     }
 
     BackHandler {
@@ -1507,12 +1645,15 @@ fun BookReaderScreen(
                             mutableIntStateOf(readerState.targetParagraphIndex)
                         }
                         var anchorCharInParagraph by remember(readerState.chapterLoadNonce) {
-                            mutableIntStateOf(0)
+                            mutableIntStateOf(readerState.targetCharOffset.coerceAtLeast(0))
                         }
                         val pageCountSafe = pages.size.coerceAtLeast(1)
                         val initialPage = remember(readerState.chapterLoadNonce) {
-                            ReaderLinePaginator.findPageIndexForParagraph(pages, readerState.targetParagraphIndex)
-                                .coerceIn(0, pageCountSafe - 1)
+                            ReaderLinePaginator.findPageIndexForSpokenWord(
+                                pages = pages,
+                                paragraphIndex = readerState.targetParagraphIndex,
+                                wordStartCharInParagraph = readerState.targetCharOffset.coerceAtLeast(0)
+                            ).coerceIn(0, pageCountSafe - 1)
                         }
 
                         // Biến mục tiêu đồng bộ (synchronous) giúp chạm liên tiếp cực nhanh tiến/lùi đúng +1/-1 mỗi cú chạm
@@ -1541,11 +1682,31 @@ fun BookReaderScreen(
                         val safePageIndex = targetPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
 
                         fun updateReadingAnchorFromPage(targetPageIdx: Int) {
-                            val firstSlice = pages.getOrNull(targetPageIdx)?.slices?.firstOrNull()
+                            val page = pages.getOrNull(targetPageIdx)
+                            val firstSlice = page?.slices?.firstOrNull()
+                            val lastSlice = page?.slices?.lastOrNull()
                             if (firstSlice != null) {
                                 anchorParagraphIndex = firstSlice.paragraphIndex
                                 anchorCharInParagraph = firstSlice.startCharInParagraph
                                 currentTrackedParagraphIndex = firstSlice.paragraphIndex
+                                currentTrackedCharOffset = firstSlice.startCharInParagraph
+                                visibleHorizontalParagraphRange =
+                                    firstSlice.paragraphIndex..(lastSlice?.paragraphIndex ?: firstSlice.paragraphIndex)
+                            }
+                        }
+
+                        // Khi quay lại từ đĩa than (cùng chương đã có trong RAM), nhảy chính xác tới trang chứa chữ đang đọc
+                        LaunchedEffect(readerState.targetParagraphIndex, readerState.targetCharOffset) {
+                            if (pages.isEmpty()) return@LaunchedEffect
+                            val desiredPage = ReaderLinePaginator.findPageIndexForSpokenWord(
+                                pages = pages,
+                                paragraphIndex = readerState.targetParagraphIndex,
+                                wordStartCharInParagraph = readerState.targetCharOffset.coerceAtLeast(0)
+                            ).coerceIn(0, pages.lastIndex)
+                            if (desiredPage != targetPageIndex) {
+                                targetPageIndex = desiredPage
+                                updateReadingAnchorFromPage(desiredPage)
+                                runCatching { pagerState.scrollToPage(desiredPage) }
                             }
                         }
 
@@ -1719,6 +1880,8 @@ fun BookReaderScreen(
                                 }
                                 anchorParagraphIndex = speakingParagraphIndex
                                 anchorCharInParagraph = speakingWordStart.coerceAtLeast(0)
+                                currentTrackedParagraphIndex = speakingParagraphIndex
+                                currentTrackedCharOffset = speakingWordStart.coerceAtLeast(0)
                                 if (targetPage != lastAutoSyncedSpokenPage) {
                                     lastAutoSyncedSpokenPage = targetPage
                                     if (targetPageIndex != targetPage) {
@@ -1737,15 +1900,25 @@ fun BookReaderScreen(
                             }
                         }
 
-                        // Lưu tiến độ đọc sau khi lật trang
+                        // Lưu chính xác tiến độ đọc (đoạn + ký tự đầu trang) sau khi lật trang
                         LaunchedEffect(pages, readerState.currentChapterIndex) {
                             snapshotFlow { targetPageIndex }
                                 .distinctUntilChanged()
                                 .debounce(450L)
                                 .collect { pageIdx ->
-                                    val paraIdx = pages.getOrNull(pageIdx)?.firstParagraphIndex ?: 0
+                                    val page = pages.getOrNull(pageIdx)
+                                    val firstSlice = page?.slices?.firstOrNull()
+                                    val lastSlice = page?.slices?.lastOrNull()
+                                    val paraIdx = firstSlice?.paragraphIndex ?: 0
+                                    val charOff = firstSlice?.startCharInParagraph ?: 0
                                     currentTrackedParagraphIndex = paraIdx
-                                    onSaveProgress(readerState.currentChapterIndex, paraIdx)
+                                    currentTrackedCharOffset = charOff
+                                    visibleHorizontalParagraphRange =
+                                        paraIdx..(lastSlice?.paragraphIndex ?: paraIdx)
+                                    // Không ghi đè charOffset chính xác của giọng đọc khi TTS đang phát cùng trang
+                                    if (!latestIsPlayingAudio || latestIsBrowsingAway) {
+                                        onSaveProgress(readerState.currentChapterIndex, paraIdx, charOff, 0)
+                                    }
                                 }
                         }
 
@@ -2484,12 +2657,8 @@ fun BookReaderScreen(
                             showAudioBar = true
                             isTtsReadingModeActive = true
                             if (!isPlayingAudio) {
-                                val startIdx = if (speakingParagraphIndex in readerState.paragraphs.indices) {
-                                    speakingParagraphIndex
-                                } else {
-                                    currentVisibleParagraphIndex()
-                                }
-                                playFromParagraph(startIdx)
+                                val (startIdx, startChar) = resolveAudioResumePosition()
+                                playFromParagraph(startIdx, charOffset = startChar)
                             }
                         } else {
                             showAudioBar = false
@@ -2713,8 +2882,8 @@ fun BookReaderScreen(
                     chapterScrubberJumpAction?.invoke(targetPage)
                 },
                 onScrubFinished = {
-                    val paraToSave = currentVisibleParagraphIndex()
-                    onSaveProgress(readerState.currentChapterIndex, paraToSave)
+                    val pos = computePositionToSave()
+                    onSaveProgress(pos.chapterIndex, pos.paragraphIndex, pos.charOffset, pos.verticalScrollOffsetPx)
                 }
             )
         }
@@ -2970,12 +3139,8 @@ fun BookReaderScreen(
                     if (isPlayingAudio) {
                         BookAudioPlaybackService.pause(context)
                     } else {
-                        val startIdx = if (speakingParagraphIndex in readerState.paragraphs.indices) {
-                            speakingParagraphIndex
-                        } else {
-                            currentVisibleParagraphIndex()
-                        }
-                        playFromParagraph(startIdx)
+                        val (startIdx, startChar) = resolveAudioResumePosition()
+                        playFromParagraph(startIdx, charOffset = startChar)
                     }
                 },
                 onNextParagraph = {

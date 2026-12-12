@@ -2,6 +2,7 @@ package com.example.pipeline
 
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 
 data class ParagraphMergeResult(
     val mergedCount: Int
@@ -16,8 +17,9 @@ data class ParagraphMergeResult(
  * a single space ONLY when ALL conditions hold simultaneously:
  * 1. Both elements are direct sibling `<p>` tags (never headings `h1`–`h3`, never containing `<img>`).
  * 2. `p[i]` does NOT end with sentence-ending punctuation (`.`, `?`, `!`, `:`, `…`, `”`, `"`).
- * 3. `p[i+1]` starts with a lowercase letter OR comma/semicolon (`,`, `;`),
- *    and is NOT a dialogue line starting with a dash (`-`, `–`, `—`).
+ * 3. `p[i+1]` is NOT a dialogue line starting with a dash (`-`, `–`, `—`) and either starts with a
+ *    lowercase letter / comma / semicolon, or `p[i]` is a long line that clearly stops mid-sentence.
+ * Blank spacer lines between the two halves are removed.
  */
 object ParagraphMerger {
 
@@ -25,10 +27,31 @@ object ParagraphMerger {
     private val dialogueDashChars = setOf('-', '–', '—')
     private val continuationPunctChars = setOf(',', ';')
     private val headingTags = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+    private val chapterHeading = Regex("""(?iu)^\s*(chương|chuong|chapter|hồi|quyển|phần|tập)\s+\S+""")
+    private val whitespace = Regex("""\s+""")
+    private const val MIN_WORDS_FOR_WRAPPED_LINE = 6
+
+    private fun isBlankSpacer(el: Element): Boolean {
+        val tag = el.tagName().lowercase()
+        if (tag == "br") return true
+        if (tag != "p" && tag != "div") return false
+        if (el.select("img, svg, table, video, audio, hr").isNotEmpty()) return false
+        return el.text().replace('\u00a0', ' ').isBlank()
+    }
 
     fun mergeBrokenParagraphs(doc: Document): ParagraphMergeResult {
         val body = doc.body() ?: return ParagraphMergeResult(0)
         var mergedCount = 0
+
+        // <br> nằm giữa câu trong cùng một đoạn
+        body.select("p br").toList().forEach { br ->
+            val before = (br.previousSibling() as? TextNode)?.text()?.trim().orEmpty()
+            val after = (br.nextSibling() as? TextNode)?.text()?.trim().orEmpty()
+            if (shouldMerge(before, after)) {
+                br.replaceWith(TextNode(" "))
+                mergedCount++
+            }
+        }
 
         // Snapshot all <p> elements; track removed nodes to handle chains of 3+ broken lines cleanly
         val paragraphs = body.select("p").toList()
@@ -39,7 +62,14 @@ object ParagraphMerger {
             if (!isMergeableParagraphElement(current)) continue
 
             while (true) {
-                val next = current.nextElementSibling() ?: break
+                // Bỏ qua các dòng trống / <br> chen giữa hai nửa câu
+                val gap = mutableListOf<Element>()
+                var candidate = current.nextElementSibling()
+                while (candidate != null && isBlankSpacer(candidate)) {
+                    gap.add(candidate)
+                    candidate = candidate.nextElementSibling()
+                }
+                val next = candidate ?: break
                 if (next in removed) break
                 if (!isMergeableParagraphElement(next)) break
 
@@ -54,6 +84,7 @@ object ParagraphMerger {
                     "$firstText $secondText"
                 }
 
+                gap.forEach { it.remove() }
                 current.text(joined)
                 next.remove()
                 removed.add(next)
@@ -80,8 +111,16 @@ object ParagraphMerger {
         val firstCharOfNext = second.first()
         if (firstCharOfNext in dialogueDashChars) return false
 
-        // 3. Second paragraph MUST start with a lowercase letter OR comma/semicolon
-        return Character.isLowerCase(firstCharOfNext) || firstCharOfNext in continuationPunctChars
+        // 3. Lowercase letter or comma/semicolon: always a continuation
+        if (Character.isLowerCase(firstCharOfNext) || firstCharOfNext in continuationPunctChars) return true
+
+        // 4. Uppercase (tên riêng...): chỉ nối khi dòng trước đủ dài, dở dang hẳn (kết bằng chữ, số, phẩy)
+        //    và không phải tên chương
+        if (!lastChar.isLetterOrDigit() && lastChar != ',') return false
+        if (!firstCharOfNext.isLetter()) return false
+        if (chapterHeading.containsMatchIn(first) || chapterHeading.containsMatchIn(second)) return false
+        if (first.none { it.isLowerCase() } || second.none { it.isLowerCase() }) return false
+        return first.split(whitespace).size >= MIN_WORDS_FOR_WRAPPED_LINE
     }
 
     private fun isMergeableParagraphElement(el: Element): Boolean {

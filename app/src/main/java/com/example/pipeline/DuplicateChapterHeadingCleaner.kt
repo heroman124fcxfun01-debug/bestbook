@@ -42,6 +42,8 @@ object DuplicateChapterHeadingCleaner {
     private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}]+")
     private val MULTI_SPACE_REGEX = Regex("\\s+")
     private val INTERNAL_SENTENCE_BREAK_REGEX = Regex("[.!?…]\\s+\\p{Lu}")
+    // Dấu chấm ngay sau số chương ("Chương 2. Ra đi") không phải là hết câu
+    private val NUMBERED_LABEL_DOT_REGEX = Regex("""(?iu)^((?:chương|chuong|chapter|hồi)\s+\d+)\.\s+""")
     private val ROMAN_NUMERAL_REGEX = Regex("^[ivxlcdm]+$")
 
     private val CHAPTER_PREFIX_GROUP: Map<String, String> = mapOf(
@@ -147,7 +149,8 @@ object DuplicateChapterHeadingCleaner {
             if (!isEligibleHeading) continue
 
             val matchIndex = keptHeadings.indexOfFirst { existing ->
-                areHeadingsEquivalent(
+                // Đầu chương: cùng loại và cùng số chương thì chỉ giữ 1, dù phần tên đọc khác nhau
+                sameNumberAtOpening(existing.signature, existing.blockIndex, sig, idx) || areHeadingsEquivalent(
                     first = existing.signature,
                     second = sig,
                     allowOpeningNonPrefixed = idx < OPENING_WINDOW_BLOCKS && existing.blockIndex < OPENING_WINDOW_BLOCKS
@@ -347,6 +350,17 @@ object DuplicateChapterHeadingCleaner {
         return false
     }
 
+    private fun sameNumberAtOpening(
+        first: HeadingSignature,
+        firstIndex: Int,
+        second: HeadingSignature,
+        secondIndex: Int
+    ): Boolean = firstIndex < OPENING_WINDOW_BLOCKS && secondIndex < OPENING_WINDOW_BLOCKS &&
+        first.hasChapterPrefix && second.hasChapterPrefix &&
+        first.prefixGroup == second.prefixGroup && first.chapterNumber == second.chapterNumber &&
+        // Câu văn mở đầu bằng "Chương 2 ..." không phải tên chương
+        listOf(first, second).none { it.rawText.length > 100 || it.rawText.trimEnd().endsWith('.') && it.subtitleWordCount > 8 }
+
     private fun shouldPreferSecondHeading(first: HeadingSignature, second: HeadingSignature): Boolean {
         // Nếu dòng đầu chỉ có nhãn số cụt ("Chương 2") mà dòng sau có tên chương đầy đủ ("Chương 2: Người đã đến")
         // -> ưu tiên giữ dòng đầy đủ.
@@ -372,7 +386,7 @@ object DuplicateChapterHeadingCleaner {
         val isHeadingTag = el.tagName().lowercase(Locale.ROOT) in HEADING_TAGS
         if (!isHeadingTag) {
             // Không bao giờ đụng vào đoạn văn có nhiều câu kể chuyện
-            if (INTERNAL_SENTENCE_BREAK_REGEX.containsMatchIn(text)) return false
+            if (INTERNAL_SENTENCE_BREAK_REGEX.containsMatchIn(text.replaceFirst(NUMBERED_LABEL_DOT_REGEX, "$1 "))) return false
             // Sau vùng đầu chương, chỉ xét các dòng ngắn gọn mang cấu trúc tên chương
             if (blockIndex >= OPENING_WINDOW_BLOCKS && text.length > 130) return false
         }

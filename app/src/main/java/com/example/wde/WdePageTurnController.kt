@@ -526,6 +526,14 @@ object WdePageTurnController {
             return@withContext autoObj?.optString("strategy").orEmpty().ifBlank { "AUTO_BOTTOM_CLICKED" }
         }
 
+        // Nút chỉ có mũi tên / icon / tên class: tra trong thư viện dấu hiệu
+        val libraryObj = parseJsonObject(evaluateJsSuspend(webView, WdeNextButtonLibrary.FIND_AND_CLICK_JS))
+        if (libraryObj?.optString("status") == "CLICKED") {
+            delay(240L)
+            rebindActiveIframe(webView)
+            return@withContext "LIBRARY_CLICKED"
+        }
+
         // Dự phòng cuối: thử bấm nút đã đánh dấu của WDE nếu có
         val legacyRaw = evaluateJsSuspend(webView, WdeDomExtractorJs.CLICK_NEXT_CHAPTER_JS)
         val legacyObj = parseJsonObject(legacyRaw)

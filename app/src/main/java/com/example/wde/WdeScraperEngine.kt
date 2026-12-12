@@ -3622,37 +3622,66 @@ object WdeScraperEngine {
                 }
             }
 
-            suspend fun advanceToNextUnit(trigger: NextChapterTrigger, hostKey: String) {
+            /** Dấu nhận biết nội dung đang hiển thị, để biết bấm nút xong trang có thật sự đổi không. */
+            suspend fun pageSignature(): String = withContext(Dispatchers.Main) {
+                WdePageTurnController.evaluateJsSuspend(
+                    wv,
+                    "(function(){var t=document.body?document.body.innerText:'';" +
+                        "return location.href+'|'+t.length+'|'+t.substring(0,1500)})()"
+                ).orEmpty()
+            }
+
+            suspend fun pageChangedSince(signature: String, scrollY: Int): Boolean {
+                repeat(8) {
+                    delay(450L)
+                    if (isPageCurrentlyLoading) return true
+                    if (pageSignature() != signature) return true
+                    if (WdePageTurnController.readVerticalScrollMetrics(wv).scrollY < scrollY - 200) return true
+                }
+                return false
+            }
+
+            /** Trả về false khi ở kiểu cuộn mà không tìm được cách sang chương. */
+            suspend fun advanceToNextUnit(trigger: NextChapterTrigger, hostKey: String): Boolean {
+                var turned = true
                 when (trigger) {
                     is NextChapterTrigger.AlreadyAtNextBoundary -> {
                         // WebView đã đứng đúng trang đầu của chương N+1 -> chờ khung hình ổn định, không vuốt thêm
                         waitAfterTurnUntilStatic()
-                        return
+                        return true
                     }
                     is NextChapterTrigger.ClickPoint -> {
-                        if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                        val vertical = liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+                        if (vertical) {
                             WdePageTurnController.scrollVerticalToY(wv, trigger.bottomScrollY, smooth = false)
                             delay(220L)
                         }
+                        val signature = if (vertical) pageSignature() else ""
+                        val scrollY = if (vertical) WdePageTurnController.readVerticalScrollMetrics(wv).scrollY else 0
                         val tapped = WdePageTurnController.dispatchTapAtRelativeCoord(
                             webView = wv,
                             relX = trigger.relX,
                             relY = trigger.relY
                         )
-                        if (!tapped) {
-                            WdePageTurnController.performPageTurn(
+                        // Bấm theo toạ độ mà trang không đổi -> tìm nút "Chương sau" trong trang
+                        if (!tapped || (vertical && !pageChangedSince(signature, scrollY))) {
+                            val result = WdePageTurnController.performPageTurn(
                                 webView = wv,
                                 mode = liveTurnMode,
                                 customTarget = customNextTargetsByHost[hostKey]
                             )
+                            if (vertical && result == "NOT_FOUND") turned = false
                         }
                     }
                     is NextChapterTrigger.HorizontalSwipe -> {
-                        WdePageTurnController.performPageTurn(
+                        val vertical = liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT
+                        val signature = if (vertical) pageSignature() else ""
+                        val result = WdePageTurnController.performPageTurn(
                             webView = wv,
                             mode = liveTurnMode,
                             customTarget = customNextTargetsByHost[hostKey]
                         )
+                        if (vertical && result == "NOT_FOUND" && pageSignature() == signature) turned = false
                     }
                 }
                 if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
@@ -3663,6 +3692,7 @@ object WdeScraperEngine {
                 }
                 delay(WdeWebPageCaptureHelper.PAGE_SETTLE_DELAY_MS)
                 waitAfterTurnUntilStatic()
+                return turned
             }
 
             try {
@@ -3952,7 +3982,13 @@ object WdeScraperEngine {
 
                     // 5. Lật sang trang/chương kế tiếp dựa trên NextChapterTrigger đã trích xuất trước khi lọc
                     val hostKey = normalizeHost(pageUrl.ifBlank { _state.value.currentUrl })
-                    advanceToNextUnit(unitCapture.nextTrigger, hostKey)
+                    if (!advanceToNextUnit(unitCapture.nextTrigger, hostKey)) {
+                        pauseForObstacle(
+                            ctx,
+                            "Không tìm thấy nút sang chương. Hãy bấm sang chương bằng tay rồi bấm Tiếp tục quét."
+                        )
+                        return@launch
+                    }
                 }
 
                 // Kết thúc vòng lặp thành công -> Gộp vào EPUB cũ (Quét tiếp) hoặc mở bảng Lưu EPUB (Quét mới)

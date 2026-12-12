@@ -134,12 +134,35 @@ object WdeEpubChapterScanFilter {
     // (A) CHẾ ĐỘ CUỘN XUỐNG TÌM NÚT CHƯƠNG SAU (ROLL)
     // =========================================================================
 
+    private fun findOriginalRollNextButton(steps: List<WdeRollCaptureStep>): NextChapterTrigger.ClickPoint? {
+        val step = steps.lastOrNull() ?: return null
+        val readingRect = WdeOcrRect(0f, 0f, step.viewportWidth.coerceAtLeast(1f), step.viewportHeight.coerceAtLeast(1f))
+        val sorted = step.blocks
+            .mapNotNull { blk ->
+                val cleaned = cleanOcrLineText(blk.text)
+                if (cleaned.isEmpty()) null else blk.copy(text = cleaned)
+            }
+            .sortedWith(compareBy<WdeOcrBlock> { it.rect.top }.thenBy { it.rect.left })
+        if (sorted.isEmpty()) return null
+        return extractAndTrimBottomNav(
+            blocks = stripBottomFooterBlocks(sorted, readingRect),
+            readingRect = readingRect,
+            viewportWidth = step.viewportWidth,
+            viewportHeight = step.viewportHeight,
+            bottomScrollY = step.scrollY,
+            lastPageIndex = 0,
+            strictLabel = false
+        ).second
+    }
+
     fun filterRollChapter(
         steps: List<WdeRollCaptureStep>,
         fallbackTitle: String = "",
         fixedStickyHeaderHeight: Float? = null,
         bookTitle: String = ""
     ): ChapterScanResult {
+        // Nút sang chương tìm trên chữ GỐC theo đúng cách cũ, để việc lọc chữ không làm mất nút
+        val originalTrigger = findOriginalRollNextButton(steps)
         @Suppress("NAME_SHADOWING")
         val steps = WdeRepeatedChromeFilter.clean(steps.map { it.blocks }, steps.map { it.viewportHeight })
             .mapIndexed { i, blocks -> steps[i].copy(blocks = blocks) }
@@ -311,7 +334,7 @@ object WdeEpubChapterScanFilter {
             chapterKey = resolvedKey,
             chapterTitle = resolvedTitle,
             paragraphs = cleanParagraphs,
-            nextTrigger = savedClickPoint ?: NextChapterTrigger.HorizontalSwipe
+            nextTrigger = originalTrigger ?: savedClickPoint ?: NextChapterTrigger.HorizontalSwipe
         )
     }
 
@@ -1078,7 +1101,8 @@ object WdeEpubChapterScanFilter {
         viewportHeight: Float,
         bottomScrollY: Int,
         lastPageIndex: Int,
-        medianBodyHeightOverride: Float? = null
+        medianBodyHeightOverride: Float? = null,
+        strictLabel: Boolean = true
     ): Pair<List<WdeOcrBlock>, NextChapterTrigger.ClickPoint?> {
         if (blocks.isEmpty()) return blocks to null
 
@@ -1094,7 +1118,8 @@ object WdeEpubChapterScanFilter {
         while (idx >= minInspectIdx && inspectedRows < 2) {
             val candidate = blocks[idx]
             val prevBlock = findBlockStrictlyAbove(blocks, idx)
-            val isLikelyNavButtonText = candidate.text.length <= 42 && !endsWithSentencePunctuation(candidate.text)
+            val isLikelyNavButtonText = !strictLabel ||
+                (candidate.text.length <= 42 && !endsWithSentencePunctuation(candidate.text))
             val matchesKeyword = isLikelyNavButtonText && isExplicitBottomNavPhrase(candidate.text)
             val matchesCenteredDetachedShort = isCenteredShortDetachedBottomNav(
                 block = candidate,

@@ -17,7 +17,7 @@ object WdeRepeatedChromeFilter {
     private val DIGITS = Regex("""\d+""")
     private val NOT_WORD = Regex("""[^\p{L}#]+""")
     private val CHAPTER_HEADING = Regex("""(?iu)^\s*(chương|chuong|chapter|hồi)\s*[\dIVXLC]+.*""")
-    private val NEXT_BUTTON = Regex("""(?iu).*(chương\s*(sau|tiếp|kế)|sang\s*(trang|chương)|ấn để|chạm để|nhấn để|bấm để|next).*""")
+    private val NEXT_BUTTON = Regex("""(?iu).*(chương\s*(sau|tiếp|kế)|sang\s*(trang|chương)|ấn để|chạm để|nhấn để|bấm để|next).*|^\W*(sau|tiếp|tiếp theo|kế tiếp)\W*$""")
 
     private data class Line(val key: String, val y: Float)
 

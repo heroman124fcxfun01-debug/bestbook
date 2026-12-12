@@ -192,10 +192,7 @@ fun WdeScreen(
         quickUrlInput = ""
         WdePureHtmlJsoupScraper.startAutoFullHtmlScraping(
             context = context,
-            rawUrl = trimmed,
-            onBookImported = { bookId ->
-                onPureHtmlBookImported(bookId)
-            }
+            rawUrl = trimmed
         )
     }
 
@@ -733,6 +730,9 @@ fun WdeScreen(
                     }
                 }
             }
+
+            // Mục "Gần đây" của chế độ quét HTML
+            WdeHtmlRecentSection(onBookSaved = onPureHtmlBookImported, onOpenBook = onOpenScrapedBook)
 
             // Recent Scraped EPUBs Section
             if (wdeState.recentBooks.isNotEmpty()) {
@@ -1686,7 +1686,7 @@ private fun WdePureHtmlProgressCard(
                             }
                         }
                         WdePureHtmlPhase.COMPLETED -> {
-                            "${state.savedBookTitle.ifBlank { state.bookTitle }} • ${state.savedChapterCount} chương"
+                            "${state.bookTitle} • ${state.statusMessage}"
                         }
                         WdePureHtmlPhase.ERROR -> state.errorMessage.orEmpty()
                         else -> state.statusMessage

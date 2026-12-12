@@ -1,32 +1,25 @@
 package com.example.wde
 
-import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
-import com.example.MainActivity
-import com.example.R
 import com.example.data.LibraryManager
+import com.example.service.WdeHtmlScanService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
@@ -86,7 +79,9 @@ data class WdePureHtmlScrapeState(
     val savedBookId: String? = null,
     val savedBookTitle: String = "",
     val savedChapterCount: Int = 0,
-    val appendTarget: WdeAppendTarget? = null
+    val pendingPlan: WdeHtmlPlan? = null,
+    val activeJobId: String? = null,
+    val isPaused: Boolean = false
 ) {
     val isBusy: Boolean
         get() = phase == WdePureHtmlPhase.INSPECTING_TOC ||
@@ -109,6 +104,27 @@ data class WdePureHtmlScrapeState(
         get() = (progressFraction * 100f).toInt().coerceIn(0, 100)
 }
 
+/** Kết quả đọc mục lục, chờ người dùng xác nhận trong bảng trước khi quét. */
+data class WdeHtmlPlan(
+    val url: String,
+    val title: String,
+    val author: String,
+    val genre: String,
+    val description: String,
+    val coverUrl: String,
+    val links: List<WdeChapterLink>,
+    val missingNumbers: List<Int> = emptyList(),
+    val duplicateNumbers: List<Int> = emptyList(),
+    val declaredTotal: Int? = null,
+    val chain: Boolean = false,
+    val fromChapter: Int = 1,
+    val toChapter: Int = 1,
+    val appendBookId: String = "",
+    val appendBookTitle: String = ""
+)
+
+class WdeScanStopException(message: String) : IllegalStateException(message)
+
 /**
  * Chế độ quét thứ 3 trong WDE: Bộ quét truyện thuần HTML 100% bằng Jsoup và đóng gói EPUB bằng ZipOutputStream thuần Java.
  *
@@ -120,7 +136,7 @@ data class WdePureHtmlScrapeState(
  * 3. Đóng gói trực tiếp thành tệp `.epub` chuẩn bằng `ZipOutputStream` thuần của Java:
  *    `mimetype` (không nén STORED ở đầu), `META-INF/container.xml`, `OEBPS/content.opf`, `OEBPS/toc.ncx`,
  *    `OEBPS/nav.xhtml` và các tệp chương `OEBPS/chap_XXXX.xhtml`.
- * 4. Lưu tệp `.epub` vào bộ nhớ máy (`Downloads/BookTiflo/`) đồng thời nhập thẳng vào Thư viện sách để đọc ngay.
+ * 4. Quét xong truyện nằm ở mục "Gần đây"; chỉ khi người dùng bấm Lưu mới đóng gói vào máy + Thư viện.
  */
 object WdePureHtmlJsoupScraper {
 
@@ -129,13 +145,14 @@ object WdePureHtmlJsoupScraper {
 
     private const val REQUEST_TIMEOUT_MS = 15_000
     private const val CHAPTER_DELAY_MS = 300L
-    private const val MAX_TOC_PAGES_TO_SCAN = 25
+    private const val MAX_TOC_PAGES_TO_SCAN = 200
     private const val MAX_COVER_BYTES = 4 * 1024 * 1024
-    private const val MAX_AUTO_HTML_CHAPTERS = 2000
-    private const val HTML_PROGRESS_CHANNEL_ID = "wde_pure_html_progress_channel"
-    private const val HTML_DONE_CHANNEL_ID = "wde_pure_html_done_channel"
-    private const val HTML_PROGRESS_NOTIF_ID = 5401
-    private const val HTML_DONE_NOTIF_ID = 5402
+    private const val MAX_AUTO_HTML_CHAPTERS = 5000
+    private const val MAX_ATTEMPTS = 3
+    private const val MAX_FAILURES_IN_ROW = 5
+    private const val MAX_SPLIT_PAGES = 20
+    private const val MIN_GUESSED_CHARS = 300
+    private const val SHORT_CHAPTER_CHARS = 500
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -146,16 +163,9 @@ object WdePureHtmlJsoupScraper {
     private var activeJob: Job? = null
 
     @Volatile
-    private var lastAppContext: Context? = null
+    private var inspectJob: Job? = null
 
-    @Volatile
-    private var cachedTocUrl: String = ""
-
-    @Volatile
-    private var cachedTocStory: WdeDetectedStory? = null
-
-    @Volatile
-    private var cachedTocLinks: List<WdeChapterLink> = emptyList()
+    private val paused = MutableStateFlow(false)
 
     // Các bộ chọn nội dung chương phổ biến trên web truyện (ưu tiên #chapter-c, .chapter-content, #content)
     private val chapterContentSelectors = listOf(
@@ -247,121 +257,39 @@ object WdePureHtmlJsoupScraper {
     private val invisibleCharsRegex = Regex("""[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\uE000-\uF8FF]""")
     private val decorativeLineRegex = Regex("""^[\s*~=_#^•·♦◆★☆●○■□▲△❖✦✧\-–—|\\/<>!?.]{3,}$""")
 
-    /**
-     * Dò trước trang mục lục thuần HTML bằng Jsoup để xem tên truyện & tổng số chương trước khi tải.
-     */
-    fun inspectTocUrl(rawUrl: String) {
-        val normalizedUrl = normalizeInputUrl(rawUrl)
-        if (normalizedUrl == null) {
-            _state.update {
-                it.copy(
-                    phase = WdePureHtmlPhase.ERROR,
-                    errorMessage = "Link mục lục không hợp lệ. Vui lòng dán link bắt đầu bằng http:// hoặc https://."
-                )
-            }
-            return
-        }
-
-        activeJob?.cancel()
-        activeJob = scope.launch {
-            _state.update {
-                it.copy(
-                    phase = WdePureHtmlPhase.INSPECTING_TOC,
-                    tocUrl = normalizedUrl,
-                    statusMessage = "Đang tải mã nguồn HTML mục lục bằng Jsoup...",
-                    errorMessage = null
-                )
-            }
-
-            try {
-                val (story, links) = fetchTocLinksWithJsoup(
-                    tocUrl = normalizedUrl,
-                    desiredMaxChapters = 250,
-                    onPageProgress = { pageNum, foundCount ->
-                        _state.update {
-                            it.copy(statusMessage = "Đang quét mục lục trang $pageNum ($foundCount chương)...")
-                        }
-                    }
-                )
-                cachedTocUrl = normalizedUrl
-                cachedTocStory = story
-                cachedTocLinks = links
-
-                val suggestedTo = if (links.isNotEmpty()) links.size.coerceAtMost(50) else 50
-                _state.update {
-                    it.copy(
-                        phase = WdePureHtmlPhase.IDLE,
-                        tocUrl = normalizedUrl,
-                        bookTitle = story.bookTitle.ifBlank { it.bookTitle },
-                        bookAuthor = story.author.ifBlank { it.bookAuthor },
-                        bookGenre = story.genre.ifBlank { it.bookGenre },
-                        coverUrl = story.coverUrl.ifBlank { it.coverUrl },
-                        discoveredChapterCount = links.size,
-                        discoveredChaptersPreview = links.take(8),
-                        fromChapter = 1,
-                        toChapter = suggestedTo,
-                        statusMessage = if (links.isNotEmpty()) {
-                            "Đã tìm thấy ${links.size} chương từ mục lục HTML."
-                        } else {
-                            "Trang này là trang đọc chương — khi tải sẽ tự lần theo liên kết Chương sau."
-                        },
-                        errorMessage = null
-                    )
-                }
-            } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(phase = WdePureHtmlPhase.CANCELLED, statusMessage = "Đã hủy kiểm tra mục lục.")
-                }
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        phase = WdePureHtmlPhase.ERROR,
-                        errorMessage = formatFriendlyError(t),
-                        statusMessage = ""
-                    )
-                }
-            }
-        }
+    /** Nút "Dò mục lục": tải mục lục rồi mở bảng chọn trước khi quét. */
+    fun inspectTocUrl(context: Context, rawUrl: String) {
+        preparePlan(context, rawUrl)
     }
 
-    /**
-     * Chế độ Quét HTML tự động 1 chạm (dành cho ô dán link truyện nhanh trên màn hình WDE):
-     * Tự phân tích mục lục HTML, tải toàn bộ các chương (hoặc tự lần chuỗi chương kế tiếp đến hết),
-     * cập nhật thông báo tiến trình liên tục và đóng gói EPUB lưu thẳng vào máy + Thư viện.
-     */
-    fun startAutoFullHtmlScraping(
-        context: Context,
-        rawUrl: String,
-        onBookImported: ((bookId: String) -> Unit)? = null
-    ) {
-        startScraping(
-            context = context,
-            rawUrl = rawUrl,
-            fromChapter = 1,
-            toChapter = MAX_AUTO_HTML_CHAPTERS,
-            customBookTitle = "",
-            appendTarget = null,
-            autoScanAll = true,
-            onBookImported = onBookImported
-        )
+    /** Ô dán link nhanh trên màn hình WDE: tìm chương rồi mở bảng "Quét hết / chọn khoảng". */
+    fun startAutoFullHtmlScraping(context: Context, rawUrl: String) {
+        preparePlan(context, rawUrl)
     }
 
-    /**
-     * Bắt đầu quét thuần HTML 100% bằng Jsoup từ chương [fromChapter] đến chương [toChapter] (1-based inclusive)
-     * và tự động đóng gói tệp EPUB bằng ZipOutputStream thuần của Java, lưu vào máy + Thư viện sách.
-     */
+    /** Nút bắt đầu trong bảng quét HTML: mở bảng xác nhận với khoảng chương đã nhập sẵn. */
     fun startScraping(
         context: Context,
         rawUrl: String,
         fromChapter: Int,
         toChapter: Int,
         customBookTitle: String = "",
-        appendTarget: WdeAppendTarget? = null,
-        autoScanAll: Boolean = false,
-        onBookImported: ((bookId: String) -> Unit)? = null
+        appendTarget: WdeAppendTarget? = null
     ) {
-        val normalizedUrl = normalizeInputUrl(rawUrl)
-        if (normalizedUrl == null) {
+        preparePlan(context, rawUrl, fromChapter, toChapter, customBookTitle, appendTarget)
+    }
+
+    private fun preparePlan(
+        context: Context,
+        rawUrl: String,
+        fromChapter: Int = 1,
+        toChapter: Int = MAX_AUTO_HTML_CHAPTERS,
+        customBookTitle: String = "",
+        appendTarget: WdeAppendTarget? = null
+    ) {
+        WdeHtmlJobStore.init(context)
+        val url = normalizeInputUrl(rawUrl)
+        if (url == null) {
             _state.update {
                 it.copy(
                     phase = WdePureHtmlPhase.ERROR,
@@ -370,548 +298,543 @@ object WdePureHtmlJsoupScraper {
             }
             return
         }
+        if (_state.value.activeJobId != null) {
+            _state.update { it.copy(statusMessage = "Đang quét một truyện khác. Hãy chờ xong hoặc hủy trước.") }
+            return
+        }
 
-        val safeFrom = fromChapter.coerceAtLeast(1)
-        val safeTo = toChapter.coerceAtLeast(safeFrom).coerceAtMost(safeFrom + 1999)
-        val expectedCount = (safeTo - safeFrom + 1).coerceAtLeast(1)
-        val appCtx = context.applicationContext
-        lastAppContext = appCtx
-
-        activeJob?.cancel()
-        activeJob = scope.launch {
+        inspectJob?.cancel()
+        inspectJob = scope.launch {
             _state.update {
                 WdePureHtmlScrapeState(
                     phase = WdePureHtmlPhase.INSPECTING_TOC,
-                    tocUrl = normalizedUrl,
-                    bookTitle = customBookTitle.trim(),
-                    fromChapter = safeFrom,
-                    toChapter = safeTo,
-                    totalToDownload = if (autoScanAll) 0 else expectedCount,
-                    statusMessage = "Đang phân tích mục lục HTML bằng Jsoup...",
-                    appendTarget = appendTarget
+                    tocUrl = url,
+                    statusMessage = "Đang đọc mục lục bằng Jsoup..."
                 )
             }
-            postProgressNotification(
-                ctx = appCtx,
-                title = "Quét HTML • Đang phân tích mục lục",
-                detail = extractHost(normalizedUrl).ifBlank { normalizedUrl },
-                current = 0,
-                total = 0
-            )
-
             try {
-                // 1. Tải danh sách chương từ mục lục thuần HTML (tận dụng cache nếu trùng URL và đủ chương)
-                val (story, allLinks) = if (cachedTocUrl == normalizedUrl && cachedTocLinks.size >= safeTo && cachedTocStory != null) {
-                    cachedTocStory!! to cachedTocLinks
-                } else {
-                    fetchTocLinksWithJsoup(
-                        tocUrl = normalizedUrl,
-                        desiredMaxChapters = safeTo,
-                        onPageProgress = { pageNum, foundCount ->
-                            _state.update {
-                                it.copy(statusMessage = "Đang đọc mục lục HTML trang $pageNum ($foundCount chương)...")
-                            }
-                        }
-                    ).also { (s, l) ->
-                        cachedTocUrl = normalizedUrl
-                        cachedTocStory = s
-                        cachedTocLinks = l
-                    }
+                val plan = buildPlan(url) { page, found ->
+                    _state.update { it.copy(statusMessage = "Đang quét mục lục trang $page ($found chương)...") }
                 }
-
-                val resolvedTitle = customBookTitle.trim().ifBlank {
-                    appendTarget?.bookTitle?.ifBlank { null }
-                        ?: story.bookTitle.ifBlank { "Truyện HTML EPUB" }
-                }
-                val resolvedAuthor = story.author.ifBlank {
-                    val host = extractHost(normalizedUrl)
-                    if (host.isNotBlank()) "Web • $host" else "Sưu tầm Web"
-                }
-                val resolvedGenre = story.genre
-                val resolvedCoverUrl = story.coverUrl
-
-                val scrapedChapters = mutableListOf<WdeScrapedChapter>()
-                var skipped = 0
-
-                if (allLinks.isNotEmpty()) {
-                    // Trường hợp A: Có danh sách liên kết chương từ trang Mục lục
-                    val startIdx = (safeFrom - 1).coerceIn(0, allLinks.lastIndex)
-                    val endIdx = (safeTo - 1).coerceIn(startIdx, allLinks.lastIndex)
-                    val targetLinks = allLinks.subList(startIdx, endIdx + 1)
-
-                    _state.update {
-                        it.copy(
-                            phase = WdePureHtmlPhase.DOWNLOADING,
-                            bookTitle = resolvedTitle,
-                            bookAuthor = resolvedAuthor,
-                            bookGenre = resolvedGenre,
-                            coverUrl = resolvedCoverUrl,
-                            discoveredChapterCount = allLinks.size,
-                            totalToDownload = targetLinks.size,
-                            currentDownloadedCount = 0,
-                            statusMessage = "Bắt đầu tải ${targetLinks.size} chương bằng Jsoup (trễ 300ms/chương)..."
-                        )
-                    }
-
-                    for ((offset, link) in targetLinks.withIndex()) {
-                        if (!isActive) throw CancellationException()
-
-                        val chapterOrdinal = safeFrom + offset
-                        _state.update {
-                            it.copy(
-                                currentDownloadedCount = offset,
-                                currentChapterTitle = link.title.ifBlank { "Chương $chapterOrdinal" },
-                                statusMessage = "Đang tải (${offset + 1}/${targetLinks.size}): ${link.title.ifBlank { "Chương $chapterOrdinal" }}"
-                            )
-                        }
-
-                        val chapterDoc = runCatching {
-                            fetchDocumentPureJsoup(url = link.url, referer = normalizedUrl)
-                        }.getOrNull()
-
-                        if (chapterDoc != null) {
-                            val extracted = extractCleanChapterFromDocument(
-                                doc = chapterDoc,
-                                baseUrl = link.url,
-                                fallbackTitle = link.title,
-                                chapterIndex = chapterOrdinal
-                            )
-                            if (extracted.paragraphs.isNotEmpty()) {
-                                scrapedChapters.add(
-                                    WdeScrapedChapter(
-                                        index = scrapedChapters.size + 1,
-                                        sourceUrl = link.url,
-                                        title = extracted.title,
-                                        paragraphs = extracted.paragraphs,
-                                        detectedHeadings = extracted.detectedHeadings
-                                    )
-                                )
-                            } else {
-                                skipped++
-                            }
-                        } else {
-                            skipped++
-                        }
-
-                        val currentDone = offset + 1
-                        _state.update {
-                            it.copy(
-                                currentDownloadedCount = currentDone,
-                                succeededCount = scrapedChapters.size,
-                                skippedCount = skipped
-                            )
-                        }
-                        if (currentDone == 1 || currentDone == targetLinks.size || currentDone % 3 == 0) {
-                            postProgressNotification(
-                                ctx = appCtx,
-                                title = "Đang quét HTML • $resolvedTitle",
-                                detail = "Chương $currentDone/${targetLinks.size}: ${link.title.ifBlank { "Chương $chapterOrdinal" }}",
-                                current = currentDone,
-                                total = targetLinks.size
-                            )
-                        }
-
-                        // Độ trễ 300ms mỗi chương để chống chặn IP
-                        if (offset < targetLinks.lastIndex) {
-                            delay(CHAPTER_DELAY_MS)
-                        }
-                    }
-                } else {
-                    // Trường hợp B: Người dùng dán trực tiếp link một chương -> tự lần theo link Chương sau
-                    val reportedTotal = if (autoScanAll) 0 else expectedCount
-                    _state.update {
-                        it.copy(
-                            phase = WdePureHtmlPhase.DOWNLOADING,
-                            bookTitle = resolvedTitle,
-                            bookAuthor = resolvedAuthor,
-                            bookGenre = resolvedGenre,
-                            coverUrl = resolvedCoverUrl,
-                            totalToDownload = reportedTotal,
-                            currentDownloadedCount = 0,
-                            statusMessage = if (autoScanAll) {
-                                "Đang tự động quét nối tiếp từng chương bằng Jsoup..."
-                            } else {
-                                "Đang lần theo liên kết chương tiếp theo bằng Jsoup (trễ 300ms/chương)..."
-                            }
-                        )
-                    }
-
-                    var cursorUrl: String? = normalizedUrl
-                    val visited = HashSet<String>()
-                    var fetchedCount = 0
-
-                    while (!cursorUrl.isNullOrBlank() && fetchedCount < expectedCount) {
-                        if (!isActive) throw CancellationException()
-                        val currentUrl = cursorUrl
-                        val normKey = currentUrl.substringBefore('#').trimEnd('/').lowercase()
-                        if (!visited.add(normKey)) break
-
-                        val chapterOrdinal = safeFrom + fetchedCount
-                        _state.update {
-                            it.copy(
-                                currentDownloadedCount = fetchedCount,
-                                currentChapterTitle = "Chương $chapterOrdinal",
-                                statusMessage = if (autoScanAll) {
-                                    "Đang tải chương ${fetchedCount + 1} bằng Jsoup..."
-                                } else {
-                                    "Đang tải chương ${fetchedCount + 1}/$expectedCount bằng Jsoup..."
-                                }
-                            )
-                        }
-
-                        val chapterDoc = runCatching {
-                            fetchDocumentPureJsoup(url = currentUrl, referer = normalizedUrl)
-                        }.getOrNull() ?: break
-
-                        val extracted = extractCleanChapterFromDocument(
-                            doc = chapterDoc,
-                            baseUrl = currentUrl,
-                            fallbackTitle = "Chương $chapterOrdinal",
-                            chapterIndex = chapterOrdinal
-                        )
-                        if (extracted.paragraphs.isNotEmpty()) {
-                            scrapedChapters.add(
-                                WdeScrapedChapter(
-                                    index = scrapedChapters.size + 1,
-                                    sourceUrl = currentUrl,
-                                    title = extracted.title,
-                                    paragraphs = extracted.paragraphs,
-                                    detectedHeadings = extracted.detectedHeadings
-                                )
-                            )
-                        } else {
-                            skipped++
-                        }
-
-                        fetchedCount++
-                        _state.update {
-                            it.copy(
-                                currentDownloadedCount = fetchedCount,
-                                currentChapterTitle = extracted.title,
-                                succeededCount = scrapedChapters.size,
-                                skippedCount = skipped
-                            )
-                        }
-                        if (fetchedCount == 1 || fetchedCount % 3 == 0) {
-                            postProgressNotification(
-                                ctx = appCtx,
-                                title = "Đang quét HTML • $resolvedTitle",
-                                detail = if (autoScanAll) {
-                                    "Đã tải $fetchedCount chương • ${extracted.title}"
-                                } else {
-                                    "Chương $fetchedCount/$expectedCount • ${extracted.title}"
-                                },
-                                current = fetchedCount,
-                                total = if (autoScanAll) 0 else expectedCount
-                            )
-                        }
-
-                        cursorUrl = extracted.nextChapterUrl.takeIf { it.isNotBlank() }
-                        if (!cursorUrl.isNullOrBlank() && fetchedCount < expectedCount) {
-                            delay(CHAPTER_DELAY_MS)
-                        }
-                    }
-                }
-
-                if (scrapedChapters.isEmpty()) {
-                    throw IllegalStateException(
-                        "Không trích xuất được nội dung chương nào từ mã nguồn HTML. " +
-                            "Trang web có thể dùng bảo vệ Cloudflare/JavaScript động — hãy thử Chế độ 1 (Vuốt ngang) hoặc Chế độ 2 (Tìm nút chương)."
-                    )
-                }
-
-                // 2. Đóng gói EPUB bằng ZipOutputStream thuần Java
+                val total = plan.links.size
+                val from = if (plan.chain) 1 else fromChapter.coerceIn(1, total)
+                val to = if (plan.chain) toChapter else toChapter.coerceIn(from, total)
+                val filled = plan.copy(
+                    title = customBookTitle.trim().ifBlank { appendTarget?.bookTitle?.ifBlank { null } ?: plan.title },
+                    fromChapter = from,
+                    toChapter = to,
+                    appendBookId = appendTarget?.bookId.orEmpty(),
+                    appendBookTitle = appendTarget?.bookTitle.orEmpty()
+                )
                 _state.update {
                     it.copy(
-                        phase = WdePureHtmlPhase.PACKAGING,
-                        statusMessage = "Đang đóng gói ${scrapedChapters.size} chương thành tệp .epub..."
-                    )
-                }
-                postProgressNotification(
-                    ctx = appCtx,
-                    title = "Đang đóng gói EPUB • $resolvedTitle",
-                    detail = "Đang nén ${scrapedChapters.size} chương & lưu vào Thư viện...",
-                    current = 96,
-                    total = 100
-                )
-
-                val coverBytes = if (appendTarget == null && resolvedCoverUrl.isNotBlank()) {
-                    downloadCoverPureJsoup(resolvedCoverUrl, referer = normalizedUrl)
-                } else {
-                    null
-                }
-
-                val safeSlug = resolvedTitle
-                    .replace(Regex("""[^\p{L}\d]+"""), "_")
-                    .trim('_')
-                    .take(48)
-                    .ifBlank { "truyen_html" }
-                val fileName = "${safeSlug}_C${safeFrom}-${safeFrom + scrapedChapters.size - 1}.epub"
-
-                val libraryManager = LibraryManager(appCtx)
-                val finalBookId: String
-                val finalBookTitle: String
-                val finalChapterCount: Int
-                val deviceSavedPath: String
-
-                if (appendTarget != null) {
-                    val updatedBook = libraryManager.appendScrapedChaptersToExistingBook(
-                        bookId = appendTarget.bookId,
-                        newChapters = scrapedChapters
-                    ).getOrThrow()
-                    finalBookId = updatedBook.id
-                    finalBookTitle = updatedBook.title
-                    finalChapterCount = updatedBook.chapterCount
-                    val syncedEpub = libraryManager.getOrBuildSyncableBookFile(updatedBook)
-                    deviceSavedPath = if (syncedEpub != null && syncedEpub.isFile) {
-                        exportEpubToDeviceStorage(appCtx, syncedEpub, "${safeSlug}_gop_${finalChapterCount}c.epub")
-                    } else {
-                        "Thư viện sách (${updatedBook.title})"
-                    }
-                } else {
-                    val internalDir = File(appCtx.filesDir, "wde_pure_html_epubs").apply { mkdirs() }
-                    val tempEpubFile = File(internalDir, "${safeSlug}_${System.currentTimeMillis()}.epub")
-
-                    packagePureEpubWithZip(
-                        outputFile = tempEpubFile,
-                        bookTitle = resolvedTitle,
-                        author = resolvedAuthor,
-                        genre = resolvedGenre,
-                        chapters = scrapedChapters,
-                        coverImageBytes = coverBytes
-                    )
-
-                    // Lưu bản sao trực tiếp vào bộ nhớ máy (Downloads/BookTiflo/)
-                    deviceSavedPath = exportEpubToDeviceStorage(appCtx, tempEpubFile, fileName)
-
-                    // Nhập thẳng vào Thư viện sách của app để đọc/nghe ngay
-                    val imported = libraryManager.importCleanedEpubFromFile(
-                        context = appCtx,
-                        cleanedEpubFile = tempEpubFile,
-                        fallbackTitle = resolvedTitle
-                    ).getOrThrow()
-
-                    val coverBitmap = coverBytes?.let { raw ->
-                        runCatching { android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size) }.getOrNull()
-                    }
-                    libraryManager.updateBookMetadataAndCover(
-                        context = appCtx,
-                        bookId = imported.id,
-                        newTitle = resolvedTitle,
-                        newAuthor = resolvedAuthor,
-                        newGenre = resolvedGenre,
-                        generatedCoverBitmap = coverBitmap,
-                        customCoverUri = null
-                    )
-                    val marked = libraryManager.markBookAsWebScraped(
-                        bookId = imported.id,
-                        timestampMillis = System.currentTimeMillis()
-                    ) ?: imported
-
-                    finalBookId = marked.id
-                    finalBookTitle = marked.title
-                    finalChapterCount = marked.chapterCount
-                }
-
-                _state.update {
-                    it.copy(
-                        phase = WdePureHtmlPhase.COMPLETED,
-                        bookTitle = finalBookTitle,
-                        savedDeviceDisplayPath = deviceSavedPath,
-                        savedBookId = finalBookId,
-                        savedBookTitle = finalBookTitle,
-                        savedChapterCount = finalChapterCount,
-                        statusMessage = if (appendTarget != null) {
-                            "Đã gộp thêm ${scrapedChapters.size} chương vào \"$finalBookTitle\" (tổng $finalChapterCount chương)."
+                        phase = WdePureHtmlPhase.IDLE,
+                        pendingPlan = filled,
+                        bookTitle = filled.title,
+                        bookAuthor = filled.author,
+                        coverUrl = filled.coverUrl,
+                        discoveredChapterCount = if (filled.chain) 0 else total,
+                        discoveredChaptersPreview = filled.links.take(8),
+                        statusMessage = if (filled.chain) {
+                            "Không thấy mục lục — sẽ lần theo liên kết Chương sau."
                         } else {
-                            "Đã tạo xong EPUB \"$finalBookTitle\" ($finalChapterCount chương) và lưu vào máy + Thư viện."
-                        },
-                        errorMessage = null
+                            "Đã tìm thấy $total chương."
+                        }
                     )
-                }
-
-                WdeScraperEngine.recordExternalRecentBook(
-                    context = appCtx,
-                    bookId = finalBookId,
-                    title = finalBookTitle,
-                    sourceHost = extractHost(normalizedUrl),
-                    chapterCount = finalChapterCount
-                )
-                postCompletedNotification(
-                    ctx = appCtx,
-                    title = "Quét HTML hoàn tất • $finalBookTitle",
-                    detail = if (appendTarget != null) {
-                        "Đã gộp thêm ${scrapedChapters.size} chương (tổng $finalChapterCount chương)."
-                    } else {
-                        "Đã tải xong $finalChapterCount chương và lưu vào Thư viện."
-                    }
-                )
-
-                withContext(Dispatchers.Main) {
-                    onBookImported?.invoke(finalBookId)
                 }
             } catch (ce: CancellationException) {
-                cancelProgressNotification(appCtx)
-                _state.update {
-                    it.copy(
-                        phase = WdePureHtmlPhase.CANCELLED,
-                        statusMessage = "Đã hủy tiến trình quét HTML.",
-                        errorMessage = null
-                    )
-                }
+                _state.update { it.copy(phase = WdePureHtmlPhase.CANCELLED, statusMessage = "Đã hủy đọc mục lục.") }
             } catch (t: Throwable) {
-                val friendlyErr = formatFriendlyError(t)
-                cancelProgressNotification(appCtx)
-                postCompletedNotification(
-                    ctx = appCtx,
-                    title = "Quét HTML không thành công",
-                    detail = friendlyErr
-                )
                 _state.update {
-                    it.copy(
-                        phase = WdePureHtmlPhase.ERROR,
-                        errorMessage = friendlyErr,
-                        statusMessage = ""
-                    )
+                    it.copy(phase = WdePureHtmlPhase.ERROR, errorMessage = formatFriendlyError(t), statusMessage = "")
                 }
             }
         }
     }
 
-    fun cancelScraping() {
-        activeJob?.cancel()
-        activeJob = null
-        lastAppContext?.let { cancelProgressNotification(it) }
-        _state.update {
-            if (it.isBusy) {
-                it.copy(
-                    phase = WdePureHtmlPhase.CANCELLED,
-                    statusMessage = "Đã hủy tải truyện HTML."
-                )
+    private suspend fun buildPlan(url: String, onPage: (Int, Int) -> Unit): WdeHtmlPlan {
+        var doc = fetchWithRetry(url)
+        var pageUrl = doc.location().ifBlank { url }
+        var tocUrl = pageUrl
+
+        // Người dùng dán link một chương: tìm đường dẫn về mục lục
+        val looksLikeChapter = WdeHtmlToc.chapterNumber(WdeChapterLink(0, "", pageUrl)) != null
+        var chapterWithoutToc = false
+        if (looksLikeChapter) {
+            val link = WdeHtmlToc.findTocLink(doc, pageUrl)
+            val tocDoc = link?.let { runCatching { fetchWithRetry(it, referer = pageUrl) }.getOrNull() }
+            if (tocDoc != null && extractTocLinksFromDoc(tocDoc, tocDoc.location()).size >= 3) {
+                doc = tocDoc
+                tocUrl = tocDoc.location().ifBlank { link.orEmpty() }
+                pageUrl = tocUrl
             } else {
-                it
+                chapterWithoutToc = true
             }
         }
+
+        val story = WdeContentCleaner.extractStoryAndTocFromHtml(doc.outerHtml(), pageUrl)
+        val declaredTotal = Regex("""(?iu)(?:số chương|tổng số chương|tổng cộng)\s*[:：]?\s*(\d{1,5})""")
+            .find(doc.text())?.groupValues?.get(1)?.toIntOrNull()
+        val report = if (chapterWithoutToc) WdeTocReport(emptyList()) else WdeHtmlToc.organize(
+            collectAllTocLinks(doc, pageUrl, onPage)
+        )
+        val chain = report.links.size < 2
+        return WdeHtmlPlan(
+            url = if (chain) url else tocUrl,
+            title = story.bookTitle.ifBlank { "Truyện HTML EPUB" },
+            author = story.author.ifBlank { "Sưu tầm Web" },
+            genre = story.genre,
+            description = WdeHtmlToc.extractDescription(doc),
+            coverUrl = story.coverUrl,
+            links = if (chain) listOf(WdeChapterLink(1, "", url)) else report.links,
+            missingNumbers = report.missingNumbers,
+            duplicateNumbers = report.duplicateNumbers,
+            declaredTotal = declaredTotal,
+            chain = chain
+        )
+    }
+
+    private suspend fun collectAllTocLinks(
+        firstDoc: Document,
+        firstUrl: String,
+        onPage: (Int, Int) -> Unit
+    ): List<WdeChapterLink> {
+        val raw = mutableListOf<WdeChapterLink>()
+        val seen = HashSet<String>()
+        val visitedPages = hashSetOf(WdeHtmlToc.normalizeUrl(firstUrl))
+        var doc = firstDoc
+        var pageUrl = firstUrl
+        var page = 1
+        while (true) {
+            val links = extractTocLinksFromDoc(doc, pageUrl)
+            var added = 0
+            links.forEach { if (seen.add(WdeHtmlToc.normalizeUrl(it.url))) added++ }
+            raw.addAll(links)
+            onPage(page, seen.size)
+            if (page > 1 && added == 0) break
+            if (page >= MAX_TOC_PAGES_TO_SCAN) break
+            val nextUrl = findNextTocPageUrl(doc, pageUrl, visitedPages) ?: break
+            visitedPages.add(WdeHtmlToc.normalizeUrl(nextUrl))
+            delay(CHAPTER_DELAY_MS)
+            // Lỗi một trang mục lục thì báo lỗi luôn, không cắt cụt danh sách chương một cách âm thầm
+            doc = fetchWithRetry(nextUrl, referer = pageUrl)
+            pageUrl = doc.location().ifBlank { nextUrl }
+            page++
+        }
+        return raw
+    }
+
+    fun dismissPlan() {
+        _state.update { it.copy(pendingPlan = null) }
+    }
+
+    /** Tạo truyện trong mục "Gần đây" từ bảng xác nhận và bắt đầu quét. */
+    fun confirmPlan(
+        context: Context,
+        plan: WdeHtmlPlan,
+        title: String,
+        description: String,
+        fromChapter: Int,
+        toChapter: Int,
+        pickedCover: ByteArray?
+    ) {
+        WdeHtmlJobStore.init(context)
+        val from = fromChapter.coerceAtLeast(1)
+        val links = if (plan.chain) plan.links else {
+            val start = (from - 1).coerceAtMost(plan.links.lastIndex)
+            val end = (toChapter - 1).coerceIn(start, plan.links.lastIndex)
+            plan.links.subList(start, end + 1)
+        }
+        val job = WdeHtmlJob(
+            id = UUID.randomUUID().toString(),
+            tocUrl = plan.url,
+            title = title.trim().ifBlank { plan.title },
+            author = plan.author,
+            genre = plan.genre,
+            description = description.trim(),
+            coverUrl = plan.coverUrl,
+            links = links,
+            firstOrdinal = if (plan.chain) 1 else from,
+            chain = plan.chain,
+            maxChapters = if (plan.chain) toChapter.coerceIn(1, MAX_AUTO_HTML_CHAPTERS) else links.size,
+            appendBookId = plan.appendBookId,
+            appendBookTitle = plan.appendBookTitle
+        )
+        WdeHtmlJobStore.add(job)
+        if (pickedCover != null) WdeHtmlJobStore.saveCover(job.id, pickedCover)
+        dismissPlan()
+        startJob(context, job.id)
+    }
+
+    /** Bắt đầu / tiếp tục / tải lại chương lỗi: chương đã có tệp thì bỏ qua. */
+    @Synchronized
+    fun startJob(context: Context, jobId: String): Boolean {
+        WdeHtmlJobStore.init(context)
+        if (_state.value.activeJobId != null) return false
+        val job = WdeHtmlJobStore.update(jobId) {
+            it.copy(status = WdeHtmlJobStatus.SCANNING, message = "", failed = emptyMap(), warnings = emptyList())
+        } ?: return false
+        val appCtx = context.applicationContext
+        inspectJob?.cancel()
+        paused.value = false
+        _state.update {
+            WdePureHtmlScrapeState(
+                phase = WdePureHtmlPhase.DOWNLOADING,
+                activeJobId = jobId,
+                tocUrl = job.tocUrl,
+                bookTitle = job.title,
+                totalToDownload = if (job.chain) 0 else job.links.size,
+                statusMessage = "Đang quét ${job.title}..."
+            )
+        }
+        activeJob = scope.launch {
+            try {
+                if (job.coverUrl.isNotBlank() && WdeHtmlJobStore.coverFile(jobId)?.isFile != true) {
+                    downloadCoverPureJsoup(job.coverUrl, referer = job.tocUrl)?.let {
+                        WdeHtmlJobStore.saveCover(jobId, it)
+                    }
+                }
+                runJob(jobId)
+                finishJob(jobId)
+            } catch (ce: CancellationException) {
+                WdeHtmlJobStore.update(jobId) {
+                    it.copy(status = WdeHtmlJobStatus.STOPPED, message = "Đã hủy. Có thể bấm Tiếp tục.")
+                }
+                endRun(WdePureHtmlPhase.CANCELLED, "Đã hủy quét. Phần đã tải nằm trong Gần đây.")
+            } catch (t: Throwable) {
+                val reason = formatFriendlyError(t)
+                WdeHtmlJobStore.update(jobId) { it.copy(status = WdeHtmlJobStatus.STOPPED, message = reason) }
+                endRun(WdePureHtmlPhase.ERROR, reason)
+            }
+        }
+        runCatching { WdeHtmlScanService.start(appCtx, jobId) }
+        return true
+    }
+
+    private fun endRun(phase: WdePureHtmlPhase, message: String) {
+        paused.value = false
+        _state.update {
+            it.copy(
+                phase = phase,
+                activeJobId = null,
+                isPaused = false,
+                statusMessage = message,
+                errorMessage = if (phase == WdePureHtmlPhase.ERROR) message else null,
+                savedChapterCount = it.succeededCount
+            )
+        }
+    }
+
+    private suspend fun runJob(jobId: String) {
+        var position = 0
+        var failuresInRow = 0
+        var done = 0
+        while (true) {
+            val job = WdeHtmlJobStore.get(jobId) ?: throw CancellationException()
+            if (position >= job.links.size) break
+            paused.first { !it }
+            currentCoroutineContext().ensureActive()
+
+            val link = job.links[position]
+            val isChainTail = job.chain && position == job.links.lastIndex && !job.chainEnded
+            if (WdeHtmlJobStore.hasChapter(jobId, position) && !isChainTail) {
+                done++
+                position++
+                publishProgress(jobId, done, position, link.title)
+                continue
+            }
+
+            val ordinal = job.firstOrdinal + position
+            val label = link.title.ifBlank { "Chương $ordinal" }
+            _state.update { it.copy(currentChapterTitle = label, statusMessage = "Đang tải: $label") }
+            val guessed = position in job.guessed
+
+            val fetched = try {
+                fetchChapter(link, job.tocUrl, ordinal)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (stop: WdeScanStopException) {
+                throw stop
+            } catch (t: Throwable) {
+                if (guessed) {
+                    endChain(jobId, position)
+                    break
+                }
+                WdeHtmlJobStore.update(jobId) { it.copy(failed = it.failed + (position to "$label: ${formatFriendlyError(t)}")) }
+                if (++failuresInRow >= MAX_FAILURES_IN_ROW) {
+                    throw WdeScanStopException("Dừng vì $failuresInRow chương liên tiếp bị lỗi: ${formatFriendlyError(t)}")
+                }
+                if (job.chain) {
+                    val guess = WdeHtmlToc.incrementChapterUrl(link.url)
+                    if (guess == null) break
+                    appendChainLink(jobId, guess, guessed = true)
+                }
+                position++
+                publishProgress(jobId, done, position, label)
+                continue
+            }
+
+            // Link đoán bằng cách tăng số chỉ được nhận khi có nội dung thật và khác chương trước
+            if (guessed) {
+                val previous = WdeHtmlJobStore.loadChapter(jobId, position - 1)
+                if (fetched.chapter.paragraphs.sumOf { it.length } < MIN_GUESSED_CHARS ||
+                    previous?.paragraphs == fetched.chapter.paragraphs
+                ) {
+                    endChain(jobId, position)
+                    break
+                }
+            }
+            failuresInRow = 0
+            WdeHtmlJobStore.saveChapter(jobId, position, fetched.chapter)
+            done++
+
+            if (job.chain) {
+                val visited = job.links.map { WdeHtmlToc.normalizeUrl(it.url) }.toSet()
+                val next = fetched.nextUrl.takeIf { it.isNotBlank() && WdeHtmlToc.normalizeUrl(it) !in visited }
+                val guess = if (next == null) WdeHtmlToc.incrementChapterUrl(link.url) else null
+                if (position == job.links.lastIndex) {
+                    when {
+                        job.links.size >= job.maxChapters -> WdeHtmlJobStore.update(jobId) { it.copy(chainEnded = true) }
+                        next != null -> appendChainLink(jobId, next, guessed = false)
+                        guess != null && WdeHtmlToc.normalizeUrl(guess) !in visited ->
+                            appendChainLink(jobId, guess, guessed = true)
+                        else -> WdeHtmlJobStore.update(jobId) { it.copy(chainEnded = true) }
+                    }
+                }
+            } else {
+                val expected = job.links.getOrNull(position + 1)?.url
+                if (expected != null && fetched.nextUrl.isNotBlank() &&
+                    WdeHtmlToc.normalizeUrl(fetched.nextUrl) != WdeHtmlToc.normalizeUrl(expected)
+                ) {
+                    WdeHtmlJobStore.update(jobId) {
+                        it.copy(warnings = it.warnings + "$label: link Chương sau không khớp mục lục")
+                    }
+                }
+            }
+
+            position++
+            publishProgress(jobId, done, position, fetched.chapter.title)
+            delay(CHAPTER_DELAY_MS)
+        }
+    }
+
+    private fun publishProgress(jobId: String, done: Int, position: Int, title: String) {
+        val job = WdeHtmlJobStore.update(jobId) { it.copy(doneCount = done) } ?: return
+        _state.update {
+            it.copy(
+                currentDownloadedCount = position,
+                totalToDownload = if (job.chain) 0 else job.links.size,
+                succeededCount = done,
+                skippedCount = job.failed.size,
+                currentChapterTitle = title
+            )
+        }
+    }
+
+    private fun appendChainLink(jobId: String, url: String, guessed: Boolean) {
+        WdeHtmlJobStore.update(jobId) {
+            it.copy(
+                links = it.links + WdeChapterLink(it.links.size + 1, "", url),
+                guessed = if (guessed) it.guessed + it.links.size else it.guessed
+            )
+        }
+    }
+
+    private fun endChain(jobId: String, position: Int) {
+        WdeHtmlJobStore.update(jobId) {
+            it.copy(links = it.links.take(position), guessed = it.guessed - position, chainEnded = true)
+        }
+    }
+
+    private class FetchedChapter(val chapter: WdeScrapedChapter, val nextUrl: String)
+
+    /** Tải một chương, gộp các trang nếu chương bị chia nhỏ, dừng nếu gặp trang bị chặn/khóa. */
+    private suspend fun fetchChapter(link: WdeChapterLink, tocUrl: String, ordinal: Int): FetchedChapter {
+        var url = link.url
+        var doc = fetchWithRetry(url, referer = tocUrl)
+        val first = extractCleanChapterFromDocument(doc, url, link.title, ordinal)
+        checkReadable(doc, first.paragraphs, first.title)
+
+        val paragraphs = first.paragraphs.toMutableList()
+        var next = first.nextChapterUrl
+        var pages = 1
+        while (pages < MAX_SPLIT_PAGES) {
+            val continuation = doc.select("a[href]").map { it.absUrl("href") }
+                .firstOrNull { it.startsWith("http") && WdeHtmlToc.isSplitContinuation(url, it) } ?: break
+            delay(CHAPTER_DELAY_MS)
+            val nextDoc = fetchWithRetry(continuation, referer = url)
+            val part = extractCleanChapterFromDocument(nextDoc, continuation, first.title, ordinal)
+            if (part.paragraphs.isEmpty() || paragraphs.containsAll(part.paragraphs)) break
+            paragraphs.addAll(part.paragraphs)
+            url = continuation
+            doc = nextDoc
+            next = part.nextChapterUrl
+            pages++
+        }
+        if (next.isNotBlank() && WdeHtmlToc.isSplitContinuation(url, next)) next = ""
+
+        return FetchedChapter(
+            WdeScrapedChapter(
+                index = ordinal,
+                sourceUrl = link.url,
+                title = first.title,
+                paragraphs = paragraphs,
+                detectedHeadings = first.detectedHeadings
+            ),
+            next
+        )
+    }
+
+    private fun checkReadable(doc: Document, paragraphs: List<String>, title: String) {
+        val length = paragraphs.sumOf { it.length }
+        if (length >= 300) return
+        val text = doc.body()?.text().orEmpty()
+        if (Regex("""(?iu)(đăng nhập để (đọc|xem)|chương (này )?(đã )?(bị )?khóa|mở khóa chương|mua chương|chương vip|trả phí để đọc)""")
+                .containsMatchIn(text)
+        ) {
+            throw WdeScanStopException("Dừng ở \"$title\": chương bị khóa hoặc yêu cầu đăng nhập/trả phí.")
+        }
+        if (length == 0 && text.length < 400 && doc.select("script").isNotEmpty()) {
+            throw WdeScanStopException("Dừng ở \"$title\": trang chỉ hiện nội dung bằng JavaScript nên chế độ HTML không đọc được.")
+        }
+        if (length == 0) throw IllegalStateException("Không tìm thấy nội dung chương")
+    }
+
+    private suspend fun fetchWithRetry(url: String, referer: String = ""): Document {
+        var attempt = 0
+        while (true) {
+            try {
+                return fetchDocumentPureJsoup(url, referer)
+            } catch (stop: WdeScanStopException) {
+                throw stop
+            } catch (t: Exception) {
+                if (++attempt >= MAX_ATTEMPTS) throw t
+                delay(1_500L * attempt)
+            }
+        }
+    }
+
+    private fun finishJob(jobId: String) {
+        val job = WdeHtmlJobStore.get(jobId) ?: return endRun(WdePureHtmlPhase.CANCELLED, "")
+        val short = mutableListOf<String>()
+        val duplicated = mutableListOf<String>()
+        val seen = HashMap<Int, String>()
+        for (position in job.links.indices) {
+            val chapter = WdeHtmlJobStore.loadChapter(jobId, position) ?: continue
+            if (chapter.paragraphs.sumOf { it.length } < SHORT_CHAPTER_CHARS) short.add(chapter.title)
+            val previous = seen.put(chapter.paragraphs.joinToString("\n").hashCode(), chapter.title)
+            if (previous != null) duplicated.add("$previous = ${chapter.title}")
+        }
+        val extra = buildList {
+            if (short.isNotEmpty()) add("Chương ngắn bất thường (${short.size}): ${short.take(10).joinToString("; ")}")
+            if (duplicated.isNotEmpty()) add("Nội dung trùng (${duplicated.size}): ${duplicated.take(10).joinToString("; ")}")
+        }
+        val hasErrors = job.failed.isNotEmpty() || job.doneCount == 0
+        val message = if (hasErrors) {
+            "Tải được ${job.doneCount} chương, lỗi ${job.failed.size} chương."
+        } else {
+            "Đã quét xong ${job.doneCount} chương. Vào Gần đây để xem và bấm Lưu."
+        }
+        WdeHtmlJobStore.update(jobId) {
+            it.copy(
+                status = if (hasErrors) WdeHtmlJobStatus.ERRORS else WdeHtmlJobStatus.DONE,
+                warnings = it.warnings + extra,
+                message = message
+            )
+        }
+        endRun(WdePureHtmlPhase.COMPLETED, message)
+    }
+
+    fun pauseScraping() {
+        val id = _state.value.activeJobId ?: return
+        paused.value = true
+        WdeHtmlJobStore.update(id) { it.copy(status = WdeHtmlJobStatus.PAUSED) }
+        _state.update { it.copy(isPaused = true, statusMessage = "Đang tạm dừng") }
+    }
+
+    fun resumeScraping() {
+        val id = _state.value.activeJobId ?: return
+        WdeHtmlJobStore.update(id) { it.copy(status = WdeHtmlJobStatus.SCANNING) }
+        _state.update { it.copy(isPaused = false, statusMessage = "Đang quét tiếp...") }
+        paused.value = false
+    }
+
+    fun cancelScraping() {
+        inspectJob?.cancel()
+        activeJob?.cancel()
     }
 
     fun resetStatus() {
         if (!_state.value.isBusy) {
-            lastAppContext?.let { cancelProgressNotification(it) }
             _state.update {
-                it.copy(
-                    phase = WdePureHtmlPhase.IDLE,
-                    errorMessage = null,
-                    statusMessage = ""
-                )
+                it.copy(phase = WdePureHtmlPhase.IDLE, errorMessage = null, statusMessage = "")
             }
         }
     }
 
-    private fun canPostNotifications(ctx: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return ContextCompat.checkSelfPermission(
-                ctx,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-        return true
-    }
-
-    private fun ensureNotificationChannels(ctx: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (nm.getNotificationChannel(HTML_PROGRESS_CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    HTML_PROGRESS_CHANNEL_ID,
-                    "Tiến trình quét truyện HTML",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Hiển thị thanh tiến trình tải chương truyện HTML nền."
-                    setShowBadge(false)
-                }
-            )
-        }
-        if (nm.getNotificationChannel(HTML_DONE_CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    HTML_DONE_CHANNEL_ID,
-                    "Hoàn tất quét truyện HTML",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                ).apply {
-                    description = "Thông báo khi quá trình quét truyện HTML hoàn tất hoặc gặp lỗi."
-                }
-            )
-        }
-    }
-
-    private fun buildOpenAppPendingIntent(ctx: Context): PendingIntent {
-        val intent = Intent(ctx, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        return PendingIntent.getActivity(
-            ctx,
-            5400,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun postProgressNotification(
-        ctx: Context,
-        title: String,
-        detail: String,
-        current: Int,
-        total: Int
-    ) {
-        if (!canPostNotifications(ctx)) return
+    /** Người dùng bấm "Lưu" trong Gần đây: đóng gói EPUB, lưu vào máy và Thư viện. Trả về id sách. */
+    suspend fun saveJobToLibrary(context: Context, jobId: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            ensureNotificationChannels(ctx)
-            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val indeterminate = total <= 0
-            val builder = NotificationCompat.Builder(ctx, HTML_PROGRESS_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle(title)
-                .setContentText(detail)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setSilent(true)
-                .setContentIntent(buildOpenAppPendingIntent(ctx))
-                .setProgress(
-                    if (indeterminate) 0 else total.coerceAtLeast(1),
-                    if (indeterminate) 0 else current.coerceIn(0, total.coerceAtLeast(1)),
-                    indeterminate
+            val appCtx = context.applicationContext
+            val job = WdeHtmlJobStore.get(jobId) ?: error("Không tìm thấy truyện.")
+            val chapters = job.links.indices
+                .mapNotNull { WdeHtmlJobStore.loadChapter(jobId, it) }
+                .mapIndexed { i, chapter -> chapter.copy(index = i + 1) }
+            check(chapters.isNotEmpty()) { "Chưa tải được chương nào để lưu." }
+
+            val coverFile = WdeHtmlJobStore.coverFile(jobId)
+            val coverBytes = coverFile?.takeIf { it.isFile }?.readBytes()
+            val safeSlug = job.title.replace(Regex("""[^\p{L}\d]+"""), "_").trim('_').take(48)
+                .ifBlank { "truyen_html" }
+            val libraryManager = LibraryManager(appCtx)
+            val bookId: String
+            val bookTitle: String
+            val chapterCount: Int
+
+            if (job.appendBookId.isNotBlank()) {
+                val updated = libraryManager.appendScrapedChaptersToExistingBook(job.appendBookId, chapters).getOrThrow()
+                bookId = updated.id
+                bookTitle = updated.title
+                chapterCount = updated.chapterCount
+                libraryManager.getOrBuildSyncableBookFile(updated)?.takeIf { it.isFile }?.let {
+                    exportEpubToDeviceStorage(appCtx, it, "${safeSlug}_gop_${chapterCount}c.epub")
+                }
+            } else {
+                val dir = File(appCtx.filesDir, "wde_pure_html_epubs").apply { mkdirs() }
+                val epub = File(dir, "${safeSlug}_${System.currentTimeMillis()}.epub")
+                packagePureEpubWithZip(epub, job.title, job.author, job.genre, chapters, coverBytes, job.description)
+                exportEpubToDeviceStorage(
+                    appCtx,
+                    epub,
+                    "${safeSlug}_C${job.firstOrdinal}-${job.firstOrdinal + chapters.size - 1}.epub"
                 )
-            nm.notify(HTML_PROGRESS_NOTIF_ID, builder.build())
-        }
-    }
+                val imported = libraryManager.importCleanedEpubFromFile(appCtx, epub, job.title).getOrThrow()
+                libraryManager.updateBookMetadataAndCover(
+                    context = appCtx,
+                    bookId = imported.id,
+                    newTitle = job.title,
+                    newAuthor = job.author,
+                    newGenre = job.genre,
+                    generatedCoverBitmap = coverBytes?.let {
+                        android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
+                    },
+                    customCoverUri = null
+                )
+                val marked = libraryManager.markBookAsWebScraped(imported.id, System.currentTimeMillis()) ?: imported
+                bookId = marked.id
+                bookTitle = marked.title
+                chapterCount = marked.chapterCount
+            }
 
-    private fun postCompletedNotification(
-        ctx: Context,
-        title: String,
-        detail: String
-    ) {
-        cancelProgressNotification(ctx)
-        if (!canPostNotifications(ctx)) return
-        runCatching {
-            ensureNotificationChannels(ctx)
-            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val builder = NotificationCompat.Builder(ctx, HTML_DONE_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle(title)
-                .setContentText(detail)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
-                .setAutoCancel(true)
-                .setContentIntent(buildOpenAppPendingIntent(ctx))
-            nm.notify(HTML_DONE_NOTIF_ID, builder.build())
-        }
-    }
-
-    private fun cancelProgressNotification(ctx: Context) {
-        runCatching {
-            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.cancel(HTML_PROGRESS_NOTIF_ID)
+            WdeScraperEngine.recordExternalRecentBook(
+                context = appCtx,
+                bookId = bookId,
+                title = bookTitle,
+                sourceHost = extractHost(job.tocUrl),
+                chapterCount = chapterCount
+            )
+            WdeHtmlJobStore.update(jobId) { it.copy(savedBookId = bookId) }
+            bookId
         }
     }
 
@@ -934,6 +857,9 @@ object WdePureHtmlJsoupScraper {
         }
         val response = conn.execute()
         val status = response.statusCode()
+        if (status == 401 || status == 402 || status == 403) {
+            throw WdeScanStopException("Trang web từ chối truy cập (HTTP $status): $url")
+        }
         if (status >= 400) {
             throw IllegalStateException("Máy chủ trả về mã lỗi HTTP $status khi tải $url")
         }
@@ -944,65 +870,10 @@ object WdePureHtmlJsoupScraper {
             sample.contains("just a moment...") ||
             sample.contains("verify you are human")
         ) {
-            throw IllegalStateException("Trang web bật chống bot Cloudflare. Hãy chuyển sang Chế độ Vuốt ngang hoặc Tìm nút chương trên WebView.")
+            throw WdeScanStopException("Trang web bật chống bot Cloudflare. Hãy chuyển sang Chế độ Vuốt ngang hoặc Tìm nút chương trên WebView.")
         }
         val finalUrl = response.url()?.toString().orEmpty().ifBlank { url }
         return Jsoup.parse(html, finalUrl)
-    }
-
-    private suspend fun fetchTocLinksWithJsoup(
-        tocUrl: String,
-        desiredMaxChapters: Int,
-        onPageProgress: (pageNum: Int, foundCount: Int) -> Unit
-    ): Pair<WdeDetectedStory, List<WdeChapterLink>> {
-        val firstDoc = fetchDocumentPureJsoup(tocUrl)
-        val firstBaseUrl = firstDoc.location().ifBlank { tocUrl }
-        val baseStory = WdeContentCleaner.extractStoryAndTocFromHtml(firstDoc.outerHtml(), firstBaseUrl)
-
-        val seenUrls = LinkedHashSet<String>()
-        val collected = mutableListOf<WdeChapterLink>()
-
-        fun appendLinks(links: List<WdeChapterLink>) {
-            for (link in links) {
-                val key = link.url.substringBefore('#').trimEnd('/').lowercase(Locale.ROOT)
-                if (seenUrls.add(key)) {
-                    collected.add(link.copy(index = collected.size + 1))
-                }
-            }
-        }
-
-        appendLinks(extractTocLinksFromDoc(firstDoc, firstBaseUrl))
-        onPageProgress(1, collected.size)
-
-        // Tự động lần theo phân trang của trang Mục lục (trang-2, ?page=2...) nếu cần thêm chương
-        if (collected.size in 3 until desiredMaxChapters) {
-            val visitedTocPages = HashSet<String>().apply {
-                add(firstBaseUrl.substringBefore('#').trimEnd('/').lowercase(Locale.ROOT))
-            }
-            var currentDoc = firstDoc
-            var currentPageUrl = firstBaseUrl
-            var pageNum = 1
-
-            while (pageNum < MAX_TOC_PAGES_TO_SCAN && collected.size < desiredMaxChapters) {
-                val nextTocUrl = findNextTocPageUrl(currentDoc, currentPageUrl, visitedTocPages) ?: break
-                visitedTocPages.add(nextTocUrl.substringBefore('#').trimEnd('/').lowercase(Locale.ROOT))
-                delay(CHAPTER_DELAY_MS)
-                val nextDoc = runCatching {
-                    fetchDocumentPureJsoup(url = nextTocUrl, referer = currentPageUrl)
-                }.getOrNull() ?: break
-
-                val beforeCount = collected.size
-                val resolvedNextUrl = nextDoc.location().ifBlank { nextTocUrl }
-                appendLinks(extractTocLinksFromDoc(nextDoc, resolvedNextUrl))
-                pageNum++
-                onPageProgress(pageNum, collected.size)
-                if (collected.size == beforeCount) break
-                currentDoc = nextDoc
-                currentPageUrl = resolvedNextUrl
-            }
-        }
-
-        return baseStory.copy(chapters = collected) to collected
     }
 
     private fun extractTocLinksFromDoc(doc: Document, baseUrl: String): List<WdeChapterLink> {
@@ -1289,10 +1160,15 @@ object WdePureHtmlJsoupScraper {
         val nextRegex = Regex("""(?i)^(chương\s*(sau|tiếp(\s*theo)?|kế(\s*tiếp)?)|chuong\s*(sau|tiep)|next(\s*chapter)?|tiếp\s*theo|sau|tiếp|»|→|>>)$""")
         for (a in doc.select("a[href]")) {
             val txt = a.text().replace(Regex("""\s+"""), " ").trim()
-            if (txt.length <= 32 && nextRegex.matches(txt)) {
+            val core = txt.trim(' ', '»', '→', '>', '›').ifEmpty { txt }
+            if (txt.length <= 32 && nextRegex.matches(core)) {
                 val href = validHref(a)
                 if (href.isNotEmpty()) return href
             }
+        }
+        for (el in doc.select("a[id*=next], a[class*=next]")) {
+            val href = validHref(el)
+            if (href.isNotEmpty()) return href
         }
         return ""
     }
@@ -1332,7 +1208,8 @@ object WdePureHtmlJsoupScraper {
         author: String,
         genre: String,
         chapters: List<WdeScrapedChapter>,
-        coverImageBytes: ByteArray? = null
+        coverImageBytes: ByteArray? = null,
+        description: String = ""
     ): File {
         require(chapters.isNotEmpty()) { "Không có chương nào để đóng gói EPUB." }
         outputFile.parentFile?.mkdirs()
@@ -1457,6 +1334,9 @@ p { text-indent: 1.2em; margin: 0 0 0.7em 0; text-align: justify; }
                 }
             }
             val genreTag = if (safeGenre.isNotBlank()) "    <dc:subject>${escapeXml(safeGenre)}</dc:subject>\n" else ""
+            val descriptionTag = if (description.isNotBlank()) {
+                "    <dc:description>${escapeXml(description)}</dc:description>\n"
+            } else ""
             val coverMeta = if (hasCover) "    <meta name=\"cover\" content=\"cover-image\"/>\n" else ""
             val contentOpf = """<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
@@ -1465,7 +1345,7 @@ p { text-indent: 1.2em; margin: 0 0 0.7em 0; text-align: justify; }
     <dc:title>${escapeXml(safeTitle)}</dc:title>
     <dc:creator>${escapeXml(safeAuthor)}</dc:creator>
     <dc:language>vi</dc:language>
-$genreTag$coverMeta    <meta property="dcterms:modified">$modifiedIso</meta>
+$genreTag$descriptionTag$coverMeta    <meta property="dcterms:modified">$modifiedIso</meta>
   </metadata>
   <manifest>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>

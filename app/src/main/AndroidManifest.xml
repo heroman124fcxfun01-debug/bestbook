@@ -82,6 +82,12 @@
             android:stopWithTask="false" />
 
         <service
+            android:name=".service.WdeHtmlScanService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+
+        <service
             android:name=".service.WebScanForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync"

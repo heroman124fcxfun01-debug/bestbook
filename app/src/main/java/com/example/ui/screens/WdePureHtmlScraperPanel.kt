@@ -304,7 +304,7 @@ fun WdePureHtmlScraperPanel(
                         .clip(RoundedCornerShape(9.dp))
                         .background(if (!isBusy && tocUrlInput.isNotBlank()) IosBlue else borderCol.copy(alpha = 0.18f))
                         .clickable(enabled = !isBusy && tocUrlInput.isNotBlank()) {
-                            WdePureHtmlJsoupScraper.inspectTocUrl(tocUrlInput)
+                            WdePureHtmlJsoupScraper.inspectTocUrl(context, tocUrlInput)
                         }
                         .padding(horizontal = 9.dp, vertical = 6.dp)
                         .testTag("wde_pure_html_inspect_toc_button"),
@@ -781,8 +781,7 @@ fun WdePureHtmlScraperPanel(
                                     bookTitle = it.title,
                                     existingChapterCount = it.chapterCount
                                 )
-                            },
-                            onBookImported = onBookImported
+                            }
                         )
                     },
                     isPill = true,
@@ -811,7 +810,7 @@ fun WdePureHtmlScraperPanel(
                             text = if (appendTargetBook != null) {
                                 "Bắt đầu gộp chương $parsedFrom–$parsedTo (Jsoup)"
                             } else {
-                                "Bắt đầu tải & đóng gói EPUB"
+                                "Tìm chương & quét"
                             },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.ExtraBold,

@@ -209,6 +209,7 @@ class MainActivity : ComponentActivity() {
             }
 
             EpubCleanAITheme(darkTheme = isDarkMode) {
+                com.example.ui.screens.WdeHtmlPlanHost()
                 EpubCleanNavHost(
                     viewModel = viewModel,
                     libraryViewModel = libraryViewModel,

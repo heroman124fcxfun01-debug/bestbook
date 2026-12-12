@@ -17,6 +17,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -276,7 +278,10 @@ fun WdeBrowserScreen(
     var showResultsPopup by remember { mutableStateOf(false) }
     val pureHtmlState by com.example.wde.WdePureHtmlJsoupScraper.state.collectAsStateWithLifecycle()
     val showVirtualHomeButton = !isPickingNextButton
-    val isTopBarVisible = showVirtualHomeButton && isAssistiveMenuOpen
+    // Đang quét: ẩn các nút nổi một lần cho cả phiên, thanh Dừng nằm dưới trang web
+    val isWebCaptureRunning = wdeState.phase == WdeScrapePhase.RUNNING
+    var scanBarHeightPx by remember { mutableStateOf(0) }
+    val isTopBarVisible = showVirtualHomeButton && isAssistiveMenuOpen && !isWebCaptureRunning
 
     // Sync address bar whenever WebView navigates to a new URL
     LaunchedEffect(wdeState.currentUrl) {
@@ -539,10 +544,16 @@ fun WdeBrowserScreen(
                 },
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(
+                        bottom = if (isWebCaptureRunning) {
+                            with(LocalDensity.current) { scanBarHeightPx.toDp() }
+                        } else {
+                            0.dp
+                        }
+                    )
                     .testTag("wde_native_webview_container")
             )
 
-            if (!wdeState.isCapturingScreenshot) {
             // 2a. Obstacle top hint pill (with immediate Close/Exit button)
             androidx.compose.animation.AnimatedVisibility(
                 visible = wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE,
@@ -724,6 +735,7 @@ fun WdeBrowserScreen(
                 exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .onSizeChanged { scanBarHeightPx = it.height }
                     .padding(horizontal = 12.dp, vertical = 14.dp)
             ) {
                 Row(
@@ -892,7 +904,7 @@ fun WdeBrowserScreen(
 
             // 2c-bis. Floating Pure HTML Jsoup Progress / Completed Pill (when dialog is closed)
             androidx.compose.animation.AnimatedVisibility(
-                visible = !showScanConfigDialog && !showContinueScanDialog &&
+                visible = !isWebCaptureRunning && !showScanConfigDialog && !showContinueScanDialog &&
                     (pureHtmlState.isBusy ||
                         (pureHtmlState.phase == com.example.wde.WdePureHtmlPhase.COMPLETED &&
                             !pureHtmlState.savedBookId.isNullOrBlank())),
@@ -1199,7 +1211,7 @@ fun WdeBrowserScreen(
 
             // 2e-bis. Realtime Chapter Navigation Toast Pill
             androidx.compose.animation.AnimatedVisibility(
-                visible = !wdeState.autoNextStatusNotice.isNullOrBlank(),
+                visible = !isWebCaptureRunning && !wdeState.autoNextStatusNotice.isNullOrBlank(),
                 enter = slideInVertically { -it } + fadeIn(),
                 exit = slideOutVertically { -it } + fadeOut(),
                 modifier = Modifier
@@ -1442,7 +1454,7 @@ fun WdeBrowserScreen(
                 label = "wde_floating_droplet_bottom_padding"
             )
 
-            if (showResultsPopup) {
+            if (showResultsPopup && !isWebCaptureRunning) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1600,14 +1612,12 @@ fun WdeBrowserScreen(
                         .testTag("wde_assistive_menu_scrim")
                 )
             }
-            }
         }
 
         // =====================================================================
         // 2i. THANH WEB NỔI PHÍA TRÊN (GPU OVERLAY — KHÔNG LÀM CO GIÃN WEBVIEW!)
         //     Khi bấm sáng nút Home ảo -> trượt mượt xuống; khi ẩn -> trượt mượt lên
         // =====================================================================
-        if (!wdeState.isCapturingScreenshot) {
         AnimatedVisibility(
             visible = isTopBarVisible,
             enter = slideInVertically(
@@ -1801,7 +1811,6 @@ fun WdeBrowserScreen(
                 }
             }
         }
-        }
 
     // Nút Home ảo AssistiveTouch kính lỏng mờ + 1 dọc icon nhỏ xổ trực tiếp từ nút Home ảo
     val isDarkAssistive = if (wdeState.webReaderEnabled) {
@@ -1817,7 +1826,7 @@ fun WdeBrowserScreen(
     val readerActive = wdeState.webReaderEnabled
     val scanAccent = if (isScanningOrPaused) IosRed else IosBlue
 
-    if (showVirtualHomeButton && !wdeState.isCapturingScreenshot) {
+    if (showVirtualHomeButton && !isWebCaptureRunning) {
         Box(modifier = Modifier.fillMaxSize()) {
         AssistiveFloatingButton(
             isControlsVisible = isAssistiveMenuOpen,

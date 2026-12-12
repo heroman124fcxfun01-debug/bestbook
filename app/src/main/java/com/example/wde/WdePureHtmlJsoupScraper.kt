@@ -279,6 +279,12 @@ object WdePureHtmlJsoupScraper {
         preparePlan(context, rawUrl, fromChapter, toChapter, customBookTitle, appendTarget)
     }
 
+    private var hiddenBrowser: WdeHiddenBrowser? = null
+
+    private fun prepareBrowser(context: Context) {
+        if (hiddenBrowser == null) hiddenBrowser = WdeHiddenBrowser(context.applicationContext)
+    }
+
     private fun preparePlan(
         context: Context,
         rawUrl: String,
@@ -288,6 +294,7 @@ object WdePureHtmlJsoupScraper {
         appendTarget: WdeAppendTarget? = null
     ) {
         WdeHtmlJobStore.init(context)
+        prepareBrowser(context)
         val url = normalizeInputUrl(rawUrl)
         if (url == null) {
             _state.update {
@@ -372,14 +379,23 @@ object WdePureHtmlJsoupScraper {
             }
         }
 
+        var raw = if (chapterWithoutToc) emptyList() else collectAllTocLinks(doc, pageUrl, onPage)
+        // Mục lục do JavaScript nạp: HTML tải về không có (hoặc chỉ có vài) link chương
+        val staticTotal = declaredChapterCount(doc)
+        val found = WdeHtmlToc.organize(raw).links.size
+        if (found < 3 || (staticTotal != null && found < staticTotal / 2)) {
+            val rendered = collectRenderedToc(pageUrl, onPage)
+            if (rendered != null && WdeHtmlToc.organize(rendered.second).links.size > maxOf(found, 2)) {
+                doc = rendered.first
+                raw = rendered.second
+                tocUrl = pageUrl
+                chapterWithoutToc = false
+            }
+        }
+
         val story = WdeContentCleaner.extractStoryAndTocFromHtml(doc.outerHtml(), pageUrl)
-        val declaredTotal = (
-            Regex("""(?iu)(?:số chương|tổng số chương|tổng cộng)\s*[:：]?\s*(\d{1,5})""").find(doc.text())
-                ?: Regex("""(?iu)\b(\d{2,5})\s+chương\b""").find(doc.text())
-            )?.groupValues?.get(1)?.toIntOrNull()
-        val report = if (chapterWithoutToc) WdeTocReport(emptyList()) else WdeHtmlToc.organize(
-            collectAllTocLinks(doc, pageUrl, onPage)
-        )
+        val declaredTotal = declaredChapterCount(doc)
+        val report = if (chapterWithoutToc) WdeTocReport(emptyList()) else WdeHtmlToc.organize(raw)
         val chain = report.links.size < 2
         return WdeHtmlPlan(
             url = if (chain) url else tocUrl,
@@ -394,6 +410,45 @@ object WdePureHtmlJsoupScraper {
             declaredTotal = declaredTotal,
             chain = chain
         )
+    }
+
+    private fun declaredChapterCount(doc: Document): Int? = (
+        Regex("""(?iu)(?:số chương|tổng số chương|tổng cộng)\s*[:：]?\s*(\d{1,5})""").find(doc.text())
+            ?: Regex("""(?iu)\b(\d{2,5})\s+chương\b""").find(doc.text())
+        )?.groupValues?.get(1)?.toIntOrNull()
+
+    /** Mở mục lục bằng WebView ẩn rồi đi qua từng trang (theo link số hoặc bấm nút sang trang). */
+    private suspend fun collectRenderedToc(
+        url: String,
+        onPage: (Int, Int) -> Unit
+    ): Pair<Document, List<WdeChapterLink>>? {
+        val browser = hiddenBrowser ?: return null
+        return try {
+            val first = browser.load(url)
+            val raw = mutableListOf<WdeChapterLink>()
+            val seen = HashSet<String>()
+            var numbered = WdeHtmlToc.tocPageUrls(first, url)
+            var doc = first
+            var page = 1
+            while (true) {
+                val links = extractTocLinksFromDoc(doc, url)
+                var added = 0
+                links.forEach { if (seen.add(WdeHtmlToc.normalizeUrl(it.url))) added++ }
+                raw.addAll(links)
+                onPage(page, seen.size)
+                if (added == 0 || page >= MAX_TOC_PAGES_TO_SCAN) break
+                if (page > 1) {
+                    val more = WdeHtmlToc.tocPageUrls(doc, url)
+                    if (more.size > numbered.size) numbered = more
+                }
+                val address = numbered.getOrNull(page - 1)
+                doc = if (address != null) browser.load(address) else browser.nextTocPage(url) ?: break
+                page++
+            }
+            first to raw
+        } finally {
+            browser.close()
+        }
     }
 
     private suspend fun collectAllTocLinks(
@@ -495,6 +550,7 @@ object WdePureHtmlJsoupScraper {
     /** Bắt đầu / tiếp tục / tải lại chương lỗi: chương đã có tệp thì bỏ qua. */
     @Synchronized
     fun startJob(context: Context, jobId: String): Boolean {
+        prepareBrowser(context)
         WdeHtmlJobStore.init(context)
         if (_state.value.activeJobId != null) return false
         val job = WdeHtmlJobStore.update(jobId) {
@@ -538,6 +594,7 @@ object WdePureHtmlJsoupScraper {
     }
 
     private fun endRun(phase: WdePureHtmlPhase, message: String) {
+        scope.launch { hiddenBrowser?.close() }
         paused.value = false
         _state.update {
             it.copy(
@@ -678,7 +735,17 @@ object WdePureHtmlJsoupScraper {
     private suspend fun fetchChapter(link: WdeChapterLink, tocUrl: String, ordinal: Int): FetchedChapter {
         var url = link.url
         var doc = fetchWithRetry(url, referer = tocUrl)
-        val first = extractCleanChapterFromDocument(doc, url, link.title, ordinal)
+        var first = extractCleanChapterFromDocument(doc, url, link.title, ordinal)
+        // Nội dung chương do JavaScript nạp: dựng trang bằng WebView ẩn rồi đọc lại
+        val browser = hiddenBrowser
+        if (browser != null && first.paragraphs.sumOf { it.length } < 300 && doc.select("script").isNotEmpty()) {
+            val rendered = browser.load(url)
+            val again = extractCleanChapterFromDocument(rendered, url, link.title, ordinal)
+            if (again.paragraphs.sumOf { it.length } > first.paragraphs.sumOf { it.length }) {
+                doc = rendered
+                first = again
+            }
+        }
         checkReadable(doc, first.paragraphs, first.title)
 
         val paragraphs = first.paragraphs.toMutableList()

@@ -49,6 +49,7 @@ internal object WdeSwipeOcrCollector {
     private const val MAX_OCR_WIDTH_PX = 1280
     private const val OCR_TIMEOUT_MS = 6_000L
     private const val MAX_SWIPE_PAGES_PER_CHAPTER = 40
+    private const val MAX_CHAPTER_SCAN_MS = 180_000L
     private const val INITIAL_FLIP_SETTLE_MS = 320L
     private const val ANIM_POLL_INTERVAL_MS = 140L
     private const val MAX_ANIM_SETTLE_WAIT_MS = 1_100L
@@ -74,7 +75,8 @@ internal object WdeSwipeOcrCollector {
         val scanResult: ChapterScanResult,
         val pageUrl: String,
         val bookTitle: String,
-        val usedDomFallback: Boolean
+        val usedDomFallback: Boolean,
+        val timedOut: Boolean = false
     )
 
     /**
@@ -108,8 +110,15 @@ internal object WdeSwipeOcrCollector {
             val cacheKey = WdeHeaderCutCacheKey(domain = domain, fontSignature = fontSignature)
             headerCutCache.resetIfContextChanged(cacheKey)
 
+            var timedOut = false
+            val deadline = SystemClock.elapsedRealtime() + MAX_CHAPTER_SCAN_MS
+
             for (step in 0 until MAX_SWIPE_PAGES_PER_CHAPTER) {
                 if (isCancelled() || !coroutineContext.isActive) return null
+                if (pages.isNotEmpty() && SystemClock.elapsedRealtime() > deadline) {
+                    timedOut = true
+                    break
+                }
 
                 val snap = captureViewportFrame(
                     webView = webView,
@@ -217,7 +226,8 @@ internal object WdeSwipeOcrCollector {
                 scanResult = scanResult,
                 pageUrl = pageUrl.ifBlank { startUrl },
                 bookTitle = cleanFallback,
-                usedDomFallback = anyDomFallbackUsed
+                usedDomFallback = anyDomFallbackUsed,
+                timedOut = timedOut
             )
         } finally {
             onCapturingScreenshotChanged(false)
@@ -763,9 +773,7 @@ internal object WdeSwipeOcrCollector {
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit
     ): Bitmap? {
-        onCapturingScreenshotChanged(true)
         try {
-            delay(85L)
             val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
             if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
                 return pixelCopyBmp
@@ -773,8 +781,9 @@ internal object WdeSwipeOcrCollector {
             if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
                 pixelCopyBmp.recycle()
             }
-        } finally {
-            onCapturingScreenshotChanged(false)
+        } catch (t: Exception) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Log.w(TAG, "Capture failed: ${t.message}")
         }
         return captureViaSoftwareDraw(webView)
     }

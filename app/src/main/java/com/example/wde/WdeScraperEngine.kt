@@ -3510,7 +3510,8 @@ object WdeScraperEngine {
 
             data class FilteredEpubCapture(
                 val captured: WdeCapturedPageContent,
-                val nextTrigger: NextChapterTrigger
+                val nextTrigger: NextChapterTrigger,
+                val timedOut: Boolean = false
             )
 
             suspend fun captureFilteredUnit(): FilteredEpubCapture {
@@ -3536,7 +3537,8 @@ object WdeScraperEngine {
                                 detectedHeadings = listOfNotNull(sr.chapterTitle.takeIf { it.isNotBlank() }),
                                 usedOcr = !rollRes.usedDomFallback
                             ),
-                            nextTrigger = sr.nextTrigger
+                            nextTrigger = sr.nextTrigger,
+                            timedOut = rollRes.timedOut
                         )
                     }
                 } else {
@@ -3572,7 +3574,8 @@ object WdeScraperEngine {
                                 detectedHeadings = listOfNotNull(sr.chapterTitle.takeIf { it.isNotBlank() }),
                                 usedOcr = !swipeRes.usedDomFallback
                             ),
-                            nextTrigger = sr.nextTrigger
+                            nextTrigger = sr.nextTrigger,
+                            timedOut = swipeRes.timedOut
                         )
                     }
                 }
@@ -3937,6 +3940,14 @@ object WdeScraperEngine {
                     // Đạt đủ giới hạn người dùng đặt -> dừng ngay, không lật thừa!
                     if (collectedChapters.size >= effectiveLimit) {
                         break
+                    }
+
+                    if (unitCapture.timedOut) {
+                        pauseForObstacle(
+                            ctx,
+                            "\"$resolvedChapterTitle\" quét quá 3 phút chưa hết chương. Phần đã quét vẫn được giữ, hãy kiểm tra trang."
+                        )
+                        return@launch
                     }
 
                     // 5. Lật sang trang/chương kế tiếp dựa trên NextChapterTrigger đã trích xuất trước khi lọc

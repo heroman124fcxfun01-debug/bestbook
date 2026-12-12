@@ -235,26 +235,15 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
         )
         if (phonemes.isBlank()) return ShortArray(0)
 
-        // Quét riêng 2 từ "sách" / "cách" qua thư viện chỉnh ngọng VieNeuAntiLispLibrary:
-        // khi cụm có 1 trong 2 từ này, siết mẫu giải mã AR sắc nét để giữ nguyên phụ âm đầu (s / k)
-        // và vần mở -ách (aːɜc), chống ngọng thành "séc"/"cec" trong câu dài.
-        // Mọi cụm khác giữ nguyên 100% thông số gốc.
-        val needsPrecisionSachCach = VieNeuAntiLispLibrary.containsTargetWord(cleanText)
-        val effTemp = if (needsPrecisionSachCach) min(temperature, VieNeuAntiLispLibrary.SAMPLING_TEMPERATURE) else temperature
-        val effTopK = if (needsPrecisionSachCach) min(topK, VieNeuAntiLispLibrary.SAMPLING_TOP_K) else topK
-        val effTopP = if (needsPrecisionSachCach) min(topP, VieNeuAntiLispLibrary.SAMPLING_TOP_P) else topP
-        val effRepPen = if (needsPrecisionSachCach) min(repetitionPenalty, VieNeuAntiLispLibrary.SAMPLING_REP_PENALTY) else repetitionPenalty
-        val effRepWin = if (needsPrecisionSachCach) min(repetitionWindow, VieNeuAntiLispLibrary.SAMPLING_REP_WINDOW) else repetitionWindow
-
         return synthesizePhonemesPcm16(
             phonemes = phonemes,
             voice = voice,
             speed = speed,
-            temperature = effTemp,
-            topK = effTopK,
-            topP = effTopP,
-            repetitionPenalty = effRepPen,
-            repetitionWindow = effRepWin,
+            temperature = temperature,
+            topK = topK,
+            topP = topP,
+            repetitionPenalty = repetitionPenalty,
+            repetitionWindow = repetitionWindow,
             maxNewFrames = maxNewFrames,
             seed = seed,
             isCancelled = isCancelled
@@ -835,13 +824,6 @@ class VieNeuTurboOnnxEngine(private val appContext: Context) : AutoCloseable {
         const val DEFAULT_REP_WINDOW = 32
         const val DEFAULT_MAX_NEW_FRAMES = 300
         const val BABBLE_MAX_RETRIES = 2
-
-        // Precision decoding profile delegated to VieNeuAntiLispLibrary (ONLY for "sách" / "cách")
-        internal const val PRECISION_SACH_CACH_TEMPERATURE = VieNeuAntiLispLibrary.SAMPLING_TEMPERATURE
-        internal const val PRECISION_SACH_CACH_TOP_K = VieNeuAntiLispLibrary.SAMPLING_TOP_K
-        internal const val PRECISION_SACH_CACH_TOP_P = VieNeuAntiLispLibrary.SAMPLING_TOP_P
-        internal const val PRECISION_SACH_CACH_REP_PENALTY = VieNeuAntiLispLibrary.SAMPLING_REP_PENALTY
-        internal const val PRECISION_SACH_CACH_REP_WINDOW = VieNeuAntiLispLibrary.SAMPLING_REP_WINDOW
 
         private const val SINGLE_WORD_MAX_FRAMES = 13
         private const val SYLLABLE_CAP_PER_EXTRA = 5

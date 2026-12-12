@@ -160,16 +160,14 @@ object VieNeuPhonemizer {
                     }
                 }
                 tok.language == DetectedLanguage.EN -> {
-                    val precisionIpa = VieNeuAntiLispLibrary.lookupIpa(tok.text)
-                    val ipa = precisionIpa ?: EnglishIpaLexicon.phonemizeEnglishWord(tok.text, context)
+                    val ipa = EnglishIpaLexicon.phonemizeEnglishWord(tok.text, context)
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
                         out.append(ipa)
                     }
                 }
                 else -> {
-                    val precisionIpa = VieNeuAntiLispLibrary.lookupIpa(tok.text)
-                    val ipa = precisionIpa ?: phonemizeVietnameseWordOrFallback(tok.text, context)
+                    val ipa = phonemizeVietnameseWordOrFallback(tok.text, context)
                     if (ipa.isNotEmpty()) {
                         if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
                         out.append(ipa)
@@ -278,9 +276,6 @@ object VieNeuPhonemizer {
     internal fun phonemizeWord(rawWord: String, context: Context? = null): String {
         val trimmed = rawWord.trim().trim('\'')
         if (trimmed.isEmpty()) return ""
-
-        // 0. Thư viện chỉnh lỗi ngọng chuyên biệt dành RIÊNG cho 2 từ "sách" / "cách"
-        VieNeuAntiLispLibrary.lookupIpa(trimmed)?.let { return it }
 
         // 1. All-caps English initialisms (AI, API, CEO, PDF, SDK...)
         val isAllCaps = trimmed.length >= 2 && trimmed.all { !it.isLetter() || it.isUpperCase() }
@@ -536,10 +531,9 @@ object VieNeuPhonemizer {
         if (rhyme.length == 1) {
             val ipa = when (rhyme[0]) {
                 'a' -> when (codaIpa) {
-                    // Exact `sea-g2p` / `espeak-ng -v vi` fronted /ɛ/ before palatal codas -nh (/ɲ/)
-                    // and -ch (/c/) (e.g. "anh" -> ˈɛɲ, "thanh" -> tˈɛɲ, "sạch" -> sˈɛ6c,
-                    // "sách" -> sˈɛɜc, "cách" -> kˈɛɜc), matching VieNeu-TTS v3 Turbo's trained distribution.
-                    "ɲ", "c" -> "ɛ"
+                    // Đúng ký hiệu của sea-g2p (bộ G2P gốc của VieNeu) cho vần trước -nh / -ch:
+                    // "anh" -> ˈe-ɲ, "sách" -> sˈe-ɜc, "sạch" -> sˈe-6c.
+                    "ɲ", "c" -> "e-"
                     else -> "aː"
                 }
                 'ă' -> "a"

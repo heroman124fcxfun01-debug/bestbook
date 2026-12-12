@@ -161,32 +161,25 @@ class VieNeuNanoUnitTest {
     fun testFinalCodaSeparationAndRoundedUWithNfcAndNfd() {
         val tokenizer = loadTurboTokenizer()
 
-        // 1. Dedicated VieNeuAntiLispLibrary fixes ONLY "cách" (kˈaːɜc) and "sách" (sˈaːɜc)
-        //    with open Vietnamese /aː/ + sắc /ɜ/ + palatal /c/ (crisp s / k + -ách),
-        //    while ALL other -ch / -nh / -ng words remain 100% untouched!
-        assertEquals("kˈaːɜc", VieNeuPhonemizer.phonemizeWord("cách"))
-        assertEquals("sˈaːɜc", VieNeuPhonemizer.phonemizeWord("sách"))
-        assertEquals("kˈaːɜc", com.example.audio.vieneu.VieNeuAntiLispLibrary.lookupIpa("CÁCH"))
-        assertEquals("sˈaːɜc", com.example.audio.vieneu.VieNeuAntiLispLibrary.lookupIpa("Sách"))
-        assertEquals(null, com.example.audio.vieneu.VieNeuAntiLispLibrary.lookupIpa("sạch"))
-        assertEquals(null, com.example.audio.vieneu.VieNeuAntiLispLibrary.lookupIpa("anh"))
-        assertEquals(null, com.example.audio.vieneu.VieNeuAntiLispLibrary.lookupIpa("động"))
+        // 1. Vần -ách / -anh theo đúng ký hiệu sea-g2p
+        assertEquals("kˈe-ɜc", VieNeuPhonemizer.phonemizeWord("cách"))
+        assertEquals("sˈe-ɜc", VieNeuPhonemizer.phonemizeWord("sách"))
 
-        // Other -ch / -nh / -ng words stay completely unchanged
-        assertEquals("xˈɛɜc", VieNeuPhonemizer.phonemizeWord("khách"))
-        assertEquals("sˈɛ6c", VieNeuPhonemizer.phonemizeWord("sạch"))
-        assertEquals("bˈɛ6c", VieNeuPhonemizer.phonemizeWord("bạch"))
-        assertEquals("hwˈɛ6c", VieNeuPhonemizer.phonemizeWord("hoạch"))
+        // Các vần -ch / -nh / -ng khác
+        assertEquals("xˈe-ɜc", VieNeuPhonemizer.phonemizeWord("khách"))
+        assertEquals("sˈe-6c", VieNeuPhonemizer.phonemizeWord("sạch"))
+        assertEquals("bˈe-6c", VieNeuPhonemizer.phonemizeWord("bạch"))
+        assertEquals("hwˈe-6c", VieNeuPhonemizer.phonemizeWord("hoạch"))
         assertEquals("tˈiɜc", VieNeuPhonemizer.phonemizeWord("thích"))
         assertEquals("ˈeɜc", VieNeuPhonemizer.phonemizeWord("ếch"))
         assertEquals("lˈe6c", VieNeuPhonemizer.phonemizeWord("lệch"))
-        assertEquals("ˈɛɲ", VieNeuPhonemizer.phonemizeWord("anh"))
+        assertEquals("ˈe-ɲ", VieNeuPhonemizer.phonemizeWord("anh"))
         assertEquals("ɗˈo6ŋ", VieNeuPhonemizer.phonemizeWord("động"))
 
         // 2. Final -t -> exact sea-g2p dental /t̪/, strictly separated from /k/
         assertEquals("hˈaɜt̪", VieNeuPhonemizer.phonemizeWord("hắt"))
         assertEquals("hˈaɜk", VieNeuPhonemizer.phonemizeWord("hắc"))
-        assertEquals("hˈɛɜc", VieNeuPhonemizer.phonemizeWord("hách"))
+        assertEquals("hˈe-ɜc", VieNeuPhonemizer.phonemizeWord("hách"))
         assertEquals("tˈə6t̪", VieNeuPhonemizer.phonemizeWord("thật"))
         assertEquals("mˈəɜt̪", VieNeuPhonemizer.phonemizeWord("mất"))
         assertEquals("hˈeɜt̪", VieNeuPhonemizer.phonemizeWord("hết"))
@@ -206,7 +199,7 @@ class VieNeuNanoUnitTest {
         val nfcIpa = VieNeuPhonemizer.phonemize(VieNeuPhonemizer.DIAGNOSTIC_SAMPLE_TEXT, emotionTags = emptyMap())
         val nfdIpa = VieNeuPhonemizer.phonemize(nfdSample, emotionTags = emptyMap())
         assertEquals("NFC and NFD inputs must produce identical IPA", nfcIpa, nfdIpa)
-        assertEquals("kˈaːɜc sˈɛ6c tˈə6t̪ zˌaː lˈuɜk ˈəm tˈɛɲ", nfcIpa)
+        assertEquals("kˈe-ɜc sˈe-6c tˈə6t̪ zˌaː lˈuɜk ˈəm tˈe-ɲ", nfcIpa)
         assertCleanTurboEncoding("diagnostic sample", nfcIpa, tokenizer)
 
         // 5. Precision scanner matches ONLY standalone "sách" / "cách" (never "sạch", "khách", "tách", "anh", "động")
@@ -223,8 +216,8 @@ class VieNeuNanoUnitTest {
         val longAchSentence =
             "Trong phòng đọc yên tĩnh anh ấy cẩn thận mở từng trang sách cũ và tìm ra một cách giải thích thật mạch lạc cho khách nghe."
         val longAchIpa = VieNeuPhonemizer.phonemize(longAchSentence, emotionTags = emptyMap())
-        assertTrue("Expected 'sách' as sˈaːɜc in long sentence, got: $longAchIpa", longAchIpa.contains("sˈaːɜc"))
-        assertTrue("Expected 'cách' as kˈaːɜc in long sentence, got: $longAchIpa", longAchIpa.contains("kˈaːɜc"))
+        assertTrue("Expected 'sách' as sˈe-ɜc in long sentence, got: $longAchIpa", longAchIpa.contains("sˈe-ɜc"))
+        assertTrue("Expected 'cách' as kˈe-ɜc in long sentence, got: $longAchIpa", longAchIpa.contains("kˈe-ɜc"))
         assertCleanTurboEncoding("long -ach sentence", longAchIpa, tokenizer)
 
         // Long comma-less sentence containing "sách"/"cách" splits cleanly into shorter focused phrases
@@ -607,17 +600,17 @@ class VieNeuNanoUnitTest {
 
         // 1. Regression for "âm thanh rì rào" / "âm thanh rò rào" ('r' -> 'z', zero untrained 'ʐ')
         val riRaoIpa = VieNeuPhonemizer.phonemize("âm thanh rì rào", emotionTags = emptyMap())
-        assertEquals("ˈəm tˈɛɲ zˈi2 zˈaː2w", riRaoIpa)
+        assertEquals("ˈəm tˈe-ɲ zˈi2 zˈaː2w", riRaoIpa)
         assertTrue("Must not emit untrained ʐ in Turbo IPA: $riRaoIpa", !riRaoIpa.contains('ʐ'))
         assertCleanTurboEncoding("âm thanh rì rào", riRaoIpa, tokenizer)
 
         val roRaoIpa = VieNeuPhonemizer.phonemize("âm thanh rò rào", emotionTags = emptyMap())
-        assertEquals("ˈəm tˈɛɲ zˈɔ2 zˈaː2w", roRaoIpa)
+        assertEquals("ˈəm tˈe-ɲ zˈɔ2 zˈaː2w", roRaoIpa)
         assertCleanTurboEncoding("âm thanh rò rào", roRaoIpa, tokenizer)
 
         // 2. Regression for "tí tách tí tách"
         val tiTachIpa = VieNeuPhonemizer.phonemize("tí tách tí tách", emotionTags = emptyMap())
-        assertEquals("t̪ˈiɜ t̪ˈɛɜc t̪ˈiɜ t̪ˈɛɜc", tiTachIpa)
+        assertEquals("t̪ˈiɜ t̪ˈe-ɜc t̪ˈiɜ t̪ˈe-ɜc", tiTachIpa)
         assertCleanTurboEncoding("tí tách tí tách", tiTachIpa, tokenizer)
 
         // 3. Full sweep across every Vietnamese onset, rhyme, coda, and all 6 tones -> zero UNK/raw bytes
@@ -696,7 +689,7 @@ class VieNeuNanoUnitTest {
 
         // 1. "Ngoài đồi gió đang trở lạnh." -> ngắt tự nhiên sau "đồi" ("Ngoài đồi, gió đang trở lạnh.")
         val ipa1 = VieNeuPhonemizer.phonemize("Ngoài đồi gió đang trở lạnh.", emotionTags = emptyMap())
-        assertEquals("ŋwˌaː2j ɗˈo2j, zˈɔɜ ɗˌaːŋ tʃˈəː4 lˈɛ6ɲ.", ipa1)
+        assertEquals("ŋwˌaː2j ɗˈo2j, zˈɔɜ ɗˌaːŋ tʃˈəː4 lˈe-6ɲ.", ipa1)
         assertCleanTurboEncoding("fronted adjunct 1", ipa1, tokenizer)
 
         // 2. Danh từ địa điểm 2 tiếng ("bờ sông") được giữ trọn trước khi ngắt sang Chủ ngữ "gió đang..."

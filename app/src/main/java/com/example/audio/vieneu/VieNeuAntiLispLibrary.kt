@@ -36,6 +36,16 @@ object VieNeuAntiLispLibrary {
     private val WORD_SPLIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
 
     /**
+     * Kiểm tra một từ đơn (đã tách token) có khớp chính xác `"sách"` hoặc `"cách"` hay không
+     * (hỗ trợ NFC/NFD, không phân biệt hoa/thường).
+     */
+    fun isTargetWord(token: String): Boolean {
+        if (token.isBlank()) return false
+        val nfcLower = Normalizer.normalize(token, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+        return nfcLower in TARGET_WORDS
+    }
+
+    /**
      * Quét chính xác ở mức nguyên từ (hỗ trợ cả NFC lẫn NFD, không phân biệt hoa/thường)
      * xem đoạn văn có chứa `"sách"` hoặc `"cách"` hay không.
      * Tuyệt đối KHÔNG khớp nhầm sang `"sạch"`, `"khách"`, `"tách"`, `"mách"`, `"anh"`, `"động"`.

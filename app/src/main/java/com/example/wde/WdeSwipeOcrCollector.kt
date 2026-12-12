@@ -66,8 +66,204 @@ internal object WdeSwipeOcrCollector {
         val viewportWidth: Float,
         val viewportHeight: Float,
         val blocks: List<WdeOcrBlock>,
-        val visualGrid: IntArray
+        val visualGrid: IntArray?,
+        val usedDomFallback: Boolean
     )
+
+    data class GatheredSwipeEpubResult(
+        val scanResult: ChapterScanResult,
+        val pageUrl: String,
+        val bookTitle: String,
+        val usedDomFallback: Boolean
+    )
+
+    /**
+     * Quét trọn chương hiện tại cho bộ gom EPUB (chế độ B: vuốt sang trang).
+     * Khi lật tới trang đầu của chương kế tiếp (ví dụ "Chương 6"), giữ nguyên WebView tại trang ranh giới đó
+     * và đưa trang đó vào `rawPages` để `WdeEpubChapterScanFilter.filterSwipeChapter` cắt ngay trước ranh giới
+     * và trả về `NextChapterTrigger.AlreadyAtNextBoundary` (không cần lật thêm ở vòng lặp kế tiếp).
+     */
+    suspend fun gatherChapterForEpub(
+        webView: WebView,
+        resolveActivity: (WebView) -> Activity?,
+        headerCutCache: WdeSwipeHeaderCutCache,
+        fontSignature: String,
+        isCancelled: () -> Boolean,
+        onMarkProgrammaticGesture: () -> Unit = {},
+        onCapturingScreenshotChanged: (Boolean) -> Unit = {},
+        onScanningChanged: (scanning: Boolean, pageCount: Int) -> Unit = { _, _ -> }
+    ): GatheredSwipeEpubResult? {
+        onScanningChanged(true, 0)
+        try {
+            val pages = ArrayList<WdeSwipeCapturePage>(10)
+            var prevVisualGrid: IntArray? = null
+            var prevBlocks: List<WdeOcrBlock>? = null
+            var retrySwipeAttempted = false
+            var detectedChapterKey = ""
+            var anyDomFallbackUsed = false
+
+            val startUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
+            val domain = runCatching { Uri.parse(startUrl).host.orEmpty().lowercase() }.getOrDefault("")
+            val cacheKey = WdeHeaderCutCacheKey(domain = domain, fontSignature = fontSignature)
+            headerCutCache.resetIfContextChanged(cacheKey)
+
+            for (step in 0 until MAX_SWIPE_PAGES_PER_CHAPTER) {
+                if (isCancelled() || !coroutineContext.isActive) return null
+
+                val snap = captureViewportFrame(
+                    webView = webView,
+                    resolveActivity = resolveActivity,
+                    onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+                    retryMlKitIfEmpty = (step == 0)
+                ) ?: break
+
+                if (isCancelled() || !coroutineContext.isActive) return null
+                if (snap.usedDomFallback) anyDomFallbackUsed = true
+
+                val visualUnchanged = when {
+                    prevVisualGrid != null && snap.visualGrid != null ->
+                        isReadingAreaVisuallyStatic(prevVisualGrid, snap.visualGrid)
+                    prevBlocks != null ->
+                        WdeDomOcrBlockExtractor.isBlockListStatic(prevBlocks, snap.blocks)
+                    else -> false
+                }
+
+                if (step > 0 && visualUnchanged) {
+                    if (retrySwipeAttempted) {
+                        break
+                    }
+                    retrySwipeAttempted = true
+                    onMarkProgrammaticGesture()
+                    WdePageTurnController.dispatchSmoothHorizontalSwipe(webView)
+                    waitForFlipAnimationSettled(
+                        webView = webView,
+                        resolveActivity = resolveActivity,
+                        onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+                        isCancelled = isCancelled
+                    )
+                    continue
+                }
+
+                val capturedPage = WdeSwipeCapturePage(
+                    pageIndex = pages.size,
+                    readingRect = snap.readingRect,
+                    viewportWidth = snap.viewportWidth,
+                    viewportHeight = snap.viewportHeight,
+                    blocks = snap.blocks
+                )
+
+                // Nếu chạm trang mở đầu chương N+1 -> giữ WebView tại đúng trang ranh giới này,
+                // đính kèm vào rawPages để filterSwipeChapter cắt trước trang này và trả AlreadyAtNextBoundary!
+                if (pages.isNotEmpty() &&
+                    WdeEpubChapterScanFilter.isNextChapterBoundaryPage(capturedPage, detectedChapterKey)
+                ) {
+                    pages.add(capturedPage)
+                    break
+                }
+
+                pages.add(capturedPage)
+                prevVisualGrid = snap.visualGrid
+                prevBlocks = snap.blocks
+                retrySwipeAttempted = false
+                onScanningChanged(true, pages.size)
+
+                if (capturedPage.pageIndex == 0) {
+                    val anchor = WdeSwipeChapterAssembler.findChapterAnchorBlock(
+                        blocks = snap.blocks,
+                        readingRect = snap.readingRect,
+                        allowOnlyUpperRegion = false
+                    )
+                    if (anchor != null) {
+                        detectedChapterKey = WdeEpubChapterScanFilter.buildChapterKey(anchor.text)
+                    }
+                }
+
+                // Nếu trang hiện tại có nút chuyển chương ở cuối trang -> dừng lật ngay!
+                if (WdeSwipeChapterAssembler.hasBottomNextChapterButton(capturedPage)) {
+                    break
+                }
+
+                onMarkProgrammaticGesture()
+                WdePageTurnController.dispatchSmoothHorizontalSwipe(webView)
+                waitForFlipAnimationSettled(
+                    webView = webView,
+                    resolveActivity = resolveActivity,
+                    onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+                    isCancelled = isCancelled
+                )
+            }
+
+            if (isCancelled() || !coroutineContext.isActive || pages.isEmpty()) return null
+
+            val pageUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
+            val pageTitleFallback = withContext(Dispatchers.Main) { webView.title.orEmpty() }
+            val cleanFallback = WdeContentCleaner.cleanBookTitle(pageTitleFallback, domain)
+
+            val scanResult = WdeEpubChapterScanFilter.filterSwipeChapter(
+                rawPages = pages,
+                headerCutCache = headerCutCache,
+                cacheKey = cacheKey,
+                fallbackTitle = cleanFallback
+            )
+
+            return GatheredSwipeEpubResult(
+                scanResult = scanResult,
+                pageUrl = pageUrl.ifBlank { startUrl },
+                bookTitle = cleanFallback,
+                usedDomFallback = anyDomFallbackUsed
+            )
+        } finally {
+            onCapturingScreenshotChanged(false)
+            onScanningChanged(false, 0)
+        }
+    }
+
+    /**
+     * Quét 1 trang đơn cho chế độ gom EPUB theo từng trang (`WdeScanUnit.PAGES`) nhưng vẫn đi qua
+     * `WdeEpubChapterScanFilter` + `headerCutCache` để cắt header lặp & footer số trang/điều hướng.
+     */
+    suspend fun captureSinglePageForEpub(
+        webView: WebView,
+        resolveActivity: (WebView) -> Activity?,
+        headerCutCache: WdeSwipeHeaderCutCache,
+        fontSignature: String,
+        onCapturingScreenshotChanged: (Boolean) -> Unit = {}
+    ): GatheredSwipeEpubResult? {
+        val pageUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
+        val domain = runCatching { Uri.parse(pageUrl).host.orEmpty().lowercase() }.getOrDefault("")
+        val cacheKey = WdeHeaderCutCacheKey(domain = domain, fontSignature = fontSignature)
+        headerCutCache.resetIfContextChanged(cacheKey)
+
+        val snap = captureViewportFrame(
+            webView = webView,
+            resolveActivity = resolveActivity,
+            onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+            retryMlKitIfEmpty = true
+        ) ?: return null
+
+        val page = WdeSwipeCapturePage(
+            pageIndex = 0,
+            readingRect = snap.readingRect,
+            viewportWidth = snap.viewportWidth,
+            viewportHeight = snap.viewportHeight,
+            blocks = snap.blocks
+        )
+        val pageTitleFallback = withContext(Dispatchers.Main) { webView.title.orEmpty() }
+        val cleanFallback = WdeContentCleaner.cleanBookTitle(pageTitleFallback, domain)
+
+        val scanResult = WdeEpubChapterScanFilter.filterSwipeChapter(
+            rawPages = listOf(page),
+            headerCutCache = headerCutCache,
+            cacheKey = cacheKey,
+            fallbackTitle = cleanFallback
+        )
+        return GatheredSwipeEpubResult(
+            scanResult = scanResult,
+            pageUrl = pageUrl,
+            bookTitle = cleanFallback,
+            usedDomFallback = snap.usedDomFallback
+        )
+    }
 
     /**
      * Quét trọn chương N theo từng trang vuốt ngang (phải -> trái).
@@ -82,15 +278,18 @@ internal object WdeSwipeOcrCollector {
         isCancelled: () -> Boolean,
         onMarkProgrammaticGesture: () -> Unit,
         onCapturingScreenshotChanged: (Boolean) -> Unit,
-        onScanningChanged: (scanning: Boolean, pageCount: Int) -> Unit
+        onScanningChanged: (scanning: Boolean, pageCount: Int) -> Unit,
+        onLiveBlocksPreview: ((List<String>, Boolean) -> Unit)? = null
     ): GatheredSwipeChapterResult? {
         onScanningChanged(true, 0)
         try {
             val pages = ArrayList<WdeSwipeCapturePage>(10)
             var prevVisualGrid: IntArray? = null
+            var prevBlocks: List<WdeOcrBlock>? = null
             var retrySwipeAttempted = false
             var detectedChapterKey = ""
             var currentWebViewPageIndex = 0
+            var anyDomFallbackUsed = false
 
             val startUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
             val domain = runCatching { Uri.parse(startUrl).host.orEmpty().lowercase() }.getOrDefault("")
@@ -103,13 +302,20 @@ internal object WdeSwipeOcrCollector {
                 val snap = captureViewportFrame(
                     webView = webView,
                     resolveActivity = resolveActivity,
-                    onCapturingScreenshotChanged = onCapturingScreenshotChanged
+                    onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+                    retryMlKitIfEmpty = (step == 0)
                 ) ?: break
 
                 if (isCancelled() || !coroutineContext.isActive) return null
+                if (snap.usedDomFallback) anyDomFallbackUsed = true
 
-                val visualUnchanged = prevVisualGrid != null &&
-                    isReadingAreaVisuallyStatic(prevVisualGrid, snap.visualGrid)
+                val visualUnchanged = when {
+                    prevVisualGrid != null && snap.visualGrid != null ->
+                        isReadingAreaVisuallyStatic(prevVisualGrid, snap.visualGrid)
+                    prevBlocks != null ->
+                        WdeDomOcrBlockExtractor.isBlockListStatic(prevBlocks, snap.blocks)
+                    else -> false
+                }
 
                 if (step > 0 && visualUnchanged) {
                     // Ảnh vùng đọc đứng im -> thử vuốt lại 1 lần xác nhận trước khi dừng hẳn
@@ -159,9 +365,22 @@ internal object WdeSwipeOcrCollector {
                 )
                 pages.add(capturedPage)
                 prevVisualGrid = snap.visualGrid
+                prevBlocks = snap.blocks
                 retrySwipeAttempted = false
                 currentWebViewPageIndex = capturedPageIndex
                 onScanningChanged(true, pages.size)
+                if (onLiveBlocksPreview != null && snap.blocks.isNotEmpty()) {
+                    val preview = pages.asSequence()
+                        .flatMap { it.blocks.asSequence() }
+                        .map { it.text.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .take(60)
+                        .toList()
+                    if (preview.isNotEmpty()) {
+                        onLiveBlocksPreview(preview, anyDomFallbackUsed)
+                    }
+                }
 
                 if (capturedPageIndex == 0) {
                     val anchor = WdeSwipeChapterAssembler.findChapterAnchorBlock(
@@ -396,18 +615,75 @@ internal object WdeSwipeOcrCollector {
     private suspend fun captureViewportFrame(
         webView: WebView,
         resolveActivity: (WebView) -> Activity?,
-        onCapturingScreenshotChanged: (Boolean) -> Unit
+        onCapturingScreenshotChanged: (Boolean) -> Unit,
+        retryMlKitIfEmpty: Boolean = false
     ): SwipeFrameSnapshot? {
-        val rawBmp = captureFullWebViewBitmap(
-            webView = webView,
-            resolveActivity = resolveActivity,
-            onCapturingScreenshotChanged = onCapturingScreenshotChanged
-        ) ?: return null
+        val isAttached = withContext(Dispatchers.Main) { webView.isAttachedToWindow && webView.width >= 64 && webView.height >= 64 }
+        val fallbackVpW = withContext(Dispatchers.Main) { webView.width.coerceAtLeast(360).toFloat() }
+        val fallbackVpH = withContext(Dispatchers.Main) { webView.height.coerceAtLeast(640).toFloat() }
 
-        val rawW = rawBmp.width.toFloat().coerceAtLeast(1f)
-        val rawH = rawBmp.height.toFloat().coerceAtLeast(1f)
-        val visualGrid = sampleReadingAreaLuminanceGrid(rawBmp)
+        val rawBmp = if (isAttached) {
+            captureFullWebViewBitmap(
+                webView = webView,
+                resolveActivity = resolveActivity,
+                onCapturingScreenshotChanged = onCapturingScreenshotChanged
+            )
+        } else {
+            null
+        }
 
+        val rawW = rawBmp?.width?.toFloat()?.coerceAtLeast(1f) ?: fallbackVpW
+        val rawH = rawBmp?.height?.toFloat()?.coerceAtLeast(1f) ?: fallbackVpH
+        val visualGrid = rawBmp?.let { sampleReadingAreaLuminanceGrid(it) }
+
+        var blocks: List<WdeOcrBlock> = emptyList()
+        if (rawBmp != null) {
+            blocks = ocrBitmapToBlocks(rawBmp)
+            if (retryMlKitIfEmpty && blocks.sumOf { it.text.length } < 24) {
+                delay(220L)
+                val retryBmp = captureFullWebViewBitmap(
+                    webView = webView,
+                    resolveActivity = resolveActivity,
+                    onCapturingScreenshotChanged = onCapturingScreenshotChanged
+                )
+                if (retryBmp != null) {
+                    val retryBlocks = ocrBitmapToBlocks(retryBmp)
+                    if (retryBlocks.sumOf { it.text.length } > blocks.sumOf { it.text.length }) {
+                        blocks = retryBlocks
+                    }
+                }
+            }
+        }
+
+        var usedDomFallback = false
+        val ocrCharCount = blocks.sumOf { it.text.length }
+        if (ocrCharCount < 24) {
+            val domBlocks = WdeDomOcrBlockExtractor.extractVisibleViewportBlocks(
+                webView = webView,
+                viewportWidthPx = rawW,
+                viewportHeightPx = rawH
+            )
+            if (domBlocks.sumOf { it.text.length } > ocrCharCount) {
+                blocks = domBlocks
+                usedDomFallback = true
+            }
+        }
+
+        if (rawBmp == null && blocks.isEmpty()) {
+            return null
+        }
+
+        return SwipeFrameSnapshot(
+            readingRect = WdeOcrRect(0f, 0f, rawW, rawH),
+            viewportWidth = rawW,
+            viewportHeight = rawH,
+            blocks = blocks,
+            visualGrid = visualGrid,
+            usedDomFallback = usedDomFallback
+        )
+    }
+
+    private suspend fun ocrBitmapToBlocks(rawBmp: Bitmap): List<WdeOcrBlock> {
         val scale = if (rawBmp.width > MAX_OCR_WIDTH_PX) {
             MAX_OCR_WIDTH_PX.toFloat() / rawBmp.width.toFloat()
         } else {
@@ -424,19 +700,11 @@ internal object WdeSwipeOcrCollector {
             rawBmp.recycle()
         }
 
-        val blocks = try {
+        return try {
             runMlKitOcrBlocks(ocrBmp, inverseScale = if (scale > 0f) 1f / scale else 1f)
         } finally {
             if (!ocrBmp.isRecycled) ocrBmp.recycle()
         }
-
-        return SwipeFrameSnapshot(
-            readingRect = WdeOcrRect(0f, 0f, rawW, rawH),
-            viewportWidth = rawW,
-            viewportHeight = rawH,
-            blocks = blocks,
-            visualGrid = visualGrid
-        )
     }
 
     private suspend fun captureFullWebViewBitmap(
@@ -444,18 +712,21 @@ internal object WdeSwipeOcrCollector {
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit
     ): Bitmap? {
-        onCapturingScreenshotChanged(true)
-        try {
-            delay(65L)
-            val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
-            if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
-                return pixelCopyBmp
+        val blackScreenOn = WdeLiveReaderEngine.state.value.isBlackScreenSaver
+        if (!blackScreenOn) {
+            onCapturingScreenshotChanged(true)
+            try {
+                delay(85L)
+                val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
+                if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
+                    return pixelCopyBmp
+                }
+                if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
+                    pixelCopyBmp.recycle()
+                }
+            } finally {
+                onCapturingScreenshotChanged(false)
             }
-            if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
-                pixelCopyBmp.recycle()
-            }
-        } finally {
-            onCapturingScreenshotChanged(false)
         }
         return captureViaSoftwareDraw(webView)
     }
@@ -521,7 +792,10 @@ internal object WdeSwipeOcrCollector {
         runCatching {
             val bmp = Bitmap.createBitmap(rawW, rawH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            canvas.drawColor(Color.WHITE)
+            canvas.drawColor(
+                if (WdeScraperEngine.isActiveWebReaderDarkPaper()) Color.rgb(20, 20, 22)
+                else Color.WHITE
+            )
             webView.draw(canvas)
             bmp
         }.getOrNull()
@@ -668,10 +942,10 @@ internal object WdeSwipeOcrCollector {
                 val lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000
                 if (lum < minLum) minLum = lum
                 if (lum > maxLum) maxLum = lum
-                if (maxLum - minLum >= 28) return true
+                if (maxLum - minLum >= 18) return true
             }
         }
-        return (maxLum - minLum) >= 28
+        return (maxLum - minLum) >= 18
     }
 
     private fun isDarkBitmap(bitmap: Bitmap): Boolean {

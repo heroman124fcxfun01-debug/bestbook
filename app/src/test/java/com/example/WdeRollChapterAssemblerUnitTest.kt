@@ -205,4 +205,34 @@ class WdeRollChapterAssemblerUnitTest {
         assertFalse(guard.isTransitioningToNextChapter)
         assertTrue(guard.tryAcquireTransition(6, sentences))
     }
+
+    @Test
+    fun bottomNextChapterLinkOnStep0_doesNotWipeBodyAboveIt() {
+        val viewportW = 1080f
+        val viewportH = 2200f
+
+        // Trang cuộn dở hoặc trang ngắn không có tiêu đề ở đỉnh, chỉ có link "Chương 13: Hồi kết" ở đáy trang
+        val step = WdeRollCaptureStep(
+            scrollY = 480,
+            viewportWidth = viewportW,
+            viewportHeight = viewportH,
+            blocks = listOf(
+                WdeOcrBlock("Đoạn văn thứ nhất kể về hành trình vượt núi dài đằng đẵng.", WdeOcrRect(60f, 180f, 1000f, 226f)),
+                WdeOcrBlock("Đoạn văn thứ hai mô tả cơn bão bất ngờ ập xuống giữa đêm khuya.", WdeOcrRect(60f, 260f, 1000f, 306f)),
+                WdeOcrBlock("Đoạn văn thứ ba kể lúc nhân vật tìm thấy hang đá trú ẩn.", WdeOcrRect(60f, 340f, 1000f, 386f)),
+                WdeOcrBlock("Đoạn văn thứ tư khép lại chương hiện tại trong sự tĩnh lặng.", WdeOcrRect(60f, 420f, 1000f, 466f)),
+                // Link chương kế ở dưới đáy viewport (> 65% chiều cao)
+                WdeOcrBlock("Chương 13: Hồi kết", WdeOcrRect(320f, 1680f, 760f, 1730f)),
+                WdeOcrBlock("Chương sau", WdeOcrRect(640f, 1860f, 980f, 1910f))
+            )
+        )
+
+        val assembled = WdeRollChapterAssembler.assembleChapter(listOf(step))
+        val joined = assembled.sentences.joinToString("\n") { it.text }
+        assertTrue("Phải giữ nguyên toàn bộ thân bài phía trên", assembled.sentences.size >= 4)
+        assertTrue(joined.contains("Đoạn văn thứ nhất"))
+        assertTrue(joined.contains("Đoạn văn thứ tư"))
+        assertFalse(joined.contains("Chương sau"))
+        assertNotNull(assembled.nextButtonTarget)
+    }
 }

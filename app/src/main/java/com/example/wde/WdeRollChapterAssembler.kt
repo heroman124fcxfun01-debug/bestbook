@@ -275,7 +275,21 @@ object WdeRollChapterAssembler {
             // PHẦN TRÊN: CHỈ XÉT Ở NHỊP CHỤP ĐẦU TIÊN (stepIndex == 0)
             // =================================================================
             if (stepIndex == 0) {
-                val anchorIdx = working.indexOfFirst { CHAPTER_ANCHOR_REGEX.matches(it.text) }
+                val maxTopAnchorY = if (step.viewportHeight > 0f) step.viewportHeight * 0.65f else Float.MAX_VALUE
+                val candidateAnchorIdx = working.indexOfFirst { blk ->
+                    CHAPTER_ANCHOR_REGEX.matches(blk.text) &&
+                        !isExplicitBottomNavPhrase(blk.text) &&
+                        blk.rect.top <= maxTopAnchorY
+                }
+                val anchorIdx = if (candidateAnchorIdx >= 0) {
+                    val anchorBlk = working[candidateAnchorIdx]
+                    val linesAbove = working.count { it.rect.bottom <= anchorBlk.rect.top + 0.5f && it.text.length >= 18 }
+                    val linesBelow = working.count { it.rect.top >= anchorBlk.rect.bottom - 0.5f && !isExplicitBottomNavPhrase(it.text) }
+                    // Tránh trường hợp trang ngắn có link "Chương N+1" ở đáy bị nhận nhầm làm tiêu đề đầu chương và xóa sạch thân bài phía trên
+                    if (steps.size == 1 && linesAbove >= 3 && linesBelow == 0) -1 else candidateAnchorIdx
+                } else {
+                    -1
+                }
                 if (anchorIdx >= 0) {
                     val anchorBlock = working[anchorIdx]
                     val anchorTop = anchorBlock.rect.top
@@ -372,7 +386,26 @@ object WdeRollChapterAssembler {
         // =====================================================================
         // TÁCH THÀNH TỪNG CÂU CÓ INDEX (0..total-1) VÀ sourceScrollY
         // =====================================================================
-        val sentences = splitTrackedLinesToSentences(mergedLines)
+        var sentences = splitTrackedLinesToSentences(mergedLines)
+
+        // Chốt an toàn: nếu quá trình lọc bố cục vô tình làm rỗng hoàn toàn dù các nhịp chụp có chữ thật,
+        // khôi phục các dòng văn bản (chỉ loại cụm điều hướng đáy) để hộp thoại OCR & TTS không bao giờ trắng trơn.
+        if (sentences.isEmpty()) {
+            val rescuedPerStep = steps.mapNotNull { st ->
+                val kept = st.blocks
+                    .mapNotNull { blk ->
+                        val c = cleanOcrLineText(blk.text)
+                        if (c.isEmpty() || isExplicitBottomNavPhrase(c)) null else blk.copy(text = c)
+                    }
+                    .sortedWith(compareBy<WdeOcrBlock> { it.rect.top }.thenBy { it.rect.left })
+                    .map { TrackedLine(text = it.text, sourceScrollY = st.scrollY, isChapterTitle = false) }
+                kept.takeIf { it.isNotEmpty() }
+            }
+            if (rescuedPerStep.isNotEmpty()) {
+                sentences = splitTrackedLinesToSentences(mergeOverlappingSteps(rescuedPerStep))
+            }
+        }
+
         val resolvedTitle = detectedChapterTitle.ifBlank { fallbackTitle.trim() }
         val resolvedKey = detectedChapterKey.ifBlank { buildChapterKey(resolvedTitle) }
         val headFingerprint = buildHeadFingerprint(

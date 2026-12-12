@@ -425,11 +425,33 @@ object WdeEpubBuilder {
         return (ups + rest).joinToString("/")
     }
 
-    private fun buildChapterXhtml(
+    fun buildChapterXhtml(
+        chapter: ChapterScanResult,
+        stylesheetHref: String = "style.css"
+    ): String {
+        val cleanParagraphs = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
+            paragraphs = chapter.paragraphs,
+            chapterTitle = chapter.chapterTitle,
+            chapterKey = chapter.chapterKey
+        )
+        return buildChapterXhtml(
+            title = chapter.chapterTitle,
+            paragraphs = cleanParagraphs,
+            stylesheetHref = stylesheetHref
+        )
+    }
+
+    fun buildChapterXhtml(
         title: String,
         paragraphs: List<String>,
         stylesheetHref: String = "style.css"
     ): String {
+        val cleanTitle = title.trim()
+        val dedupedParagraphs = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
+            paragraphs = paragraphs,
+            chapterTitle = cleanTitle,
+            chapterKey = WdeEpubChapterScanFilter.buildChapterKey(cleanTitle)
+        )
         val sb = StringBuilder(2048)
         sb.append(
             """<?xml version="1.0" encoding="utf-8"?>
@@ -437,14 +459,14 @@ object WdeEpubBuilder {
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="vi" lang="vi">
 <head>
   <meta charset="utf-8"/>
-  <title>${escapeXml(title)}</title>
+  <title>${escapeXml(cleanTitle)}</title>
   <link rel="stylesheet" type="text/css" href="${escapeXml(stylesheetHref)}"/>
 </head>
 <body>
-  <h1 class="chapter-heading">${escapeXml(title)}</h1>
+  <h1>${escapeXml(cleanTitle)}</h1>
 """
         )
-        for (para in paragraphs) {
+        for (para in dedupedParagraphs) {
             if (para.isNotBlank()) {
                 sb.append("  <p>").append(escapeXml(para)).append("</p>\n")
             }
@@ -458,7 +480,7 @@ object WdeEpubBuilder {
   line-height: 1.65;
   margin: 1em;
 }
-h1.chapter-heading {
+h1, h1.chapter-heading {
   font-size: 1.35em;
   font-weight: bold;
   text-align: center;

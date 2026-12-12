@@ -130,7 +130,9 @@ data class WdeLiveReaderState(
     /** Người dùng đã tự kéo WebView -> tạm ngừng tự cuộn theo TTS và hiện nút "Về đoạn đang nghe". */
     val isUserManuallyScrolled: Boolean = false,
     /** Đã đọc xong câu cuối chương N và đang chờ tối đa 6s để chương N+1 tải xong. */
-    val isWaitingNextChapter: Boolean = false
+    val isWaitingNextChapter: Boolean = false,
+    /** Người dùng đã bấm "Nghe ẩn" để nhảy ra giao diện chính của ứng dụng trong lúc TTS vẫn đọc nền. */
+    val isHiddenBackgroundListening: Boolean = false
 ) {
     val isAppendCollectActive: Boolean
         get() = !appendTargetBookId.isNullOrBlank()
@@ -362,6 +364,33 @@ object WdeLiveReaderEngine {
      */
     fun cancelChapterScan() {
         stopSpeaking()
+    }
+
+    /**
+     * Nút "Nghe ẩn" bên cạnh nút OCR lúc đang nghe:
+     * Đánh dấu phiên nghe đang thu nhỏ ra nền để khi thoát màn hình trình duyệt WDE về giao diện ứng dụng,
+     * `WdeBrowserScreen` KHÔNG tắt giọng đọc TTS và giữ WebView tiếp tục chuyển chương ngầm.
+     */
+    fun enterHiddenBackgroundListening() {
+        val cur = _state.value
+        if (!cur.isSpeaking) return
+        _state.update {
+            it.copy(
+                isHiddenBackgroundListening = true,
+                isOcrDialogVisible = false,
+                areControlsVisible = false,
+                isBlackScreenSaver = false
+            )
+        }
+    }
+
+    /**
+     * Gọi khi người dùng quay lại màn hình trình duyệt WDE từ giao diện ứng dụng.
+     */
+    fun returnFromHiddenBackgroundListening() {
+        if (_state.value.isHiddenBackgroundListening) {
+            _state.update { it.copy(isHiddenBackgroundListening = false) }
+        }
     }
 
     /**
@@ -755,6 +784,7 @@ object WdeLiveReaderEngine {
                 scanningStepCount = 0,
                 isUserManuallyScrolled = false,
                 isWaitingNextChapter = false,
+                isHiddenBackgroundListening = false,
                 currentSentenceIndex = -1,
                 totalSentencesInChapter = 0,
                 areControlsVisible = true,
@@ -802,6 +832,8 @@ object WdeLiveReaderEngine {
         stopFlag.set(false)
         pauseFlag.set(false)
         readingJob?.cancel()
+        spokenRollChapterKeys.clear()
+        spokenSwipeChapterKeys.clear()
 
         // Nếu đang bật Gom EPUB hoặc Gom tiếp mà bộ đệm chưa khởi tạo -> chuẩn bị phiên gom ngay
         val curState = _state.value
@@ -823,6 +855,7 @@ object WdeLiveReaderEngine {
                 isSpeaking = true,
                 isPaused = false,
                 isOcrBusy = true,
+                isHiddenBackgroundListening = false,
                 currentReadingPageNumber = 1,
                 bufferedPageNumber = 0,
                 currentSubtitle = "",
@@ -2514,6 +2547,25 @@ object WdeLiveReaderEngine {
         return result
     }
 
+    private fun buildDirectFallbackSpeechPhrases(chapterLines: List<String>): List<SpeechPhrase> {
+        val out = ArrayList<SpeechPhrase>(chapterLines.size)
+        chapterLines.forEachIndexed { idx, raw ->
+            val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+            if (cleaned.isNotEmpty()) {
+                out.add(
+                    SpeechPhrase(
+                        dialogLineIndex = idx,
+                        displayText = cleaned,
+                        ttsInputText = cleaned,
+                        pauseTier = PhrasePauseTier.SENTENCE_END,
+                        startCharInLine = 0
+                    )
+                )
+            }
+        }
+        return out
+    }
+
     private fun createPersistentVieNeuTrack(): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
             VIENEU_SAMPLE_RATE,
@@ -2993,6 +3045,13 @@ object WdeLiveReaderEngine {
                 lastHandledSentenceIdx = -1
                 lastAutoRollScrolledY = Int.MIN_VALUE
 
+                // Cập nhật sẵn URL hiện tại trước khi quét để tránh race với onExternalUrlOrPageNavigation khi kết thúc quét
+                val initialUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
+                if (initialUrl.isNotBlank()) {
+                    activeRollChapterUrl = initialUrl
+                }
+                var usedDomFallbackForChapter = false
+
                 val chapter: WdeAssembledRollChapter? = if (prefetchedChapter != null) {
                     val ready = prefetchedChapter
                     prefetchedChapter = null
@@ -3016,6 +3075,16 @@ object WdeLiveReaderEngine {
                                     statusMessage = if (scanning) "Đang quét chương…" else it.statusMessage
                                 )
                             }
+                        },
+                        onLiveBlocksPreview = { previewLines, usedDom ->
+                            if (usedDom) usedDomFallbackForChapter = true
+                            _state.update {
+                                it.copy(
+                                    ocrDialogLines = previewLines,
+                                    ocrDialogPageNumber = currentChapterNumber,
+                                    ocrDialogSourceLabel = if (usedDom) "OCR + DOM cuộn trọn chương" else "OCR cuộn trọn chương"
+                                )
+                            }
                         }
                     )
                 }
@@ -3030,6 +3099,7 @@ object WdeLiveReaderEngine {
                             isOcrBusy = false,
                             isScanningChapter = false,
                             isWaitingNextChapter = false,
+                            isHiddenBackgroundListening = false,
                             areControlsVisible = true,
                             currentSubtitle = "",
                             statusMessage = "Không quét được nội dung chương trên màn hình này."
@@ -3046,21 +3116,44 @@ object WdeLiveReaderEngine {
 
                 val chapterLines = chapter.sentences.map { it.text }
                 val chapterTitleDisplay = chapter.chapterTitle.ifBlank { "Chương $currentChapterNumber" }
+                val epubCleanParagraphs = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
+                    paragraphs = chapterLines,
+                    chapterTitle = chapterTitleDisplay,
+                    chapterKey = chapter.chapterKey
+                )
 
                 val capturedForCollection = WdeCapturedPageContent(
-                    rawText = chapterLines.joinToString("\n"),
-                    paragraphs = chapterLines,
+                    rawText = epubCleanParagraphs.joinToString("\n"),
+                    paragraphs = epubCleanParagraphs,
                     pageUrl = currentUrl,
                     bookTitle = WdeScraperEngine.state.value.bookTitle.ifBlank { chapterTitleDisplay },
                     chapterTitle = chapterTitleDisplay,
                     detectedHeadings = listOfNotNull(chapter.chapterTitle.takeIf { it.isNotBlank() }),
-                    usedOcr = true
+                    usedOcr = !usedDomFallbackForChapter
                 )
                 lastActiveCapturedPage = capturedForCollection
                 recordPageIfCollecting(appCtx, capturedForCollection)
 
                 val phrases = planDialogLinesToSpeechPhrases(appCtx, chapterLines)
-                if (phrases.isEmpty()) break
+                    .ifEmpty { buildDirectFallbackSpeechPhrases(chapterLines) }
+                if (phrases.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isSpeaking = false,
+                            isPaused = false,
+                            isOcrBusy = false,
+                            isScanningChapter = false,
+                            isWaitingNextChapter = false,
+                            isHiddenBackgroundListening = false,
+                            areControlsVisible = true,
+                            ocrDialogLines = chapterLines,
+                            currentSubtitle = "",
+                            statusMessage = "Không tìm thấy câu hợp lệ để đọc trên trang này."
+                        )
+                    }
+                    ambientEngine.stop()
+                    break
+                }
 
                 // Gỡ tấm chắn chạm ngay và đưa chương N vào hàng đợi TTS
                 _state.update {
@@ -3077,7 +3170,11 @@ object WdeLiveReaderEngine {
                         ocrDialogLines = chapterLines,
                         ocrDialogPageNumber = currentChapterNumber,
                         ocrDialogActiveLineIndex = 0,
-                        ocrDialogSourceLabel = "OCR cuộn trọn chương",
+                        ocrDialogSourceLabel = if (usedDomFallbackForChapter) {
+                            "OCR + DOM cuộn trọn chương"
+                        } else {
+                            "OCR cuộn trọn chương"
+                        },
                         statusMessage = "$chapterTitleDisplay • 1/${chapter.sentences.size}"
                     )
                 }
@@ -3456,6 +3553,12 @@ object WdeLiveReaderEngine {
                 activeNextChapterDeferred = null
                 lastHandledSentenceIdx = -1
 
+                val initialSwipeUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
+                if (initialSwipeUrl.isNotBlank()) {
+                    activeSwipeChapterUrl = initialSwipeUrl
+                }
+                var usedDomFallbackForSwipe = false
+
                 val gathered: WdeSwipeOcrCollector.GatheredSwipeChapterResult? = if (prefetchedResult != null) {
                     val ready = prefetchedResult
                     prefetchedResult = null
@@ -3482,6 +3585,16 @@ object WdeLiveReaderEngine {
                                     statusMessage = if (scanning) "Đang quét chương…" else it.statusMessage
                                 )
                             }
+                        },
+                        onLiveBlocksPreview = { previewLines, usedDom ->
+                            if (usedDom) usedDomFallbackForSwipe = true
+                            _state.update {
+                                it.copy(
+                                    ocrDialogLines = previewLines,
+                                    ocrDialogPageNumber = currentChapterNumber,
+                                    ocrDialogSourceLabel = if (usedDom) "OCR + DOM vuốt ngang trọn chương" else "OCR vuốt ngang trọn chương"
+                                )
+                            }
                         }
                     )
                 }
@@ -3497,6 +3610,7 @@ object WdeLiveReaderEngine {
                             isOcrBusy = false,
                             isScanningChapter = false,
                             isWaitingNextChapter = false,
+                            isHiddenBackgroundListening = false,
                             areControlsVisible = true,
                             currentSubtitle = "",
                             statusMessage = "Không quét được nội dung chương trên màn hình này."
@@ -3515,21 +3629,44 @@ object WdeLiveReaderEngine {
 
                 val chapterLines = chapter.sentences.map { it.text }
                 val chapterTitleDisplay = chapter.chapterTitle.ifBlank { "Chương $currentChapterNumber" }
+                val epubCleanParagraphs = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
+                    paragraphs = chapterLines,
+                    chapterTitle = chapterTitleDisplay,
+                    chapterKey = chapter.chapterKey
+                )
 
                 val capturedForCollection = WdeCapturedPageContent(
-                    rawText = chapterLines.joinToString("\n"),
-                    paragraphs = chapterLines,
+                    rawText = epubCleanParagraphs.joinToString("\n"),
+                    paragraphs = epubCleanParagraphs,
                     pageUrl = currentUrl,
                     bookTitle = WdeScraperEngine.state.value.bookTitle.ifBlank { chapterTitleDisplay },
                     chapterTitle = chapterTitleDisplay,
                     detectedHeadings = listOfNotNull(chapter.chapterTitle.takeIf { it.isNotBlank() }),
-                    usedOcr = true
+                    usedOcr = !usedDomFallbackForSwipe
                 )
                 lastActiveCapturedPage = capturedForCollection
                 recordPageIfCollecting(appCtx, capturedForCollection)
 
                 val phrases = planDialogLinesToSpeechPhrases(appCtx, chapterLines)
-                if (phrases.isEmpty()) break
+                    .ifEmpty { buildDirectFallbackSpeechPhrases(chapterLines) }
+                if (phrases.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isSpeaking = false,
+                            isPaused = false,
+                            isOcrBusy = false,
+                            isScanningChapter = false,
+                            isWaitingNextChapter = false,
+                            isHiddenBackgroundListening = false,
+                            areControlsVisible = true,
+                            ocrDialogLines = chapterLines,
+                            currentSubtitle = "",
+                            statusMessage = "Không tìm thấy câu hợp lệ để đọc trên trang này."
+                        )
+                    }
+                    ambientEngine.stop()
+                    break
+                }
 
                 // Gỡ tấm chắn chạm ngay và đưa chương N vào hàng đợi TTS
                 _state.update {
@@ -3546,7 +3683,11 @@ object WdeLiveReaderEngine {
                         ocrDialogLines = chapterLines,
                         ocrDialogPageNumber = currentChapterNumber,
                         ocrDialogActiveLineIndex = 0,
-                        ocrDialogSourceLabel = "OCR vuốt ngang trọn chương",
+                        ocrDialogSourceLabel = if (usedDomFallbackForSwipe) {
+                            "OCR + DOM vuốt ngang trọn chương"
+                        } else {
+                            "OCR vuốt ngang trọn chương"
+                        },
                         statusMessage = "$chapterTitleDisplay • 1/${chapter.sentences.size}"
                     )
                 }

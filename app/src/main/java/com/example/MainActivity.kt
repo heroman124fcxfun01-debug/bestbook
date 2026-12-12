@@ -34,8 +34,12 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,7 +52,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,9 +73,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -109,6 +128,8 @@ import com.example.ui.screens.WdeBrowserScreen
 import com.example.ui.screens.WdeSaveBookDialog
 import com.example.ui.screens.WdeScreen
 import com.example.ui.theme.EpubCleanAITheme
+import com.example.ui.theme.IosGreen
+import com.example.ui.theme.IosRed
 import com.example.wde.WdeNavigationEvent
 import com.example.wde.WdeScrapePhase
 import com.example.wde.WdeScraperEngine
@@ -305,6 +326,7 @@ private fun EpubCleanNavHost(
     val vieNeuVoices by libraryViewModel.vieNeuVoices.collectAsStateWithLifecycle()
     val vieNeuCloneState by libraryViewModel.vieNeuCloneState.collectAsStateWithLifecycle()
     val wdeState by WdeScraperEngine.state.collectAsStateWithLifecycle()
+    val wdeLiveReaderState by com.example.wde.WdeLiveReaderEngine.state.collectAsStateWithLifecycle()
     val cloudSyncState by cloudSyncViewModel.uiState.collectAsStateWithLifecycle()
 
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
@@ -1917,6 +1939,121 @@ private fun EpubCleanNavHost(
                     }
                 }
             )
+        }
+
+        // Thanh nổi "Đang nghe ẩn Web" khi người dùng bấm nút Nghe ẩn nhảy ra giao diện chính của ứng dụng
+        val showWdeLiveBackgroundBanner = currentRoute != ROUTE_WDE_BROWSER &&
+            currentRoute != ROUTE_BOOK_READER &&
+            wdeLiveReaderState.isSpeaking
+        AnimatedVisibility(
+            visible = showWdeLiveBackgroundBanner,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .widthIn(max = 560.dp)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = when {
+                        showWdeFloatingBanner && (currentRoute == ROUTE_HOME || hasAudioVinylVisible) -> 152.dp
+                        showWdeFloatingBanner -> 82.dp
+                        currentRoute == ROUTE_HOME || hasAudioVinylVisible -> 82.dp
+                        else -> 12.dp
+                    }
+                )
+        ) {
+            val chapLabel = wdeLiveReaderState.currentChapterTitle.ifBlank {
+                "Trang ${wdeLiveReaderState.currentReadingPageNumber.coerceAtLeast(1)}"
+            }
+            val progressSuffix = if (wdeLiveReaderState.totalSentencesInChapter > 0 && wdeLiveReaderState.currentSentenceIndex >= 0) {
+                " • ${(wdeLiveReaderState.currentSentenceIndex + 1).coerceIn(1, wdeLiveReaderState.totalSentencesInChapter)}/${wdeLiveReaderState.totalSentencesInChapter}"
+            } else {
+                ""
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xF2151922))
+                    .border(1.3.dp, IosGreen.copy(alpha = 0.72f), RoundedCornerShape(20.dp))
+                    .clickable {
+                        navController.navigate(ROUTE_WDE_BROWSER) {
+                            launchSingleTop = true
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("global_wde_hidden_listening_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(IosGreen.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = "Đang nghe ẩn Web",
+                        tint = Color(0xFF7CF5A4),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Nghe ẩn Web • $chapLabel$progressSuffix",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = wdeLiveReaderState.currentSubtitle.ifBlank {
+                            "Chạm để quay lại trình duyệt Web"
+                        },
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFB7C4D6),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable { com.example.wde.WdeLiveReaderEngine.togglePlayPauseSpeaking(context) }
+                        .testTag("global_wde_hidden_play_pause_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (wdeLiveReaderState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = if (wdeLiveReaderState.isPaused) "Tiếp tục nghe ẩn" else "Tạm dừng nghe ẩn",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(IosRed.copy(alpha = 0.24f))
+                        .clickable { com.example.wde.WdeLiveReaderEngine.stopSpeaking() }
+                        .testTag("global_wde_hidden_stop_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dừng nghe ẩn Web",
+                        tint = Color(0xFFFF8E8E),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
         }
 
         // Global Save Book Dialog when a background new-book scrape finishes outside WdeBrowserScreen & BookReaderScreen

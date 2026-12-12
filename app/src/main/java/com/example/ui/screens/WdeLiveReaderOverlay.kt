@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
@@ -113,6 +114,7 @@ fun WdeLiveReaderOverlay(
     onRescanCurrentPageOcr: () -> Unit = {},
     onCancelChapterScan: () -> Unit = {},
     onReturnToListeningPosition: () -> Unit = {},
+    onHideToAppHome: () -> Unit = {},
     isImmersiveTopEdge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -240,6 +242,16 @@ fun WdeLiveReaderOverlay(
                         testTagName = "wde_live_reader_ocr_dialog_button",
                         onClick = onToggleOcrDialogVisible
                     )
+                    if (liveState.isSpeaking) {
+                        LiveReaderMiniIconButton(
+                            icon = Icons.Rounded.Home,
+                            contentDescription = "Nghe ẩn ngoài giao diện ứng dụng",
+                            tint = IosBlue,
+                            bgColor = IosBlue.copy(alpha = 0.16f),
+                            testTagName = "wde_live_reader_controls_hidden_listen_button",
+                            onClick = onHideToAppHome
+                        )
+                    }
                     LiveReaderMiniIconButton(
                         icon = Icons.Rounded.FormatSize,
                         contentDescription = "Cài đặt nền giấy & phông chữ",
@@ -607,8 +619,8 @@ fun WdeLiveReaderOverlay(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .then(if (isImmersiveTopEdge) Modifier.statusBarsPadding() else Modifier)
-                .padding(top = 6.dp, start = 12.dp, end = 12.dp)
-                .widthIn(max = 420.dp)
+                .padding(top = 6.dp, start = 10.dp, end = 10.dp)
+                .widthIn(max = 460.dp)
         ) {
             val pillShadow = if (isDarkSurface) Color(0x99000000) else Color(0x381A1B1E)
             val collectSuffix = if (liveState.isCollectingEpub && liveState.collectedPageCount > 0) {
@@ -632,7 +644,7 @@ fun WdeLiveReaderOverlay(
                     .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
                     .testTag("wde_live_reader_discreet_listening_banner"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -658,7 +670,7 @@ fun WdeLiveReaderOverlay(
                 }
                 Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
-                        text = "Đang nghe ẩn • Trang ${liveState.currentReadingPageNumber.coerceAtLeast(1)}$voiceSuffix$collectSuffix",
+                        text = "Đang nghe • Trang ${liveState.currentReadingPageNumber.coerceAtLeast(1)}$voiceSuffix$collectSuffix",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
@@ -667,9 +679,9 @@ fun WdeLiveReaderOverlay(
                     )
                     Text(
                         text = if (liveState.ocrDialogLines.isNotEmpty()) {
-                            "Hộp OCR ẩn: ${liveState.ocrDialogLines.size} dòng • Chạm để dừng"
+                            "Hộp OCR: ${liveState.ocrDialogLines.size} dòng • Chạm để dừng"
                         } else {
-                            "Chạm vào thông báo này để dừng & thoát nghe"
+                            "Chạm để dừng & thoát nghe"
                         },
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -680,6 +692,7 @@ fun WdeLiveReaderOverlay(
                 }
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 32.dp)
                         .clip(RoundedCornerShape(50))
                         .background(
                             if (liveState.isOcrDialogVisible) IosGreen.copy(alpha = 0.34f)
@@ -703,17 +716,45 @@ fun WdeLiveReaderOverlay(
                         maxLines = 1
                     )
                 }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(IosBlue.copy(alpha = 0.30f))
+                        .border(0.9.dp, IosBlue.copy(alpha = 0.85f), RoundedCornerShape(50))
+                        .clickable(onClick = onHideToAppHome)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("wde_live_reader_banner_hidden_listen_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = "Nghe ẩn ngoài giao diện ứng dụng",
+                        tint = Color(0xFF93C5FD),
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Nghe ẩn",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(26.dp)
                         .clip(CircleShape)
                         .background(IosRed.copy(alpha = 0.26f))
-                        .border(0.8.dp, IosRed.copy(alpha = 0.65f), CircleShape),
+                        .border(0.8.dp, IosRed.copy(alpha = 0.65f), CircleShape)
+                        .clickable(onClick = onStopSpeaking)
+                        .testTag("wde_live_reader_banner_stop_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Thoát chế độ nghe ẩn",
+                        contentDescription = "Dừng và thoát nghe",
                         tint = Color(0xFFFF8E8E),
                         modifier = Modifier.size(14.dp)
                     )

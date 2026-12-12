@@ -415,11 +415,16 @@ fun WdeBrowserScreen(
         val frame = hostContainer ?: return@LaunchedEffect
         WdeScraperEngine.attachWebView(context, frame)
     }
+    LaunchedEffect(Unit) {
+        WdeLiveReaderEngine.returnFromHiddenBackgroundListening()
+    }
     DisposableEffect(Unit) {
         onDispose {
             WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
             WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
-            WdeLiveReaderEngine.exitLiveReader()
+            if (!WdeLiveReaderEngine.state.value.isHiddenBackgroundListening) {
+                WdeLiveReaderEngine.exitLiveReader()
+            }
             hostContainer?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
         }
     }
@@ -1609,6 +1614,12 @@ fun WdeBrowserScreen(
                 onRescanCurrentPageOcr = { WdeLiveReaderEngine.rescanCurrentPageOcr(context) },
                 onCancelChapterScan = { WdeLiveReaderEngine.cancelChapterScan() },
                 onReturnToListeningPosition = { WdeLiveReaderEngine.returnToCurrentListeningPosition() },
+                onHideToAppHome = {
+                    WdeScraperEngine.captureAndSaveCurrentReadingPosition(context)
+                    WdeLiveReaderEngine.persistCurrentAudioPositionNow(context)
+                    WdeLiveReaderEngine.enterHiddenBackgroundListening()
+                    onMinimizeToBackground()
+                },
                 isImmersiveTopEdge = isImmersiveWebReader
             )
 

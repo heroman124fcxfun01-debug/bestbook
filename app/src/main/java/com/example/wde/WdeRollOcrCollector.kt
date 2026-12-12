@@ -58,8 +58,57 @@ internal object WdeRollOcrCollector {
         val viewportWidth: Float,
         val viewportHeight: Float,
         val blocks: List<WdeOcrBlock>,
-        val visualGrid: IntArray
+        val visualGrid: IntArray?,
+        val usedDomFallback: Boolean
     )
+
+    data class GatheredRollEpubResult(
+        val scanResult: ChapterScanResult,
+        val pageUrl: String,
+        val bookTitle: String,
+        val usedDomFallback: Boolean
+    )
+
+    private data class RawRollStepsCapture(
+        val steps: List<WdeRollCaptureStep>,
+        val pageUrl: String,
+        val cleanFallbackTitle: String,
+        val anyDomFallbackUsed: Boolean
+    )
+
+    /**
+     * Quét trọn chương hiện tại cho bộ gom EPUB (chế độ A: cuộn xuống tìm nút chương sau),
+     * lọc sạch phần trên/dưới bằng `WdeEpubChapterScanFilter` và giữ nguyên `NextChapterTrigger`.
+     */
+    suspend fun gatherChapterForEpub(
+        webView: WebView,
+        resolveActivity: (WebView) -> Activity?,
+        isCancelled: () -> Boolean,
+        onMarkProgrammaticScroll: () -> Unit = {},
+        onCapturingScreenshotChanged: (Boolean) -> Unit = {},
+        onScanningChanged: (scanning: Boolean, stepCount: Int) -> Unit = { _, _ -> }
+    ): GatheredRollEpubResult? {
+        val raw = collectRollStepsInternal(
+            webView = webView,
+            resolveActivity = resolveActivity,
+            isCancelled = isCancelled,
+            onMarkProgrammaticScroll = onMarkProgrammaticScroll,
+            onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+            onScanningChanged = onScanningChanged,
+            onLiveBlocksPreview = null
+        ) ?: return null
+
+        val scanResult = WdeEpubChapterScanFilter.filterRollChapter(
+            steps = raw.steps,
+            fallbackTitle = raw.cleanFallbackTitle
+        )
+        return GatheredRollEpubResult(
+            scanResult = scanResult,
+            pageUrl = raw.pageUrl,
+            bookTitle = raw.cleanFallbackTitle,
+            usedDomFallback = raw.anyDomFallbackUsed
+        )
+    }
 
     /**
      * Quét trọn chương hiện tại trên WebView (từ vị trí đang đứng hoặc đầu chương xuống tới đáy).
@@ -72,13 +121,47 @@ internal object WdeRollOcrCollector {
         isCancelled: () -> Boolean,
         onMarkProgrammaticScroll: () -> Unit,
         onCapturingScreenshotChanged: (Boolean) -> Unit,
-        onScanningChanged: (scanning: Boolean, stepCount: Int) -> Unit
+        onScanningChanged: (scanning: Boolean, stepCount: Int) -> Unit,
+        onLiveBlocksPreview: ((List<String>, Boolean) -> Unit)? = null
     ): WdeAssembledRollChapter? {
+        val raw = collectRollStepsInternal(
+            webView = webView,
+            resolveActivity = resolveActivity,
+            isCancelled = isCancelled,
+            onMarkProgrammaticScroll = onMarkProgrammaticScroll,
+            onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+            onScanningChanged = onScanningChanged,
+            onLiveBlocksPreview = onLiveBlocksPreview
+        ) ?: return null
+
+        val assembled = WdeRollChapterAssembler.assembleChapter(
+            steps = raw.steps,
+            spokenChapterKeys = spokenChapterKeys,
+            fallbackTitle = raw.cleanFallbackTitle
+        )
+        Log.d(
+            TAG,
+            "Roll gather complete: steps=${raw.steps.size}, totalRawBlocks=${raw.steps.sumOf { it.blocks.size }}, sentences=${assembled.sentences.size}, domFallback=${raw.anyDomFallbackUsed}"
+        )
+        return assembled
+    }
+
+    private suspend fun collectRollStepsInternal(
+        webView: WebView,
+        resolveActivity: (WebView) -> Activity?,
+        isCancelled: () -> Boolean,
+        onMarkProgrammaticScroll: () -> Unit,
+        onCapturingScreenshotChanged: (Boolean) -> Unit,
+        onScanningChanged: (scanning: Boolean, stepCount: Int) -> Unit,
+        onLiveBlocksPreview: ((List<String>, Boolean) -> Unit)?
+    ): RawRollStepsCapture? {
         onScanningChanged(true, 0)
         try {
             val steps = ArrayList<WdeRollCaptureStep>(12)
             var prevVisualGrid: IntArray? = null
+            var prevBlocks: List<WdeOcrBlock>? = null
             var bottomConfirmAttempted = false
+            var anyDomFallbackUsed = false
 
             for (stepIdx in 0 until MAX_ROLL_STEPS) {
                 if (isCancelled() || !coroutineContext.isActive) return null
@@ -86,13 +169,20 @@ internal object WdeRollOcrCollector {
                 val snapshot = captureViewportFrame(
                     webView = webView,
                     resolveActivity = resolveActivity,
-                    onCapturingScreenshotChanged = onCapturingScreenshotChanged
+                    onCapturingScreenshotChanged = onCapturingScreenshotChanged,
+                    retryMlKitIfEmpty = (stepIdx == 0)
                 ) ?: break
 
                 if (isCancelled() || !coroutineContext.isActive) return null
+                if (snapshot.usedDomFallback) anyDomFallbackUsed = true
 
-                val visualUnchanged = prevVisualGrid != null &&
-                    isReadingAreaVisuallyStatic(prevVisualGrid, snapshot.visualGrid)
+                val visualUnchanged = when {
+                    prevVisualGrid != null && snapshot.visualGrid != null ->
+                        isReadingAreaVisuallyStatic(prevVisualGrid, snapshot.visualGrid)
+                    prevBlocks != null ->
+                        WdeDomOcrBlockExtractor.isBlockListStatic(prevBlocks, snapshot.blocks)
+                    else -> false
+                }
 
                 if (stepIdx == 0 || !visualUnchanged) {
                     steps.add(
@@ -104,8 +194,21 @@ internal object WdeRollOcrCollector {
                         )
                     )
                     prevVisualGrid = snapshot.visualGrid
+                    prevBlocks = snapshot.blocks
                     bottomConfirmAttempted = false
                     onScanningChanged(true, steps.size)
+                    if (onLiveBlocksPreview != null && snapshot.blocks.isNotEmpty()) {
+                        val preview = steps.asSequence()
+                            .flatMap { it.blocks.asSequence() }
+                            .map { it.text.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                            .take(60)
+                            .toList()
+                        if (preview.isNotEmpty()) {
+                            onLiveBlocksPreview(preview, anyDomFallbackUsed)
+                        }
+                    }
                 } else {
                     // Ảnh vùng đọc đã đứng im ở đáy -> thử cuộn thêm 1 nhịp xác nhận trước khi dừng hẳn
                     if (bottomConfirmAttempted) {
@@ -122,21 +225,36 @@ internal object WdeRollOcrCollector {
                 onMarkProgrammaticScroll()
                 val beforeY = snapshot.scrollY
                 val afterMetrics = WdePageTurnController.scrollVerticalDownWithOverlap(webView, STEP_SCROLL_FRACTION)
-                delay(if (afterMetrics.scrollY == beforeY) CONFIRM_BOTTOM_SETTLE_MS else SCROLL_SETTLE_MS)
+                val scrollDidNotMove = abs(afterMetrics.scrollY - beforeY) <= 2
+                delay(if (scrollDidNotMove) CONFIRM_BOTTOM_SETTLE_MS else SCROLL_SETTLE_MS)
             }
 
             if (isCancelled() || !coroutineContext.isActive || steps.isEmpty()) return null
 
-            val pageTitleFallback = withContext(Dispatchers.Main) { webView.title.orEmpty() }
-            val host = withContext(Dispatchers.Main) {
-                runCatching { android.net.Uri.parse(webView.url.orEmpty()).host.orEmpty() }.getOrDefault("")
+            // Chốt dự phòng cuối: nếu tất cả nhịp chụp đều trống block, thử trích DOM viewport 1 lần nữa
+            if (steps.all { it.blocks.isEmpty() }) {
+                val lastStep = steps.last()
+                val emergencyBlocks = WdeDomOcrBlockExtractor.extractVisibleViewportBlocks(
+                    webView = webView,
+                    viewportWidthPx = lastStep.viewportWidth,
+                    viewportHeightPx = lastStep.viewportHeight
+                )
+                if (emergencyBlocks.isNotEmpty()) {
+                    anyDomFallbackUsed = true
+                    steps[steps.lastIndex] = lastStep.copy(blocks = emergencyBlocks)
+                }
             }
+
+            val pageUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
+            val pageTitleFallback = withContext(Dispatchers.Main) { webView.title.orEmpty() }
+            val host = runCatching { android.net.Uri.parse(pageUrl).host.orEmpty() }.getOrDefault("")
             val cleanFallback = WdeContentCleaner.cleanBookTitle(pageTitleFallback, host)
 
-            return WdeRollChapterAssembler.assembleChapter(
+            return RawRollStepsCapture(
                 steps = steps,
-                spokenChapterKeys = spokenChapterKeys,
-                fallbackTitle = cleanFallback
+                pageUrl = pageUrl,
+                cleanFallbackTitle = cleanFallback,
+                anyDomFallbackUsed = anyDomFallbackUsed
             )
         } finally {
             onCapturingScreenshotChanged(false)
@@ -274,19 +392,76 @@ internal object WdeRollOcrCollector {
     private suspend fun captureViewportFrame(
         webView: WebView,
         resolveActivity: (WebView) -> Activity?,
-        onCapturingScreenshotChanged: (Boolean) -> Unit
+        onCapturingScreenshotChanged: (Boolean) -> Unit,
+        retryMlKitIfEmpty: Boolean = false
     ): FrameSnapshot? {
         val metrics = WdePageTurnController.readVerticalScrollMetrics(webView)
-        val rawBmp = captureFullWebViewBitmap(
-            webView = webView,
-            resolveActivity = resolveActivity,
-            onCapturingScreenshotChanged = onCapturingScreenshotChanged
-        ) ?: return null
+        val isAttached = withContext(Dispatchers.Main) { webView.isAttachedToWindow && webView.width >= 64 && webView.height >= 64 }
+        val fallbackVpW = withContext(Dispatchers.Main) { webView.width.coerceAtLeast(360).toFloat() }
+        val fallbackVpH = withContext(Dispatchers.Main) { webView.height.coerceAtLeast(metrics.viewportHeight.coerceAtLeast(640)).toFloat() }
 
-        val rawW = rawBmp.width.toFloat().coerceAtLeast(1f)
-        val rawH = rawBmp.height.toFloat().coerceAtLeast(1f)
-        val visualGrid = sampleReadingAreaLuminanceGrid(rawBmp)
+        val rawBmp = if (isAttached) {
+            captureFullWebViewBitmap(
+                webView = webView,
+                resolveActivity = resolveActivity,
+                onCapturingScreenshotChanged = onCapturingScreenshotChanged
+            )
+        } else {
+            null
+        }
 
+        val rawW = rawBmp?.width?.toFloat()?.coerceAtLeast(1f) ?: fallbackVpW
+        val rawH = rawBmp?.height?.toFloat()?.coerceAtLeast(1f) ?: fallbackVpH
+        val visualGrid = rawBmp?.let { sampleReadingAreaLuminanceGrid(it) }
+
+        var blocks: List<WdeOcrBlock> = emptyList()
+        if (rawBmp != null) {
+            blocks = ocrBitmapToBlocks(rawBmp)
+            if (retryMlKitIfEmpty && blocks.sumOf { it.text.length } < 24) {
+                delay(220L)
+                val retryBmp = captureFullWebViewBitmap(
+                    webView = webView,
+                    resolveActivity = resolveActivity,
+                    onCapturingScreenshotChanged = onCapturingScreenshotChanged
+                )
+                if (retryBmp != null) {
+                    val retryBlocks = ocrBitmapToBlocks(retryBmp)
+                    if (retryBlocks.sumOf { it.text.length } > blocks.sumOf { it.text.length }) {
+                        blocks = retryBlocks
+                    }
+                }
+            }
+        }
+
+        var usedDomFallback = false
+        val ocrCharCount = blocks.sumOf { it.text.length }
+        if (ocrCharCount < 24) {
+            val domBlocks = WdeDomOcrBlockExtractor.extractVisibleViewportBlocks(
+                webView = webView,
+                viewportWidthPx = rawW,
+                viewportHeightPx = rawH
+            )
+            if (domBlocks.sumOf { it.text.length } > ocrCharCount) {
+                blocks = domBlocks
+                usedDomFallback = true
+            }
+        }
+
+        if (rawBmp == null && blocks.isEmpty()) {
+            return null
+        }
+
+        return FrameSnapshot(
+            scrollY = metrics.scrollY,
+            viewportWidth = rawW,
+            viewportHeight = rawH,
+            blocks = blocks,
+            visualGrid = visualGrid,
+            usedDomFallback = usedDomFallback
+        )
+    }
+
+    private suspend fun ocrBitmapToBlocks(rawBmp: Bitmap): List<WdeOcrBlock> {
         val scale = if (rawBmp.width > MAX_OCR_WIDTH_PX) {
             MAX_OCR_WIDTH_PX.toFloat() / rawBmp.width.toFloat()
         } else {
@@ -303,19 +478,11 @@ internal object WdeRollOcrCollector {
             rawBmp.recycle()
         }
 
-        val blocks = try {
+        return try {
             runMlKitOcrBlocks(ocrBmp, inverseScale = if (scale > 0f) 1f / scale else 1f)
         } finally {
             if (!ocrBmp.isRecycled) ocrBmp.recycle()
         }
-
-        return FrameSnapshot(
-            scrollY = metrics.scrollY,
-            viewportWidth = rawW,
-            viewportHeight = rawH,
-            blocks = blocks,
-            visualGrid = visualGrid
-        )
     }
 
     private suspend fun captureFullWebViewBitmap(
@@ -323,18 +490,21 @@ internal object WdeRollOcrCollector {
         resolveActivity: (WebView) -> Activity?,
         onCapturingScreenshotChanged: (Boolean) -> Unit
     ): Bitmap? {
-        onCapturingScreenshotChanged(true)
-        try {
-            delay(65L)
-            val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
-            if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
-                return pixelCopyBmp
+        val blackScreenOn = WdeLiveReaderEngine.state.value.isBlackScreenSaver
+        if (!blackScreenOn) {
+            onCapturingScreenshotChanged(true)
+            try {
+                delay(85L)
+                val pixelCopyBmp = captureViaPixelCopy(webView, resolveActivity)
+                if (pixelCopyBmp != null && hasMeaningfulVisualContent(pixelCopyBmp)) {
+                    return pixelCopyBmp
+                }
+                if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
+                    pixelCopyBmp.recycle()
+                }
+            } finally {
+                onCapturingScreenshotChanged(false)
             }
-            if (pixelCopyBmp != null && !pixelCopyBmp.isRecycled) {
-                pixelCopyBmp.recycle()
-            }
-        } finally {
-            onCapturingScreenshotChanged(false)
         }
         return captureViaSoftwareDraw(webView)
     }
@@ -400,7 +570,10 @@ internal object WdeRollOcrCollector {
         runCatching {
             val bmp = Bitmap.createBitmap(rawW, rawH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            canvas.drawColor(Color.WHITE)
+            canvas.drawColor(
+                if (WdeScraperEngine.isActiveWebReaderDarkPaper()) Color.rgb(20, 20, 22)
+                else Color.WHITE
+            )
             webView.draw(canvas)
             bmp
         }.getOrNull()
@@ -553,10 +726,10 @@ internal object WdeRollOcrCollector {
                 val lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000
                 if (lum < minLum) minLum = lum
                 if (lum > maxLum) maxLum = lum
-                if (maxLum - minLum >= 28) return true
+                if (maxLum - minLum >= 18) return true
             }
         }
-        return (maxLum - minLum) >= 28
+        return (maxLum - minLum) >= 18
     }
 
     private fun isDarkBitmap(bitmap: Bitmap): Boolean {

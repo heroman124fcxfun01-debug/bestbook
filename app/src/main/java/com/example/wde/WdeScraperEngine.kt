@@ -1,7 +1,9 @@
 package com.example.wde
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
@@ -3504,6 +3506,129 @@ object WdeScraperEngine {
             // Dùng chung bộ máy sang trang & Vision OCR/DOM của Đọc sách: luôn giữ hiển thị đầy đủ (không tắt ảnh/CSS)
             setWebViewTurboMode(wv, false)
 
+            val epubSwipeHeaderCutCache = WdeSwipeHeaderCutCache()
+
+            data class FilteredEpubCapture(
+                val captured: WdeCapturedPageContent,
+                val nextTrigger: NextChapterTrigger
+            )
+
+            suspend fun captureFilteredUnit(): FilteredEpubCapture {
+                val fontSig = resolveScraperFontSignature(wv)
+                if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                    val rollRes = WdeRollOcrCollector.gatherChapterForEpub(
+                        webView = wv,
+                        resolveActivity = { view -> resolveActivityForWebView(view) },
+                        isCancelled = { isManualPauseOrStopRequested }
+                    )
+                    if (rollRes != null && rollRes.scanResult.paragraphs.isNotEmpty()) {
+                        val sr = rollRes.scanResult
+                        return FilteredEpubCapture(
+                            captured = WdeCapturedPageContent(
+                                rawText = sr.paragraphs.joinToString("\n"),
+                                paragraphs = sr.paragraphs,
+                                pageUrl = rollRes.pageUrl,
+                                bookTitle = rollRes.bookTitle,
+                                chapterTitle = sr.chapterTitle,
+                                detectedHeadings = listOfNotNull(sr.chapterTitle.takeIf { it.isNotBlank() }),
+                                usedOcr = !rollRes.usedDomFallback
+                            ),
+                            nextTrigger = sr.nextTrigger
+                        )
+                    }
+                } else {
+                    val swipeRes = if (cfg.unit == WdeScanUnit.CHAPTERS) {
+                        WdeSwipeOcrCollector.gatherChapterForEpub(
+                            webView = wv,
+                            resolveActivity = { view -> resolveActivityForWebView(view) },
+                            headerCutCache = epubSwipeHeaderCutCache,
+                            fontSignature = fontSig,
+                            isCancelled = { isManualPauseOrStopRequested }
+                        )
+                    } else {
+                        WdeSwipeOcrCollector.captureSinglePageForEpub(
+                            webView = wv,
+                            resolveActivity = { view -> resolveActivityForWebView(view) },
+                            headerCutCache = epubSwipeHeaderCutCache,
+                            fontSignature = fontSig
+                        )
+                    }
+                    if (swipeRes != null && swipeRes.scanResult.paragraphs.isNotEmpty()) {
+                        val sr = swipeRes.scanResult
+                        return FilteredEpubCapture(
+                            captured = WdeCapturedPageContent(
+                                rawText = sr.paragraphs.joinToString("\n"),
+                                paragraphs = sr.paragraphs,
+                                pageUrl = swipeRes.pageUrl,
+                                bookTitle = swipeRes.bookTitle,
+                                chapterTitle = sr.chapterTitle,
+                                detectedHeadings = listOfNotNull(sr.chapterTitle.takeIf { it.isNotBlank() }),
+                                usedOcr = !swipeRes.usedDomFallback
+                            ),
+                            nextTrigger = sr.nextTrigger
+                        )
+                    }
+                }
+
+                // Dự phòng khi WebView đang ở chế độ chạy ngầm không vẽ bitmap được
+                val fallback = WdeLiveReaderEngine.captureWebViewPageContent(wv, liveTurnMode)
+                val cleanTitle = fallback.chapterTitle.trim()
+                val dedupedParas = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
+                    paragraphs = fallback.paragraphs,
+                    chapterTitle = cleanTitle,
+                    chapterKey = WdeEpubChapterScanFilter.buildChapterKey(cleanTitle)
+                )
+                return FilteredEpubCapture(
+                    captured = fallback.copy(
+                        paragraphs = dedupedParas,
+                        rawText = dedupedParas.joinToString("\n")
+                    ),
+                    nextTrigger = NextChapterTrigger.HorizontalSwipe
+                )
+            }
+
+            suspend fun advanceToNextUnit(trigger: NextChapterTrigger, hostKey: String) {
+                when (trigger) {
+                    is NextChapterTrigger.AlreadyAtNextBoundary -> {
+                        // WebView đã đứng đúng trang đầu của chương N+1 -> không vuốt thêm để tránh nhảy cóc
+                        delay(180L)
+                        return
+                    }
+                    is NextChapterTrigger.ClickPoint -> {
+                        if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                            WdePageTurnController.scrollVerticalToY(wv, trigger.bottomScrollY, smooth = false)
+                            delay(220L)
+                        }
+                        val tapped = WdePageTurnController.dispatchTapAtRelativeCoord(
+                            webView = wv,
+                            relX = trigger.relX,
+                            relY = trigger.relY
+                        )
+                        if (!tapped) {
+                            WdePageTurnController.performPageTurn(
+                                webView = wv,
+                                mode = liveTurnMode,
+                                customTarget = customNextTargetsByHost[hostKey]
+                            )
+                        }
+                    }
+                    is NextChapterTrigger.HorizontalSwipe -> {
+                        WdePageTurnController.performPageTurn(
+                            webView = wv,
+                            mode = liveTurnMode,
+                            customTarget = customNextTargetsByHost[hostKey]
+                        )
+                    }
+                }
+                if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
+                    delay(380L)
+                    if (isPageCurrentlyLoading) {
+                        waitForPageSettled(maxWaitMs = 9_000L)
+                    }
+                }
+                delay(WdeLiveReaderEngine.PAGE_SETTLE_DELAY_MS)
+            }
+
             try {
                 var lastNormalizedFp = collectedChapters.lastOrNull()?.let { ch ->
                     WdeLiveReaderEngine.buildNormalizedFingerprint(ch.paragraphs.joinToString("\n"))
@@ -3545,8 +3670,9 @@ object WdeScraperEngine {
                         )
                     }
 
-                    // 1. Chụp / trích xuất nội dung trang hiện tại bằng đúng lõi của chế độ Đọc sách
-                    var captured = WdeLiveReaderEngine.captureWebViewPageContent(wv, liveTurnMode)
+                    // 1. Quét & lọc trọn chương/trang qua WdeEpubChapterScanFilter (cả Roll & Swipe)
+                    var unitCapture = captureFilteredUnit()
+                    var captured = unitCapture.captured
                     var curFp = WdeLiveReaderEngine.buildNormalizedFingerprint(captured.rawText)
                     var isDupOrBlank = captured.rawText.isBlank() ||
                         captured.paragraphs.isEmpty() ||
@@ -3604,7 +3730,8 @@ object WdeScraperEngine {
                             if (isPageCurrentlyLoading) {
                                 waitForPageSettled(maxWaitMs = 6_000L)
                             }
-                            captured = WdeLiveReaderEngine.captureWebViewPageContent(wv, liveTurnMode)
+                            unitCapture = captureFilteredUnit()
+                            captured = unitCapture.captured
                             curFp = WdeLiveReaderEngine.buildNormalizedFingerprint(captured.rawText)
                             isDupOrBlank = captured.rawText.isBlank() ||
                                 captured.paragraphs.isEmpty() ||
@@ -3670,13 +3797,19 @@ object WdeScraperEngine {
                         baseTitle
                     }
 
+                    val cleanParagraphs = WdeEpubChapterScanFilter.stripLeadingDuplicateTitle(
+                        paragraphs = captured.paragraphs,
+                        chapterTitle = resolvedChapterTitle,
+                        chapterKey = WdeEpubChapterScanFilter.buildChapterKey(resolvedChapterTitle)
+                    )
+
                     collectedChapters.add(
                         WdeScrapedChapter(
                             index = collectedChapters.size,
                             sourceUrl = pageUrl,
                             title = resolvedChapterTitle,
-                            paragraphs = captured.paragraphs,
-                            detectedHeadings = captured.detectedHeadings
+                            paragraphs = cleanParagraphs,
+                            detectedHeadings = listOf(resolvedChapterTitle)
                         )
                     )
 
@@ -3709,20 +3842,9 @@ object WdeScraperEngine {
                         break
                     }
 
-                    // 4. Lật sang trang/chương kế tiếp và chờ trang mới tải ổn định trước khi quét tiếp
+                    // 4. Lật sang trang/chương kế tiếp dựa trên NextChapterTrigger đã trích xuất trước khi lọc
                     val hostKey = normalizeHost(pageUrl.ifBlank { _state.value.currentUrl })
-                    WdePageTurnController.performPageTurn(
-                        webView = wv,
-                        mode = liveTurnMode,
-                        customTarget = customNextTargetsByHost[hostKey]
-                    )
-                    if (liveTurnMode == WdeLivePageTurnMode.VERTICAL_SCROLL_NEXT) {
-                        delay(380L)
-                        if (isPageCurrentlyLoading) {
-                            waitForPageSettled(maxWaitMs = 9_000L)
-                        }
-                    }
-                    delay(WdeLiveReaderEngine.PAGE_SETTLE_DELAY_MS)
+                    advanceToNextUnit(unitCapture.nextTrigger, hostKey)
                 }
 
                 // Kết thúc vòng lặp thành công -> Gộp vào EPUB cũ (Quét tiếp) hoặc mở bảng Lưu EPUB (Quét mới)
@@ -3755,6 +3877,23 @@ object WdeScraperEngine {
                 )
             }
         }
+    }
+
+    private fun resolveActivityForWebView(wv: WebView): Activity? {
+        var current: Context? = wv.context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    private suspend fun resolveScraperFontSignature(wv: WebView): String {
+        val cfg = activeWebReaderConfig
+        val textZoom = withContext(Dispatchers.Main) {
+            runCatching { wv.settings.textZoom }.getOrDefault(100)
+        }
+        return "${cfg.fontId}|${cfg.fontSizeSp}|${cfg.fontWeight}|${cfg.paperTheme}|$textZoom"
     }
 
     private fun pauseForObstacle(ctx: Context, reason: String) {
